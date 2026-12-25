@@ -1,0 +1,656 @@
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import crypto from 'node:crypto';
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ktm-test-'));
+process.env.DATA_DIR = tmpDir;
+process.env.NODE_ENV = 'test';
+process.env.DEFAULT_PARENT_PIN = '1234';
+
+// Dynamic imports so DATA_DIR and NODE_ENV apply before module initialization
+const timeMod = await import('../server/time.js');
+const dbMod = await import('../server/db.js');
+const authMod = await import('../server/auth.js');
+const pushMod = await import('../server/push.js');
+const schedMod = await import('../server/scheduler.js');
+const { server } = await import('../server/index.js');
+
+let baseUrl = '';
+
+before(async () => {
+  await new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      baseUrl = `http://127.0.0.1:${addr.port}`;
+      resolve();
+    });
+  });
+});
+
+after(async () => {
+  server.closeAllConnections?.();
+  await new Promise((resolve) => server.close(resolve));
+  dbMod.db.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+async function api(pathname, { method = 'GET', body, cookie } = {}) {
+  const headers = {};
+  if (cookie) headers.Cookie = cookie;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${baseUrl}${pathname}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = text;
+  }
+  return { status: res.status, headers: res.headers, json };
+}
+
+function encodeCborSimple(val) {
+  if (typeof val === 'number' && Number.isInteger(val)) {
+    if (val >= 0) {
+      if (val <= 23) return Buffer.from([val]);
+      if (val <= 0xff) return Buffer.from([24, val]);
+      const b = Buffer.alloc(3);
+      b[0] = 25;
+      b.writeUInt16BE(val, 1);
+      return b;
+    }
+    const n = -1 - val;
+    if (n <= 23) return Buffer.from([0x20 | n]);
+    if (n <= 0xff) return Buffer.from([0x20 | 24, n]);
+    throw new Error('Unsupported negative int');
+  }
+  if (Buffer.isBuffer(val)) {
+    const len = val.length;
+    let hdr;
+    if (len <= 23) hdr = Buffer.from([0x40 | len]);
+    else if (len <= 0xff) hdr = Buffer.from([0x40 | 24, len]);
+    else {
+      hdr = Buffer.alloc(3);
+      hdr[0] = 0x40 | 25;
+      hdr.writeUInt16BE(len, 1);
+    }
+    return Buffer.concat([hdr, val]);
+  }
+  if (typeof val === 'string') {
+    const buf = Buffer.from(val, 'utf8');
+    const len = buf.length;
+    const hdr = len <= 23 ? Buffer.from([0x60 | len]) : Buffer.from([0x60 | 24, len]);
+    return Buffer.concat([hdr, buf]);
+  }
+  if (val instanceof Map) {
+    const entries = [...val.entries()];
+    const chunks = [Buffer.from([0xa0 | entries.length])];
+    for (const [k, v] of entries) {
+      chunks.push(encodeCborSimple(k), encodeCborSimple(v));
+    }
+    return Buffer.concat(chunks);
+  }
+  throw new Error('Unsupported CBOR test type');
+}
+
+describe('KST time calculations & availability', () => {
+  test('week boundaries Mon 00:00 KST – Sun 23:59 KST', () => {
+    const mon0000 = Date.parse('2026-12-21T00:00:00+09:00');
+    const prevSun2359 = Date.parse('2026-12-20T23:59:59+09:00');
+    const sun1959 = Date.parse('2026-12-27T19:59:59+09:00');
+    const sun2000 = Date.parse('2026-12-27T20:00:00+09:00');
+
+    assert.equal(timeMod.getWeekStart(mon0000), '2026-12-21');
+    assert.equal(timeMod.getWeekStart(prevSun2359), '2026-12-14');
+    assert.equal(timeMod.getNextWeekStart('2026-12-14'), '2026-12-21');
+    assert.equal(timeMod.getPrevWeekStart('2026-12-21'), '2026-12-14');
+    assert.equal(timeMod.getWeekEndDateStr('2026-12-21'), '2026-12-27');
+
+    assert.equal(timeMod.isWeekendKst(Date.parse('2026-12-25T15:00:00+09:00')), false); // Fri
+    assert.equal(timeMod.isWeekendKst(Date.parse('2026-12-26T00:01:00+09:00')), true); // Sat
+    assert.equal(timeMod.isWeekendKst(Date.parse('2026-12-27T23:50:00+09:00')), true); // Sun
+
+    assert.equal(timeMod.isSundayAfter20Kst(sun1959), false);
+    assert.equal(timeMod.isSundayAfter20Kst(sun2000), true);
+  });
+
+  test('initial seeded children & weekday vs weekend/holiday availability', () => {
+    const children = dbMod.getAllChildren();
+    assert.equal(children.length, 2);
+    assert.equal(children[0].name, '정지우');
+    assert.equal(children[0].default_weekly_minutes, 240);
+    assert.equal(children[1].name, '정준우');
+    assert.equal(children[1].default_weekly_minutes, 240);
+
+    const friNoon = Date.parse('2026-12-25T12:00:00+09:00');
+    const satNoon = Date.parse('2026-12-26T12:00:00+09:00');
+
+    const snapFriLocked = dbMod.computeChildSnapshot(children[0].id, friNoon);
+    assert.equal(snapFriLocked.availability.can_start, false);
+    assert.equal(snapFriLocked.week.total_allowed_minutes, 240);
+
+    const snapSatOpen = dbMod.computeChildSnapshot(children[0].id, satNoon);
+    assert.equal(snapSatOpen.availability.can_start, true);
+    assert.equal(snapSatOpen.availability.is_weekend, true);
+  });
+});
+
+describe('RFC 8291 Web Push encryption & VAPID ES256 signing', () => {
+  test('round-trip decrypts aes128gcm payload & verifies VAPID JWT', async () => {
+    const uaEcdh = crypto.createECDH('prime256v1');
+    uaEcdh.generateKeys();
+    const uaPublic = uaEcdh.getPublicKey();
+    const authSecret = crypto.randomBytes(16);
+
+    const payload = {
+      title: '🔔 [10분 전] 정지우',
+      body: '미디어 예정 시간 종료 10분 전입니다.',
+      tag: 'test-tag',
+    };
+
+    const packet = pushMod.encryptWebPushPayload(
+      uaPublic.toString('base64url'),
+      authSecret.toString('base64url'),
+      payload
+    );
+
+    // Parse RFC 8291 / RFC 8188 aes128gcm header
+    const salt = packet.subarray(0, 16);
+    const rs = packet.readUInt32BE(16);
+    const idLen = packet[20];
+    assert.equal(rs, 4096);
+    assert.equal(idLen, 65);
+    const asPublic = packet.subarray(21, 21 + idLen);
+    const ciphertextWithTag = packet.subarray(21 + idLen);
+    const ciphertext = ciphertextWithTag.subarray(0, ciphertextWithTag.length - 16);
+    const authTag = ciphertextWithTag.subarray(ciphertextWithTag.length - 16);
+
+    const sharedSecret = uaEcdh.computeSecret(asPublic);
+    const keyInfo = Buffer.concat([Buffer.from('WebPush: info\0', 'utf8'), uaPublic, asPublic]);
+    const ikm = Buffer.from(crypto.hkdfSync('sha256', sharedSecret, authSecret, keyInfo, 32));
+    const cek = Buffer.from(crypto.hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: aes128gcm\0', 'utf8'), 16));
+    const nonce = Buffer.from(crypto.hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\0', 'utf8'), 12));
+
+    const decipher = crypto.createDecipheriv('aes-128-gcm', cek, nonce);
+    decipher.setAuthTag(authTag);
+    const paddedPlain = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    assert.equal(paddedPlain[paddedPlain.length - 1], 0x02);
+    const decoded = JSON.parse(paddedPlain.subarray(0, paddedPlain.length - 1).toString('utf8'));
+    assert.deepEqual(decoded, payload);
+
+    // Verify VAPID JWT using uncompressed P-256 public key
+    const jwt = pushMod.createVapidJwt('https://web.push.apple.com/Qtest-endpoint');
+    const [h, p, s] = jwt.split('.');
+    const header = JSON.parse(Buffer.from(h, 'base64url').toString('utf8'));
+    const claims = JSON.parse(Buffer.from(p, 'base64url').toString('utf8'));
+    assert.equal(header.alg, 'ES256');
+    assert.equal(claims.aud, 'https://web.push.apple.com');
+
+    const vapidPubBuf = Buffer.from(pushMod.getVapidPublicKey(), 'base64url');
+    const pubKeyObj = crypto.createPublicKey({
+      key: {
+        kty: 'EC',
+        crv: 'P-256',
+        x: vapidPubBuf.subarray(1, 33).toString('base64url'),
+        y: vapidPubBuf.subarray(33, 65).toString('base64url'),
+      },
+      format: 'jwk',
+    });
+    const verified = crypto.verify(
+      'sha256',
+      Buffer.from(`${h}.${p}`, 'utf8'),
+      { key: pubKeyObj, dsaEncoding: 'ieee-p1363' },
+      Buffer.from(s, 'base64url')
+    );
+    assert.equal(verified, true);
+  });
+
+  test('sendWebPush dispatches encrypted push & prunes 410 subscriptions, HA webhook delivers JSON', async () => {
+    const receivedPush = [];
+    const receivedHa = [];
+    let pushResponseStatus = 201;
+
+    const mockServer = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks);
+        if (req.url === '/push-sub') {
+          receivedPush.push({ headers: req.headers, bodyLen: raw.length });
+          res.writeHead(pushResponseStatus);
+          res.end();
+        } else if (req.url === '/ha-webhook') {
+          receivedHa.push(JSON.parse(raw.toString('utf8')));
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end('{"ok":true}');
+        }
+      });
+    });
+
+    await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+    const mockPort = mockServer.address().port;
+    try {
+      const ua = crypto.createECDH('prime256v1');
+      ua.generateKeys();
+      const authSec = crypto.randomBytes(16);
+
+      dbMod.db.prepare(
+        `INSERT INTO push_subscriptions (role, child_id, actor_label, endpoint, p256dh, auth, user_agent, created_at, last_used_at)
+         VALUES ('parent', NULL, '아빠', ?, ?, ?, 'test', ?, ?)`
+      ).run(
+        `http://127.0.0.1:${mockPort}/push-sub`,
+        ua.getPublicKey().toString('base64url'),
+        authSec.toString('base64url'),
+        Date.now(),
+        Date.now()
+      );
+
+      dbMod.db.prepare('UPDATE settings SET ha_webhook_url = ?, ha_webhook_enabled = 1 WHERE id = 1').run(
+        `http://127.0.0.1:${mockPort}/ha-webhook`
+      );
+
+      const sub = dbMod.db.prepare('SELECT * FROM push_subscriptions LIMIT 1').get();
+      const pushRes1 = await pushMod.sendWebPush(sub, { title: '알림', body: '테스트' });
+      assert.equal(pushRes1.ok, true);
+      assert.equal(receivedPush.length, 1);
+      assert.ok(receivedPush[0].headers.authorization.startsWith('vapid t='));
+      assert.equal(receivedPush[0].headers['content-encoding'], 'aes128gcm');
+
+      const haRes = await pushMod.triggerHomeAssistantWebhook({ event: 'test', title: 'HA 테스트', body: '본문' });
+      assert.equal(haRes.ok, true);
+      assert.equal(receivedHa.length, 1);
+      assert.equal(receivedHa[0].event, 'test');
+
+      // Now test 410 pruning
+      pushResponseStatus = 410;
+      const pushRes2 = await pushMod.sendWebPush(sub, { title: '만료', body: '정리' });
+      assert.equal(pushRes2.pruned, true);
+      assert.equal(dbMod.db.prepare('SELECT COUNT(*) AS cnt FROM push_subscriptions').get().cnt, 0);
+    } finally {
+      dbMod.db.prepare("UPDATE settings SET ha_webhook_url = '', ha_webhook_enabled = 0 WHERE id = 1").run();
+      mockServer.closeAllConnections?.();
+      await new Promise((resolve) => mockServer.close(resolve));
+    }
+  });
+});
+
+describe('WebAuthn CBOR Passkey registration & assertion flow', () => {
+  test('registers P-256 authenticator and logs in via biometric assertion', async () => {
+    // Login via PIN first to obtain cookie for WebAuthn registration
+    const loginRes = await api('/api/parent/auth/login-pin', {
+      method: 'POST',
+      body: { pin: '1234', actor_name: '아빠' },
+    });
+    assert.equal(loginRes.status, 200);
+    const setCookie = loginRes.headers.get('set-cookie');
+    const dadCookie = setCookie.split(';')[0];
+
+    const regOptRes = await api('/api/parent/webauthn/register/options', {
+      method: 'POST',
+      cookie: dadCookie,
+      body: { device_label: 'Galaxy Fold 8' },
+    });
+    assert.equal(regOptRes.status, 200);
+    const options = regOptRes.json;
+    const hostOrigin = baseUrl;
+
+    // Generate P-256 device keypair
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const jwk = publicKey.export({ format: 'jwk' });
+    const coseMap = new Map([
+      [1, 2],
+      [3, -7],
+      [-1, 1],
+      [-2, Buffer.from(jwk.x, 'base64url')],
+      [-3, Buffer.from(jwk.y, 'base64url')],
+    ]);
+    const coseBytes = encodeCborSimple(coseMap);
+
+    const credId = crypto.randomBytes(16);
+    const rpIdHash = crypto.createHash('sha256').update(options.rp.id).digest();
+    const flags = Buffer.from([0x45]); // UP + UV + AT
+    const counter = Buffer.alloc(4);
+    counter.writeUInt32BE(1, 0);
+    const aaguid = Buffer.alloc(16, 0);
+    const credIdLen = Buffer.alloc(2);
+    credIdLen.writeUInt16BE(credId.length, 0);
+    const authData = Buffer.concat([rpIdHash, flags, counter, aaguid, credIdLen, credId, coseBytes]);
+
+    const attObj = encodeCborSimple(new Map([['fmt', 'none'], ['authData', authData]]));
+    const clientDataReg = Buffer.from(
+      JSON.stringify({
+        type: 'webauthn.create',
+        challenge: options.challenge,
+        origin: hostOrigin,
+      }),
+      'utf8'
+    );
+
+    const regVerifyRes = await api('/api/parent/webauthn/register/verify', {
+      method: 'POST',
+      cookie: dadCookie,
+      body: {
+        id: credId.toString('base64url'),
+        device_label: 'Galaxy Fold 8',
+        response: {
+          clientDataJSON: clientDataReg.toString('base64url'),
+          attestationObject: attObj.toString('base64url'),
+          transports: ['internal'],
+        },
+      },
+    });
+    assert.equal(regVerifyRes.status, 200);
+    assert.equal(regVerifyRes.json.credential.actor_name, '아빠');
+
+    // Now test Passkey login without cookie!
+    const authOptRes = await api('/api/parent/webauthn/login/options', { method: 'POST', body: {} });
+    assert.equal(authOptRes.status, 200);
+    assert.equal(authOptRes.json.allowCredentials.length, 1);
+
+    const authClientData = Buffer.from(
+      JSON.stringify({
+        type: 'webauthn.get',
+        challenge: authOptRes.json.challenge,
+        origin: hostOrigin,
+      }),
+      'utf8'
+    );
+    const authCounter = Buffer.alloc(4);
+    authCounter.writeUInt32BE(2, 0);
+    const loginAuthData = Buffer.concat([rpIdHash, Buffer.from([0x05]), authCounter]);
+    const clientDataHash = crypto.createHash('sha256').update(authClientData).digest();
+    const sig = crypto.sign('sha256', Buffer.concat([loginAuthData, clientDataHash]), privateKey);
+
+    const authVerifyRes = await api('/api/parent/webauthn/login/verify', {
+      method: 'POST',
+      body: {
+        id: credId.toString('base64url'),
+        response: {
+          clientDataJSON: authClientData.toString('base64url'),
+          authenticatorData: loginAuthData.toString('base64url'),
+          signature: sig.toString('base64url'),
+        },
+      },
+    });
+    assert.equal(authVerifyRes.status, 200);
+    assert.equal(authVerifyRes.json.actor, '아빠');
+    assert.ok(authVerifyRes.headers.get('set-cookie').includes('ktm_parent_session='));
+  });
+});
+
+describe('HTTP Authorization, Session Lifecycle, Pre-warnings, Overtime, & Carryover', () => {
+  let parentCookie = '';
+  let child1 = null;
+  let child2 = null;
+
+  test('parent routes enforce auth & login works', async () => {
+    const unauth = await api('/api/parent/overview');
+    assert.equal(unauth.status, 401);
+
+    const wrongPin = await api('/api/parent/auth/login-pin', {
+      method: 'POST',
+      body: { pin: '9999', actor_name: '엄마' },
+    });
+    assert.equal(wrongPin.status, 401);
+
+    const login = await api('/api/parent/auth/login-pin', {
+      method: 'POST',
+      body: { pin: '1234', actor_name: '엄마' },
+    });
+    assert.equal(login.status, 200);
+    parentCookie = login.headers.get('set-cookie').split(';')[0];
+
+    const overview = await api('/api/parent/overview', { cookie: parentCookie });
+    assert.equal(overview.status, 200);
+    assert.equal(overview.json.children.length, 2);
+    child1 = overview.json.children[0].child;
+    child2 = overview.json.children[1].child;
+  });
+
+  test('holiday addition & manual adjustment update weekly ledger & allow today usage', async () => {
+    const todayKst = timeMod.getKstParts().dateStr;
+
+    // On a weekday (like 2026-12-25 Fri), starting before holiday should be 403
+    if (!timeMod.isWeekendKst()) {
+      const blocked = await api(`/api/child/${child1.access_token}/sessions/start`, {
+        method: 'POST',
+        body: { category: 'game', planned_minutes: 30, planned_detail: '마인크래프트' },
+      });
+      assert.equal(blocked.status, 403);
+    }
+
+    // Parent adds holiday for both children (+60 min)
+    const hol = await api('/api/parent/holidays', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        child_ids: [child1.id, child2.id],
+        holiday_date: todayKst,
+        title: '성탄절 특별 휴일',
+        bonus_minutes: 60,
+      },
+    });
+    assert.equal(hol.status, 201);
+
+    // Parent adds adjustment with mandatory reason (+20 min for child1)
+    const badAdj = await api('/api/parent/adjustments', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { child_id: child1.id, delta_minutes: 20, reason: '   ' },
+    });
+    assert.equal(badAdj.status, 400);
+
+    const adj = await api('/api/parent/adjustments', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { child_id: child1.id, delta_minutes: 20, reason: '방 청소 칭찬' },
+    });
+    assert.equal(adj.status, 201);
+
+    const c1State = await api(`/api/child/${child1.access_token}/state`);
+    assert.equal(c1State.status, 200);
+    assert.equal(c1State.json.availability.can_start, true);
+    assert.equal(c1State.json.week.total_allowed_minutes, 320); // 240 + 60 + 20
+  });
+
+  test('child pre-start validation, pre-fill end editing, & overtime scheduler alerts', async () => {
+    // Reject missing detail & excess planned_minutes
+    const badDetail = await api(`/api/child/${child1.access_token}/sessions/start`, {
+      method: 'POST',
+      body: { category: 'media', planned_minutes: 30, planned_detail: '' },
+    });
+    assert.equal(badDetail.status, 400);
+
+    const overMax = await api(`/api/child/${child1.access_token}/sessions/start`, {
+      method: 'POST',
+      body: { category: 'media', planned_minutes: 999, planned_detail: '유튜브' },
+    });
+    assert.equal(overMax.status, 400);
+
+    // Start valid 30m session
+    const started = await api(`/api/child/${child1.access_token}/sessions/start`, {
+      method: 'POST',
+      body: { category: 'media', planned_minutes: 30, planned_detail: '과학 유튜브' },
+    });
+    assert.equal(started.status, 201);
+    const session = started.json.state.active_session;
+    assert.equal(session.planned_minutes, 30);
+    assert.equal(session.planned_detail, '과학 유튜브');
+
+    // Simulate scheduler at T+20m (10m before end), T+25m (5m before end), T+30m (due), T+35m (overtime 5m)
+    const tStart = session.started_at;
+    await schedMod.checkRunningSessions(tStart + 20 * 60_000, null);
+    let logs = dbMod.getNotificationsLog(20).map((n) => n.event_type);
+    assert.ok(logs.includes('warning_10m'));
+
+    await schedMod.checkRunningSessions(tStart + 25 * 60_000, null);
+    logs = dbMod.getNotificationsLog(20).map((n) => n.event_type);
+    assert.ok(logs.includes('warning_5m'));
+
+    await schedMod.checkRunningSessions(tStart + 30 * 60_000, null);
+    logs = dbMod.getNotificationsLog(20).map((n) => n.event_type);
+    assert.ok(logs.includes('overtime_reached'));
+
+    await schedMod.checkRunningSessions(tStart + 35 * 60_000, null);
+    logs = dbMod.getNotificationsLog(20).map((n) => n.event_type);
+    assert.ok(logs.includes('overtime_repeat'));
+
+    // Test custom overtime repeat interval (2 minutes)
+    const updSet = await api('/api/parent/settings', {
+      method: 'PUT',
+      cookie: parentCookie,
+      body: { overtime_interval_minutes: 2 },
+    });
+    assert.equal(updSet.status, 200);
+    // At T+34m with 2m interval, bucket = 4/2 = 2 > previous bucket 1 -> triggers another repeat
+    await schedMod.checkRunningSessions(tStart + 34 * 60_000, null);
+    const repeats = dbMod.db
+      .prepare("SELECT COUNT(*) AS cnt FROM notifications_log WHERE event_type = 'overtime_repeat' AND child_id = ?")
+      .get(child1.id).cnt;
+    assert.equal(repeats, 2);
+
+    // End session with edited category & detail (child edits planned -> actual)
+    const ended = await api(`/api/child/${child1.access_token}/sessions/${session.id}/end`, {
+      method: 'POST',
+      body: { category: 'game', detail: '마인크래프트 (과학 영상 대신 게임함)' },
+    });
+    assert.equal(ended.status, 200);
+    const endedRow = ended.json.state.sessions.find((r) => r.id === session.id);
+    assert.equal(endedRow.final_category, 'game');
+    assert.equal(endedRow.final_detail, '마인크래프트 (과학 영상 대신 게임함)');
+
+    // Test short <= 5m session skips 10m & 5m pre-warnings
+    const shortStart = await api(`/api/child/${child1.access_token}/sessions/start`, {
+      method: 'POST',
+      body: { category: 'game', planned_minutes: 5, planned_detail: '짧은 판' },
+    });
+    assert.equal(shortStart.status, 201);
+    const shortId = shortStart.json.state.active_session.id;
+    const shortDbRow = dbMod.db.prepare('SELECT * FROM sessions WHERE id = ?').get(shortId);
+    assert.equal(shortDbRow.notified_warn_10, 1);
+    assert.equal(shortDbRow.notified_warn_5, 1);
+
+    // Parent force-end works
+    const forced = await api(`/api/parent/sessions/${shortId}/force-end`, {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {},
+    });
+    assert.equal(forced.status, 200);
+    assert.equal(forced.json.overview.children[0].active_session, null);
+
+    // Parent weekday_allowed toggle works
+    const weekdayOn = await api(`/api/parent/children/${child2.id}/settings`, {
+      method: 'PUT',
+      cookie: parentCookie,
+      body: { weekday_allowed: true },
+    });
+    assert.equal(weekdayOn.status, 200);
+    assert.equal(weekdayOn.json.overview.children[1].child.weekday_allowed, true);
+
+    // Button theme setting persists across parent & child APIs and validates allowed presets
+    const badTheme = await api('/api/parent/settings', {
+      method: 'PUT',
+      cookie: parentCookie,
+      body: { button_theme: 'neon_invalid' },
+    });
+    assert.equal(badTheme.status, 400);
+
+    const setCoral = await api('/api/parent/settings', {
+      method: 'PUT',
+      cookie: parentCookie,
+      body: { button_theme: 'coral' },
+    });
+    assert.equal(setCoral.status, 200);
+    assert.equal(setCoral.json.overview.settings.button_theme, 'coral');
+
+    const childSnapTheme = await api(`/api/child/${child1.access_token}/state`);
+    assert.equal(childSnapTheme.json.settings.button_theme, 'coral');
+  });
+
+  test('Sunday 20:00 carryover decision -> post-20:00 usage adjustment -> Monday 00:00 rollover & new week log', async () => {
+    const currentWeek = timeMod.getWeekStart();
+    const { endMs: currentWeekEndMs } = timeMod.getWeekUtcRange(currentWeek);
+    // Pick Sunday 20:10 KST of the current week
+    const sun2010Ms = currentWeekEndMs - (3 * 60 + 50) * 60_000;
+    const nextMon0005Ms = currentWeekEndMs + 5 * 60_000;
+    const nextWeekStart = timeMod.getNextWeekStart(currentWeek);
+
+    // Trigger Sunday 20:00 notice
+    await schedMod.checkSunday20CarryoverNotice(sun2010Ms, null);
+    const sunNotice = dbMod.db
+      .prepare("SELECT * FROM notifications_log WHERE event_type = 'sunday_carryover_prompt'")
+      .get();
+    assert.ok(sunNotice, 'Sunday 20:00 carryover prompt notification should be created');
+
+    // Parent selects APPLY carryover for child1, SKIP for child2
+    const c1Apply = await api('/api/parent/carryover', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { child_id: child1.id, choice: 'apply' },
+    });
+    assert.equal(c1Apply.status, 200);
+
+    const c2Skip = await api('/api/parent/carryover', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { child_id: child2.id, choice: 'skip' },
+    });
+    assert.equal(c2Skip.status, 200);
+
+    // Simulate child1 leaving a session running across Sunday midnight (started Sun 23:40 -> auto-closed at Mon 00:00 = 20m used)
+    // Plus child1 already had some duration? Wait: reset any prior session durations cleanly or compute delta dynamically!
+    const preBalance = dbMod.computeWeekBalance(child1.id, currentWeek, sun2010Ms);
+    const strayStartMs = currentWeekEndMs - 20 * 60_000;
+    dbMod.db.prepare(
+      `INSERT INTO sessions (child_id, week_start, category, planned_minutes, planned_detail, started_at, planned_end_at, status)
+       VALUES (?, ?, 'media', 30, '일요일 밤 유튜브', ?, ?, 'running')`
+    ).run(child1.id, currentWeek, strayStartMs, strayStartMs + 30 * 60_000);
+
+    const expectedCarriedMinutes = Math.round((preBalance.remainingSeconds - 20 * 60) / 60);
+
+    // Trigger Monday 00:05 KST rollover
+    await schedMod.runWeeklyRolloverIfNeeded(nextMon0005Ms, null);
+
+    // Verify stray session was force-ended cleanly at midnight
+    const closedStray = dbMod.db
+      .prepare("SELECT * FROM sessions WHERE child_id = ? AND planned_detail = '일요일 밤 유튜브'")
+      .get(child1.id);
+    assert.equal(closedStray.status, 'force_ended');
+    assert.equal(closedStray.ended_by, 'system_week_reset');
+    assert.equal(closedStray.duration_seconds, 1200);
+
+    // Verify child1 new week ledger has carryover_minutes & carryover adjustment log entry
+    const nextLedger1 = dbMod.db
+      .prepare('SELECT * FROM weekly_ledgers WHERE child_id = ? AND week_start = ?')
+      .get(child1.id, nextWeekStart);
+    assert.ok(nextLedger1);
+    assert.equal(nextLedger1.carryover_minutes, expectedCarriedMinutes);
+
+    const carryoverAdj1 = dbMod.db
+      .prepare("SELECT * FROM adjustments WHERE child_id = ? AND week_start = ? AND kind = 'carryover'")
+      .get(child1.id, nextWeekStart);
+    assert.ok(carryoverAdj1, 'Carryover must appear in new week adjustments timeline');
+    assert.equal(carryoverAdj1.delta_minutes, expectedCarriedMinutes);
+
+    // Verify child2 (choice: 'skip') started fresh with carryover_minutes = 0 and no carryover log
+    const nextLedger2 = dbMod.db
+      .prepare('SELECT * FROM weekly_ledgers WHERE child_id = ? AND week_start = ?')
+      .get(child2.id, nextWeekStart);
+    assert.ok(nextLedger2);
+    assert.equal(nextLedger2.carryover_minutes, 0);
+
+    const carryoverAdj2 = dbMod.db
+      .prepare("SELECT * FROM adjustments WHERE child_id = ? AND week_start = ? AND kind = 'carryover'")
+      .get(child2.id, nextWeekStart);
+    assert.equal(carryoverAdj2, undefined);
+  });
+});

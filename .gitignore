@@ -1,0 +1,17 @@
+# Runtime SQLite database, VAPID keys, and session secrets
+data/
+*.db
+*.db-wal
+*.db-shm
+secrets.json
+vapid.json
+
+# Environment and dependencies
+.env
+.env.*
+node_modules/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log

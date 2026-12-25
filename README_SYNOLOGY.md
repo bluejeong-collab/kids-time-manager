@@ -1,0 +1,139 @@
+# 주말 미디어·게임 사용시간 관리 (Kids Time Manager)
+
+시놀로지 **DS216+ (DSM 7.2.2 · RAM 8GB · Container Manager)** 환경과 **가족 모바일 기기(갤럭시 폴드8 · 아이폰 16 프로 · 아이폰 12 미니 2대)**에 맞춰 설계한 자체 호스팅 PWA입니다.
+
+- **초기 등록 자녀**: 첫째 `정지우` (주말 기본 240분), 둘째 `정준우` (주말 기본 240분)
+- **초기 부모 PIN**: `1234` (첫 로그인 후 `설정` 탭에서 꼭 변경해 주세요)
+- **초기 포트**: 컨테이너 내부 `3000` → 시놀로지 호스트 `3100` (기존 Home Assistant `8123` 포트와 충돌 없음)
+- **데이터 저장**: `./data` 폴더에 SQLite DB(`app.db`), VAPID 알림 키(`vapid.json`), 세션/WebAuthn 비밀키(`secrets.json`) 영구 보관
+
+---
+
+## 1. 시놀로지 NAS 준비 및 Docker 실행 (Container Manager)
+
+### 1-1. 자동 업데이트 방식 (추천 · NAS 직접 빌드 불필요)
+GitHub `main` 브랜치에 변경이 반영되면 GitHub Actions가 자동으로 테스트 후 `linux/amd64` Docker 이미지를 빌드해 `ghcr.io/bluejeong-collab/kids-time-manager:latest`에 배포합니다.  
+동봉된 `docker-compose.yml`에는 **`com.centurylinklabs.watchtower.enable=true`** 라벨이 지정되어 있어, 함께 실행되는 `watchtower` 컨테이너가 **오직 `kids-time-manager`만 2분마다 체크해 자동 업데이트**합니다 *(기존 Home Assistant 등 다른 컨테이너는 건드리지 않습니다)*.
+
+1. DSM **File Station**에서 `/docker/kids-time-manager` 폴더와 그 안의 빈 `data` 폴더(`/docker/kids-time-manager/data`)를 확인합니다.
+2. `docker-compose.yml` 파일만 해당 폴더에 넣으면 별도 소스 업로드·NAS 빌드 없이 바로 실행할 수 있습니다.
+
+> **참고 (로컬 직접 빌드 필요 시)**: 오프라인 환경 등에서 직접 빌드하려면 `docker-compose.yml`의 `image:` 줄을 주석 처리하고 `# build: .` 주석을 해제한 뒤 전체 소스를 업로드해 `docker compose up -d --build`로 실행할 수 있습니다.
+
+### 1-2. Container Manager UI로 실행하기
+1. DSM에서 **Container Manager** 실행 → 왼쪽 **프로젝트(Project)** 메뉴 → **생성(Create)** 클릭 *(기존 프로젝트가 있다면 삭제 후 같은 이름으로 다시 생성해도 `data/` 폴더는 그대로 유지됩니다)*.
+2. 아래와 같이 입력합니다:
+   - **프로젝트 이름**: `kids-time-manager` *(또는 기존 프로젝트명 `kidstimemanager`)*
+   - **경로**: `/docker/kids-time-manager`
+   - **소스**: `기존 docker-compose.yml을 사용하여 생성` 선택 (또는 `docker-compose.yml 생성`에 내용 붙여넣기)
+3. **다음**을 눌러 웹 포털 설정은 건너뛰고 완료하면 GHCR에서 이미지를 내려받아 `kids-time-manager`와 `kids-time-manager-watchtower`가 자동 시작됩니다.
+4. 브라우저에서 `http://NAS_내부_IP:3100/api/health` 접속 시 `{"ok":true,...}`가 나오면 정상 작동 중입니다.
+
+---
+
+## 2. 외부 HTTPS 도메인 연결 (`*.synology.me` + 역방향 프록시)
+
+iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **반드시 HTTPS 환경**에서만 동작합니다.  
+기존 Home Assistant 도메인(`ha.이름.synology.me` 또는 `이름.synology.me`)과 분리하여 **자녀 휴대폰에서 Home Assistant나 다른 서비스에 접근하지 못하도록 전용 서브도메인**을 연결하는 것을 권장합니다.
+
+### 2-1. 와일드카드 Let's Encrypt 인증서 확인/발급
+1. **DSM 제어판 > 보안 > 인증서 > 추가 > 새 인증서 추가 > Let's Encrypt에서 인증서 얻기**
+2. 도메인 이름: `yourname.synology.me` (본인의 시놀로지 DDNS 주소)
+3. **주제 대체 이름(SAN)** 에 **`*.yourname.synology.me`** 입력 후 발급/갱신  
+   *(이미 와일드카드 인증서가 있다면 새로 발급하지 않고 그대로 2-3단계에서 할당만 하면 됩니다.)*
+
+### 2-2. 역방향 프록시 설정
+1. **DSM 제어판 > 로그인 포털 > 고급 > 역방향 프록시 > 생성**
+2. **일반** 탭:
+   - **역방향 프록시 이름**: `Kids Time Manager`
+   - **원본**: 프로토콜 `HTTPS` / 호스트 이름 `time.yourname.synology.me` / 포트 `443` / **HSTS 활성화 체크**
+   - **대상**: 프로토콜 `HTTP` / 호스트 이름 `localhost` / 포트 `3100`
+3. **사용자 지정 머리글(Custom Header)** 탭 *(매우 중요)*:
+   - **생성** 클릭 → 드롭다운에서 **`WebSocket`** 선택 (`Upgrade`, `Connection` 헤더 자동 추가 — 실시간 SSE 연결 유지에 필요)
+4. 저장 후 **DSM 제어판 > 보안 > 인증서 > 설정**에서 `time.yourname.synology.me` 항목의 인증서를 `*.yourname.synology.me` 인증서로 지정합니다.
+
+> **참고**: `docker-compose.yml`의 `APP_ORIGIN`은 비워두어도 역방향 프록시 헤더(`X-Forwarded-Proto`, `Host`)를 자동으로 인식합니다. WebAuthn 생체인증 도메인을 고정하고 싶다면 `APP_ORIGIN=https://time.yourname.synology.me` 주석을 해제해 주세요.
+
+---
+
+## 3. 자녀용 아이폰 12 미니 설정 (사파리 차단은 유지하면서 앱만 사용)
+
+아이폰에서 `Safari` 자체를 아예 꺼버리면 iOS 정책상 홈 화면에 추가한 웹앱(PWA)도 실행할 수 없습니다.  
+대신 **스크린 타임 > 허용된 웹사이트만** 기능을 사용하면 **사파리를 켜두더라도 우리 시간 관리 앱 주소 외 모든 사이트/검색을 100% 차단**할 수 있습니다.
+
+1. 부모 기기에서 `https://time.yourname.synology.me/parent` 접속 후 로그인합니다.
+2. 대시보드에서 첫째 `정지우` · 둘째 `정준우` 카드의 **전용 링크 복사** 버튼을 눌러 각자의 주소(`/c/...`)를 확인합니다.
+3. 각 자녀의 **아이폰 12 미니**에서 **설정 > 스크린 타임 > 콘텐츠 및 개인정보 보호 제한**:
+   - **허용된 앱**: `Safari`를 **켬(ON)** 으로 변경
+   - **콘텐츠 제한 > 웹 콘텐츠**: **`허용된 웹사이트만`** 선택 → **웹사이트 추가**에 아래 주소만 등록 *(기존 기본 북마크들은 삭제)*:
+     - 제목: `주말 시간 관리`
+     - URL: `https://time.yourname.synology.me`
+4. 자녀 아이폰의 Safari를 열고 해당 자녀의 전용 링크(`https://time.yourname.synology.me/c/토큰`)에 접속합니다.
+5. 하단 공유 버튼(⬆️) → **`홈 화면에 추가`** → 이름(`지우 시간` 또는 `준우 시간`) 확인 후 추가합니다.
+   *(Safari를 다른 앱 폴더에 넣어두고 자녀는 홈 화면 아이콘만 누르도록 안내하면 더 깔끔합니다.)*
+6. **홈 화면 아이콘으로 실행**한 뒤 상단 **`🔔 알림 켜기`** 버튼을 눌러 iOS 알림 권한을 허용합니다.  
+   *(주의: iOS는 반드시 Safari 탭이 아닌 **홈 화면에 추가된 앱** 내부에서 눌러야 푸시 알림이 활성화됩니다.)*
+
+---
+
+## 4. 부모용 기기 설정 (갤럭시 폴드8 · 아이폰 16 프로)
+
+두 부모 기기 모두 같은 `/parent` 주소를 사용하며, 로그인 시 **"아빠" / "엄마" 선택 + 지문/Face ID 등록 + 실시간 웹 푸시 알림**을 각각 등록할 수 있습니다.
+
+### 4-1. 아빠 (갤럭시 폴드8)
+1. Chrome 브라우저에서 `https://time.yourname.synology.me/parent` 접속
+2. 우측 상단 `⋮` 메뉴 → **`홈 화면에 추가` / `앱 설치`**
+3. 설치된 앱에서 `아빠` 선택 후 초기 PIN(`1234`)으로 로그인
+4. 상단 **`🔔 알림 켜기`** 터치 (자녀 시작·10분/5분 전·만료·초과 5분 반복·종료 실시간 수신)
+5. **`⚙️ 설정`** 탭 → **`PIN 변경`** 으로 안전한 번호로 변경 후, **`👆 지문 / 생체인증 등록`** 버튼으로 갤럭시 지문(Passkey) 등록
+
+### 4-2. 엄마 (아이폰 16 프로)
+1. Safari에서 `https://time.yourname.synology.me/parent` 접속 → 공유(⬆️) → **`홈 화면에 추가`**
+2. 홈 화면 앱 실행 → `엄마` 선택 → 변경된 부모 PIN으로 로그인
+3. 상단 **`🔔 알림 켜기`** 허용 → **`⚙️ 설정`** 탭에서 **`👆 지문 / Face ID 등록`**
+
+> 이후에는 두 분 모두 PIN 입력 화면에서 **지문 또는 Face ID 버튼**만으로 1초 만에 잠금 해제할 수 있습니다.
+
+---
+
+## 5. 운영 규칙 요약
+
+- **주간 계산**: 매주 **월요일 00:00 ~ 일요일 23:59 (KST)** 기준
+- **사용 가능 요일**: 기본 **토·일요일**, 부모가 추가한 **공휴일/쉬는 날**, 또는 자녀별 **`평일 예외 허용`** 이 켜진 경우에만 자녀가 시작 버튼을 누를 수 있음
+- **시작 전 사전 입력 필수**: 카테고리(`미디어` / `게임`), 예상 사용 시간(남은 시간 이내), 세부 내용 입력 후 시작
+- **실시간 경고 알림**: 종료 **10분 전 → 5분 전 → 예정 시간 도달(0분) → 초과 이후 설정 간격(기본 5분) 반복 경고** (화면이 붉은 경고 모드로 전환되고 초과 시간 실시간 표시)
+- **종료 시 수정**: 시작할 때 적어둔 항목/내용이 미리 채워져 있으며 실제 한 내용으로 수정 후 종료 가능
+- **일요일 20:00 이월 선택 & 월요일 00:00 리셋**: 일요일 20:00 이후 잔여/초과 시간이 0이 아니면 부모 대시보드에 **[다음 주에 이월]** / **[이월 안 함(0분 리셋)]** 선택 카드가 표시되며(미선택 시 이월 안 함), 월요일 00:00에 20:00~23:59 사이 변동분까지 최종 반영해 새 주 타임라인에 이월 내역을 자동 기록
+
+---
+
+## 6. Home Assistant (HA) 연동 가이드 (선택)
+
+이미 NAS에서 Docker로 Home Assistant를 운영 중이므로, 자녀가 사용을 시작·종료하거나 시간이 초과될 때 집 안 스피커(TTS)나 조명으로 알림을 보낼 수 있습니다.
+
+1. Home Assistant **설정 > 자동화 및 장면 > 자동화 만들기**에서 트리거를 **`웹훅(Webhook)`** 으로 선택하고 Webhook ID를 `kids_time_alert`로 지정합니다.
+2. 부모 앱 **`⚙️ 설정`** 탭의 **Home Assistant 웹훅** 항목에 URL을 입력하고 활성화합니다:
+   ```
+   http://NAS_내부_IP:8123/api/webhook/kids_time_alert
+   ```
+   *(같은 NAS 내부 포트 `8123`을 그대로 호출하거나, 외부 도메인 `https://ha.yourname.synology.me/api/webhook/kids_time_alert` 사용 가능)*
+3. **`[테스트 전송]`** 버튼을 누르면 아래와 같은 JSON payload가 전달되므로 HA 메시지/음성 자동화에 바로 활용할 수 있습니다:
+   ```json
+   {
+     "event": "overtime_repeat",
+     "child_id": 1,
+     "child_name": "정지우",
+     "title": "🚨 정지우 사용 시간 5분 초과!",
+     "body": "예정 30분 종료 · 5분 초과 중",
+     "timestamp": 1766678400000,
+     "overtime_minutes": 5
+   }
+   ```
+
+---
+
+## 7. 백업 및 무인 자동 업데이트
+
+- **중요 데이터 백업**: `/docker/kids-time-manager/data/` 폴더만 주기적으로 Synology Hyper Backup 등에 포함하면 모든 사용 기록, 주간 이월 이력, VAPID 푸시 키, 부모/자녀 설정이 그대로 보존됩니다.
+- **무인 자동 업데이트**: GitHub `main` 브랜치에 새 커밋이 반영되면 GitHub Actions가 테스트·빌드(`linux/amd64`) 후 GHCR에 푸시하고, NAS의 `kids-time-manager-watchtower` 컨테이너가 **2분 간격으로 확인해 `kids-time-manager`만 기존 `./data`를 유지한 채 최신 버전으로 자동 교체**합니다.
+- **수동 즉시 업데이트 (원할 때)**: DSM Container Manager > 프로젝트 > `kids-time-manager` > **작업 > 이미지 업데이트** 또는 **다시 만들기**를 누르면 기다리지 않고 즉시 반영할 수 있습니다.

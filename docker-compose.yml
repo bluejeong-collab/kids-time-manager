@@ -1,0 +1,39 @@
+services:
+  kids-time-manager:
+    # GitHub Actions가 linux/amd64로 자동 빌드한 최신 이미지를 내려받습니다 (NAS 직접 빌드 불필요).
+    image: ghcr.io/bluejeong-collab/kids-time-manager:latest
+    # 로컬 소스에서 직접 빌드해야 할 때만 위 image 줄을 주석 처리하고 아래 build 줄을 활성화하세요.
+    # build: .
+    container_name: kids-time-manager
+    restart: unless-stopped
+    ports:
+      - "3100:3000"
+    environment:
+      - TZ=Asia/Seoul
+      - PORT=3000
+      - DATA_DIR=/app/data
+      # 초기 부모 PIN (최초 부팅 1회만 적용되며, 이후 앱 설정에서 변경 가능)
+      - DEFAULT_PARENT_PIN=1234
+      # 선택: 역방향 프록시 도메인 고정 시 입력 (비워둬도 헤더로 자동 인식)
+      # - APP_ORIGIN=https://time.yourname.synology.me
+    volumes:
+      - ./data:/app/data
+    labels:
+      # Watchtower가 이 컨테이너만 자동 업데이트하도록 지정 (Home Assistant 등 다른 컨테이너는 건드리지 않음)
+      - "com.centurylinklabs.watchtower.enable=true"
+
+  watchtower:
+    image: containrrr/watchtower:latest
+    container_name: kids-time-manager-watchtower
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - TZ=Asia/Seoul
+      # 업데이트 후 오래된 이전 이미지 자동 삭제 (NAS 용량 절약)
+      - WATCHTOWER_CLEANUP=true
+      # 라벨이 지정된 컨테이너(kids-time-manager)만 감시·업데이트 -> Home Assistant 무영향
+      - WATCHTOWER_LABEL_ENABLE=true
+      # 2분(120초)마다 새 이미지 확인 (변경 시에만 자동 교체)
+      - WATCHTOWER_POLL_INTERVAL=120
+      - WATCHTOWER_INCLUDE_RESTARTING=true

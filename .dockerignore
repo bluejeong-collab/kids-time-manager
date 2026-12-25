@@ -1,0 +1,5 @@
+data/
+.git/
+test/
+*.log
+node_modules/

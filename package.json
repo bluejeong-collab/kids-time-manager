@@ -1,0 +1,15 @@
+{
+  "name": "kids-time-manager",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "주말 미디어·게임 사용 시간 관리 PWA (Synology DS216+ Docker Self-Hosted)",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node --no-warnings server/index.js",
+    "dev": "node --no-warnings --watch server/index.js",
+    "test": "node --no-warnings --test test/*.test.js"
+  }
+}

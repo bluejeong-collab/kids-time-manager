@@ -1,0 +1,463 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  getKstParts,
+  getWeekStart,
+  getWeekEndDateStr,
+  getPrevWeekStart,
+  formatWeekRangeKo,
+  isWeekendKst,
+  isSundayAfter20Kst,
+} from './time.js';
+
+export const DATA_DIR = process.env.DATA_DIR || path.resolve(process.cwd(), 'data');
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+export const DB_PATH = path.join(DATA_DIR, 'app.db');
+export const db = new DatabaseSync(DB_PATH);
+
+db.exec('PRAGMA journal_mode = WAL;');
+db.exec('PRAGMA foreign_keys = ON;');
+db.exec('PRAGMA busy_timeout = 5000;');
+
+export function hashPin(pin) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(String(pin), salt, 32).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyPinHash(pin, stored) {
+  if (!stored || !stored.includes(':')) return false;
+  const [salt, hashHex] = stored.split(':');
+  const derived = crypto.scryptSync(String(pin), salt, 32);
+  const storedBuf = Buffer.from(hashHex, 'hex');
+  if (derived.length !== storedBuf.length) return false;
+  return crypto.timingSafeEqual(derived, storedBuf);
+}
+
+export function generateAccessToken() {
+  return crypto.randomBytes(8).toString('base64url');
+}
+
+export function initSchema() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      parent_pin_hash TEXT NOT NULL,
+      pin_is_default INTEGER NOT NULL DEFAULT 1,
+      overtime_interval_minutes INTEGER NOT NULL DEFAULT 5,
+      button_theme TEXT NOT NULL DEFAULT 'cobalt',
+      ha_webhook_url TEXT NOT NULL DEFAULT '',
+      ha_webhook_enabled INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS children (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      access_token TEXT NOT NULL UNIQUE,
+      default_weekly_minutes INTEGER NOT NULL DEFAULT 240,
+      weekday_allowed INTEGER NOT NULL DEFAULT 0,
+      avatar_color TEXT NOT NULL DEFAULT '#2563EB',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS weekly_ledgers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+      week_start TEXT NOT NULL,
+      base_minutes INTEGER NOT NULL,
+      carryover_minutes INTEGER NOT NULL DEFAULT 0,
+      carryover_source_week TEXT,
+      carryover_choice_next_week TEXT NOT NULL DEFAULT 'pending',
+      carryover_decided_by TEXT,
+      carryover_decided_at INTEGER,
+      sunday_8pm_notified_at INTEGER,
+      closed_at INTEGER,
+      final_remaining_minutes INTEGER,
+      created_at INTEGER NOT NULL,
+      UNIQUE(child_id, week_start)
+    );
+
+    CREATE TABLE IF NOT EXISTS holidays (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+      week_start TEXT NOT NULL,
+      holiday_date TEXT NOT NULL,
+      title TEXT NOT NULL,
+      bonus_minutes INTEGER NOT NULL,
+      created_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS adjustments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+      week_start TEXT NOT NULL,
+      delta_minutes INTEGER NOT NULL,
+      reason TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'manual',
+      created_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+      week_start TEXT NOT NULL,
+      category TEXT NOT NULL CHECK (category IN ('media', 'game')),
+      planned_minutes INTEGER NOT NULL,
+      planned_detail TEXT NOT NULL DEFAULT '',
+      final_category TEXT CHECK (final_category IN ('media', 'game')),
+      final_detail TEXT,
+      started_at INTEGER NOT NULL,
+      planned_end_at INTEGER NOT NULL,
+      ended_at INTEGER,
+      duration_seconds INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'completed', 'force_ended')),
+      ended_by TEXT,
+      notified_start INTEGER NOT NULL DEFAULT 0,
+      notified_warn_10 INTEGER NOT NULL DEFAULT 0,
+      notified_warn_5 INTEGER NOT NULL DEFAULT 0,
+      notified_due INTEGER NOT NULL DEFAULT 0,
+      last_overtime_bucket INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      role TEXT NOT NULL CHECK (role IN ('parent', 'child')),
+      child_id INTEGER REFERENCES children(id) ON DELETE CASCADE,
+      actor_label TEXT NOT NULL DEFAULT '',
+      endpoint TEXT NOT NULL UNIQUE,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      user_agent TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      last_used_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS webauthn_credentials (
+      id TEXT PRIMARY KEY,
+      actor_name TEXT NOT NULL,
+      device_label TEXT NOT NULL DEFAULT '',
+      public_key TEXT NOT NULL,
+      counter INTEGER NOT NULL DEFAULT 0,
+      transports TEXT NOT NULL DEFAULT '[]',
+      created_at INTEGER NOT NULL,
+      last_used_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS notifications_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      child_id INTEGER REFERENCES children(id) ON DELETE SET NULL,
+      event_type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_sessions_child_week ON sessions(child_id, week_start);
+    CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
+    CREATE INDEX IF NOT EXISTS idx_holidays_child_date ON holidays(child_id, holiday_date);
+    CREATE INDEX IF NOT EXISTS idx_adjustments_child_week ON adjustments(child_id, week_start);
+    CREATE INDEX IF NOT EXISTS idx_notif_created ON notifications_log(created_at DESC);
+  `);
+
+  const settingCols = db.prepare('PRAGMA table_info(settings)').all();
+  if (!settingCols.some((c) => c.name === 'button_theme')) {
+    db.exec("ALTER TABLE settings ADD COLUMN button_theme TEXT NOT NULL DEFAULT 'cobalt'");
+  }
+
+  const now = Date.now();
+  const settingsRow = db.prepare('SELECT id FROM settings WHERE id = 1').get();
+  if (!settingsRow) {
+    const initialPin = process.env.DEFAULT_PARENT_PIN || '1234';
+    db.prepare(
+      `INSERT INTO settings (id, parent_pin_hash, pin_is_default, overtime_interval_minutes, button_theme, ha_webhook_url, ha_webhook_enabled, updated_at)
+       VALUES (1, ?, 1, 5, 'cobalt', '', 0, ?)`
+    ).run(hashPin(initialPin), now);
+  }
+
+  const childCount = db.prepare('SELECT COUNT(*) AS cnt FROM children').get().cnt;
+  if (childCount === 0) {
+    const insertChild = db.prepare(
+      `INSERT INTO children (name, access_token, default_weekly_minutes, weekday_allowed, avatar_color, sort_order, created_at)
+       VALUES (?, ?, ?, 0, ?, ?, ?)`
+    );
+    insertChild.run('정지우', generateAccessToken(), 240, '#2563EB', 1, now);
+    insertChild.run('정준우', generateAccessToken(), 240, '#0D9488', 2, now);
+  }
+
+  const currentWeek = getWeekStart(now);
+  const children = db.prepare('SELECT id FROM children ORDER BY sort_order, id').all();
+  for (const ch of children) {
+    ensureWeekLedger(ch.id, currentWeek, now);
+  }
+}
+
+export function getSettings() {
+  return db.prepare('SELECT * FROM settings WHERE id = 1').get();
+}
+
+export function ensureWeekLedger(childId, weekStart, nowMs = Date.now()) {
+  const existing = db
+    .prepare('SELECT * FROM weekly_ledgers WHERE child_id = ? AND week_start = ?')
+    .get(childId, weekStart);
+  if (existing) return existing;
+
+  const child = db.prepare('SELECT * FROM children WHERE id = ?').get(childId);
+  if (!child) return null;
+
+  db.prepare(
+    `INSERT INTO weekly_ledgers (child_id, week_start, base_minutes, carryover_minutes, created_at)
+     VALUES (?, ?, ?, 0, ?)`
+  ).run(childId, weekStart, child.default_weekly_minutes, nowMs);
+
+  return db
+    .prepare('SELECT * FROM weekly_ledgers WHERE child_id = ? AND week_start = ?')
+    .get(childId, weekStart);
+}
+
+export function computeWeekBalance(childId, weekStart, nowMs = Date.now()) {
+  const ledger = ensureWeekLedger(childId, weekStart, nowMs);
+  if (!ledger) return null;
+
+  const holidaySum =
+    db
+      .prepare('SELECT COALESCE(SUM(bonus_minutes), 0) AS total FROM holidays WHERE child_id = ? AND week_start = ?')
+      .get(childId, weekStart).total || 0;
+
+  const manualAdjSum =
+    db
+      .prepare(
+        "SELECT COALESCE(SUM(delta_minutes), 0) AS total FROM adjustments WHERE child_id = ? AND week_start = ? AND kind = 'manual'"
+      )
+      .get(childId, weekStart).total || 0;
+
+  const completedUsedSeconds =
+    db
+      .prepare(
+        "SELECT COALESCE(SUM(duration_seconds), 0) AS total FROM sessions WHERE child_id = ? AND week_start = ? AND status != 'running'"
+      )
+      .get(childId, weekStart).total || 0;
+
+  const activeSession = db
+    .prepare("SELECT * FROM sessions WHERE child_id = ? AND status = 'running' ORDER BY started_at DESC LIMIT 1")
+    .get(childId);
+
+  let activeElapsedSeconds = 0;
+  if (activeSession && activeSession.week_start === weekStart) {
+    activeElapsedSeconds = Math.max(0, Math.floor((nowMs - activeSession.started_at) / 1000));
+  }
+
+  const totalAllowedMinutes = ledger.base_minutes + ledger.carryover_minutes + holidaySum + manualAdjSum;
+  const totalAllowedSeconds = totalAllowedMinutes * 60;
+  const totalUsedSeconds = completedUsedSeconds + activeElapsedSeconds;
+  const remainingSeconds = totalAllowedSeconds - totalUsedSeconds;
+
+  return {
+    ledger,
+    holidaySum,
+    manualAdjSum,
+    totalAllowedMinutes,
+    totalAllowedSeconds,
+    completedUsedSeconds,
+    activeElapsedSeconds,
+    totalUsedSeconds,
+    remainingSeconds,
+    activeSession,
+  };
+}
+
+export function computeChildSnapshot(childId, nowMs = Date.now()) {
+  const child = db.prepare('SELECT * FROM children WHERE id = ?').get(childId);
+  if (!child) return null;
+
+  const settings = getSettings();
+  const weekStart = getWeekStart(nowMs);
+  const weekEnd = getWeekEndDateStr(weekStart);
+  const kstNow = getKstParts(nowMs);
+  const balance = computeWeekBalance(childId, weekStart, nowMs);
+
+  const holidays = db
+    .prepare('SELECT * FROM holidays WHERE child_id = ? AND week_start = ? ORDER BY holiday_date ASC, id ASC')
+    .all(childId, weekStart);
+
+  const todayHolidays = holidays.filter((h) => h.holiday_date === kstNow.dateStr);
+
+  const adjustments = db
+    .prepare('SELECT * FROM adjustments WHERE child_id = ? AND week_start = ? ORDER BY created_at DESC, id DESC')
+    .all(childId, weekStart);
+
+  const sessions = db
+    .prepare('SELECT * FROM sessions WHERE child_id = ? AND week_start = ? ORDER BY started_at DESC, id DESC')
+    .all(childId, weekStart);
+
+  const isWeekend = isWeekendKst(nowMs);
+  const isHolidayToday = todayHolidays.length > 0;
+  const hasWeekdayOverride = Boolean(child.weekday_allowed);
+  const dayEligible = isWeekend || isHolidayToday || hasWeekdayOverride;
+  const hasRemainingTime = balance.remainingSeconds > 0;
+
+  let blockReason = null;
+  if (!dayEligible) {
+    blockReason = '평일에는 사용할 수 없어요 (주말 · 공휴일에만 시작 가능)';
+  } else if (!hasRemainingTime && !balance.activeSession) {
+    blockReason = '이번 주 남은 사용 시간이 없어요';
+  }
+
+  let activeSessionDto = null;
+  if (balance.activeSession) {
+    const s = balance.activeSession;
+    const elapsedSeconds = Math.max(0, Math.floor((nowMs - s.started_at) / 1000));
+    const plannedSeconds = s.planned_minutes * 60;
+    const remainingPlannedSeconds = plannedSeconds - elapsedSeconds;
+    const overtimeSeconds = Math.max(0, elapsedSeconds - plannedSeconds);
+    const isOvertime = remainingPlannedSeconds <= 0;
+
+    let alertPhase = 'normal';
+    if (isOvertime) {
+      alertPhase = 'overtime';
+    } else if (remainingPlannedSeconds <= 300) {
+      alertPhase = 'warn_5';
+    } else if (remainingPlannedSeconds <= 600 && s.planned_minutes > 10) {
+      alertPhase = 'warn_10';
+    }
+
+    activeSessionDto = {
+      id: s.id,
+      category: s.category,
+      planned_minutes: s.planned_minutes,
+      planned_detail: s.planned_detail,
+      started_at: s.started_at,
+      planned_end_at: s.planned_end_at,
+      elapsed_seconds: elapsedSeconds,
+      remaining_planned_seconds: remainingPlannedSeconds,
+      overtime_seconds: overtimeSeconds,
+      is_overtime: isOvertime,
+      alert_phase: alertPhase,
+    };
+  }
+
+  const projectedCarryoverMinutes = Math.round(balance.remainingSeconds / 60);
+  const sundayCarryoverEligible = isSundayAfter20Kst(nowMs) && projectedCarryoverMinutes !== 0;
+
+  return {
+    server_now_ms: nowMs,
+    child: {
+      id: child.id,
+      name: child.name,
+      access_token: child.access_token,
+      default_weekly_minutes: child.default_weekly_minutes,
+      weekday_allowed: Boolean(child.weekday_allowed),
+      avatar_color: child.avatar_color,
+    },
+    settings: {
+      overtime_interval_minutes: settings.overtime_interval_minutes,
+      button_theme: settings.button_theme || 'cobalt',
+    },
+    week: {
+      week_start: weekStart,
+      week_end: weekEnd,
+      week_label: formatWeekRangeKo(weekStart),
+      base_minutes: balance.ledger.base_minutes,
+      carryover_minutes: balance.ledger.carryover_minutes,
+      carryover_source_week: balance.ledger.carryover_source_week,
+      carryover_source_label: balance.ledger.carryover_source_week
+        ? formatWeekRangeKo(balance.ledger.carryover_source_week)
+        : null,
+      carryover_choice_next_week: balance.ledger.carryover_choice_next_week,
+      carryover_decided_by: balance.ledger.carryover_decided_by,
+      holiday_bonus_minutes: balance.holidaySum,
+      manual_adjustment_minutes: balance.manualAdjSum,
+      total_allowed_minutes: balance.totalAllowedMinutes,
+      completed_used_seconds: balance.completedUsedSeconds,
+      active_elapsed_seconds: balance.activeElapsedSeconds,
+      total_used_seconds: balance.totalUsedSeconds,
+      remaining_seconds: balance.remainingSeconds,
+      remaining_minutes_rounded: Math.round(balance.remainingSeconds / 60),
+    },
+    availability: {
+      today_date: kstNow.dateStr,
+      is_weekend: isWeekend,
+      is_holiday_today: isHolidayToday,
+      today_holidays: todayHolidays,
+      weekday_allowed: hasWeekdayOverride,
+      can_start: dayEligible && hasRemainingTime && !activeSessionDto,
+      block_reason: blockReason,
+    },
+    active_session: activeSessionDto,
+    sunday_carryover: {
+      is_sunday_window: isSundayAfter20Kst(nowMs),
+      eligible: sundayCarryoverEligible,
+      projected_minutes: projectedCarryoverMinutes,
+      current_choice: balance.ledger.carryover_choice_next_week,
+      decided_by: balance.ledger.carryover_decided_by,
+    },
+    holidays,
+    adjustments,
+    sessions,
+  };
+}
+
+export function getPreviousWeekSummary(childId, nowMs = Date.now()) {
+  const currentWeek = getWeekStart(nowMs);
+  const prevWeek = getPrevWeekStart(currentWeek);
+  const ledger = db
+    .prepare('SELECT * FROM weekly_ledgers WHERE child_id = ? AND week_start = ?')
+    .get(childId, prevWeek);
+  if (!ledger) return null;
+  return {
+    week_start: prevWeek,
+    week_label: formatWeekRangeKo(prevWeek),
+    base_minutes: ledger.base_minutes,
+    carryover_minutes: ledger.carryover_minutes,
+    final_remaining_minutes: ledger.final_remaining_minutes,
+    carryover_choice_next_week: ledger.carryover_choice_next_week,
+    closed_at: ledger.closed_at,
+  };
+}
+
+export function logNotification(childId, eventType, title, body, nowMs = Date.now()) {
+  db.prepare(
+    `INSERT INTO notifications_log (child_id, event_type, title, body, created_at)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(childId ?? null, eventType, title, body, nowMs);
+}
+
+export function getChildByToken(token) {
+  if (!token) return null;
+  return db.prepare('SELECT * FROM children WHERE access_token = ?').get(token);
+}
+
+export function getAllChildren() {
+  return db.prepare('SELECT * FROM children ORDER BY sort_order ASC, id ASC').all();
+}
+
+export function getNotificationsLog(limit = 40) {
+  return db
+    .prepare(
+      `SELECT n.*, c.name AS child_name
+       FROM notifications_log n
+       LEFT JOIN children c ON c.id = n.child_id
+       ORDER BY n.created_at DESC, n.id DESC
+       LIMIT ?`
+    )
+    .all(limit);
+}
+
+export function getPushSubscriptions(role = null, childId = null) {
+  if (role === 'parent') {
+    return db.prepare("SELECT * FROM push_subscriptions WHERE role = 'parent' ORDER BY last_used_at DESC").all();
+  }
+  if (role === 'child' && childId != null) {
+    return db
+      .prepare("SELECT * FROM push_subscriptions WHERE role = 'child' AND child_id = ? ORDER BY last_used_at DESC")
+      .all(childId);
+  }
+  return db.prepare('SELECT * FROM push_subscriptions ORDER BY role ASC, last_used_at DESC').all();
+}
+

@@ -1,0 +1,66 @@
+export function formatClock(totalSeconds) {
+  const neg = totalSeconds < 0;
+  const abs = Math.abs(Math.floor(totalSeconds));
+  const h = Math.floor(abs / 3600);
+  const m = Math.floor((abs % 3600) / 60);
+  const s = abs % 60;
+  const p = (n) => String(n).padStart(2, '0');
+  const core = h > 0 ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`;
+  return neg ? `-${core}` : core;
+}
+
+export function formatMinutesLabel(minutes) {
+  const neg = minutes < 0;
+  const abs = Math.abs(Math.round(minutes));
+  const h = Math.floor(abs / 60);
+  const m = abs % 60;
+  const prefix = neg ? '-' : '';
+  if (h > 0 && m > 0) return `${prefix}${h}시간 ${m}분`;
+  if (h > 0) return `${prefix}${h}시간`;
+  return `${prefix}${m}분`;
+}
+
+export function formatSecondsSummary(totalSeconds) {
+  const neg = totalSeconds < 0;
+  const abs = Math.abs(Math.round(totalSeconds));
+  const h = Math.floor(abs / 3600);
+  const m = Math.floor((abs % 3600) / 60);
+  const s = abs % 60;
+  const prefix = neg ? '-' : '';
+  if (h > 0) return `${prefix}${h}시간 ${m}분`;
+  if (m > 0) return `${prefix}${m}분${abs < 300 && s > 0 ? ` ${s}초` : ''}`;
+  return `${prefix}${s}초`;
+}
+
+export function formatKstTime(epochMs) {
+  const kst = new Date(epochMs + 9 * 3600 * 1000);
+  const h = String(kst.getUTCHours()).padStart(2, '0');
+  const m = String(kst.getUTCMinutes()).padStart(2, '0');
+  return `${h}:${m}`;
+}
+
+export function formatKstDateTime(epochMs) {
+  const kst = new Date(epochMs + 9 * 3600 * 1000);
+  const mo = kst.getUTCMonth() + 1;
+  const d = kst.getUTCDate();
+  const h = String(kst.getUTCHours()).padStart(2, '0');
+  const m = String(kst.getUTCMinutes()).padStart(2, '0');
+  return `${mo}/${d} ${h}:${m}`;
+}
+
+export function getTodayKstDateStr() {
+  const kst = new Date(Date.now() + 9 * 3600 * 1000);
+  const y = kst.getUTCFullYear();
+  const m = String(kst.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(kst.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}

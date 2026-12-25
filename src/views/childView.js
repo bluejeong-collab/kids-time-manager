@@ -1,0 +1,851 @@
+import {
+  apiFetch,
+  ensureServiceWorker,
+  getCurrentPushStatus,
+  subscribeWebPush,
+  isIosDevice,
+  isStandalonePwa,
+} from '../utils/api.js';
+import {
+  formatClock,
+  formatMinutesLabel,
+  formatSecondsSummary,
+  formatKstTime,
+  formatKstDateTime,
+  escapeHtml,
+} from '../utils/format.js';
+import { showToast } from '../components/toast.js';
+import { applyButtonTheme, applyColorMode, getResolvedColorScheme, toggleQuickDarkLight } from '../utils/theme.js';
+
+export function mountChildView(root, token) {
+  root.className = 'app-shell child-shell';
+
+  const ui = {
+    state: null,
+    serverOffsetMs: 0,
+    sseConnected: false,
+    activeTab: 'sessions', // 'sessions' | 'ledger'
+    prevTabIdx: 0,
+    modal: null, // null | 'start' | 'end' | 'push'
+    startDraft: { category: 'media', planned_minutes: 30, planned_detail: '' },
+    endDraft: { category: 'media', detail: '' },
+    pushStatus: { supported: true, permission: 'default', subscribed: false },
+    busy: false,
+  };
+
+  let eventSource = null;
+  let tickTimer = null;
+  let lastAlertPhase = null;
+
+  function nowServerMs() {
+    return Date.now() + ui.serverOffsetMs;
+  }
+
+  async function refreshPushStatus() {
+    ui.pushStatus = await getCurrentPushStatus();
+  }
+
+  async function loadState() {
+    try {
+      const data = await apiFetch(`/api/child/${encodeURIComponent(token)}/state`);
+      ui.state = data;
+      ui.serverOffsetMs = (data.server_now_ms || Date.now()) - Date.now();
+      applyButtonTheme(data.settings?.button_theme || 'cobalt');
+      await refreshPushStatus();
+      render();
+    } catch (err) {
+      root.innerHTML = `
+        <div class="card" style="margin-top: 24px; text-align: center;">
+          <h1 class="top-title" style="margin-bottom: 8px;">접속할 수 없습니다</h1>
+          <p class="helper-text">${escapeHtml(err.message)}</p>
+        </div>
+      `;
+    }
+  }
+
+  function connectSse() {
+    if (eventSource) eventSource.close();
+    eventSource = new EventSource(`/api/child/${encodeURIComponent(token)}/events`);
+    eventSource.addEventListener('ready', () => {
+      ui.sseConnected = true;
+      updateConnectionDot();
+    });
+    eventSource.addEventListener('update', () => {
+      loadState();
+    });
+    eventSource.onerror = () => {
+      ui.sseConnected = false;
+      updateConnectionDot();
+    };
+  }
+
+  function updateConnectionDot() {
+    const dot = root.querySelector('[data-conn-dot]');
+    if (dot) {
+      dot.className = `live-dot${ui.sseConnected ? '' : ' offline'}`;
+    }
+  }
+
+  function computeLiveMetrics() {
+    const st = ui.state;
+    if (!st) return null;
+    const now = nowServerMs();
+    const s = st.active_session;
+    let activeElapsed = 0;
+    let remainingPlanned = 0;
+    let overtimeSec = 0;
+    let alertPhase = 'normal';
+
+    if (s) {
+      activeElapsed = Math.max(0, Math.floor((now - s.started_at) / 1000));
+      const plannedSec = s.planned_minutes * 60;
+      remainingPlanned = plannedSec - activeElapsed;
+      overtimeSec = Math.max(0, activeElapsed - plannedSec);
+
+      if (remainingPlanned <= 0) {
+        alertPhase = 'overtime';
+      } else if (remainingPlanned <= 300) {
+        alertPhase = 'warn_5';
+      } else if (remainingPlanned <= 600 && s.planned_minutes > 10) {
+        alertPhase = 'warn_10';
+      }
+    }
+
+    const totalAllowedSec = st.week.total_allowed_minutes * 60;
+    const totalUsedSec = st.week.completed_used_seconds + activeElapsed;
+    const remainingWeeklySec = totalAllowedSec - totalUsedSec;
+
+    return {
+      activeElapsed,
+      remainingPlanned,
+      overtimeSec,
+      alertPhase,
+      totalAllowedSec,
+      totalUsedSec,
+      remainingWeeklySec,
+    };
+  }
+
+  function updateBodyTheme(alertPhase) {
+    const isOver = alertPhase === 'overtime';
+    document.body.classList.toggle('is-overtime-screen', isOver);
+    document.body.classList.toggle('is-caution-screen', alertPhase === 'warn_5');
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      if (isOver) meta.setAttribute('content', '#991B1B');
+      else meta.setAttribute('content', getResolvedColorScheme() === 'dark' ? '#111318' : '#F8F7F3');
+    }
+  }
+
+  function tickLiveTimers() {
+    const m = computeLiveMetrics();
+    if (!m) return;
+
+    // If phase transitioned across 10m / 5m / overtime boundary, re-render structural UI cleanly
+    if (lastAlertPhase !== null && lastAlertPhase !== m.alertPhase) {
+      lastAlertPhase = m.alertPhase;
+      updateBodyTheme(m.alertPhase);
+      if (!ui.modal) {
+        render();
+        return;
+      }
+    }
+    lastAlertPhase = m.alertPhase;
+    updateBodyTheme(m.alertPhase);
+
+    const setEl = (sel, text) => {
+      const el = root.querySelector(sel);
+      if (el) el.textContent = text;
+    };
+
+    setEl('[data-live="weekly-remaining"]', formatSecondsSummary(m.remainingWeeklySec));
+    setEl('[data-live="weekly-remaining-clock"]', formatClock(m.remainingWeeklySec));
+    setEl('[data-live="weekly-used"]', formatSecondsSummary(m.totalUsedSec));
+    setEl('[data-live="session-elapsed"]', formatClock(m.activeElapsed));
+    setEl('[data-live="session-planned-left"]', formatClock(Math.max(0, m.remainingPlanned)));
+    setEl('[data-live="session-overtime"]', `+${formatClock(m.overtimeSec)}`);
+    setEl('[data-live="session-overtime-summary"]', formatSecondsSummary(m.overtimeSec));
+
+    const bar = root.querySelector('[data-live="progress-bar"]');
+    if (bar && m.totalAllowedSec > 0) {
+      const pct = Math.min(100, Math.max(0, (m.totalUsedSec / m.totalAllowedSec) * 100));
+      bar.style.width = `${pct.toFixed(1)}%`;
+    }
+
+    const ring = root.querySelector('[data-live="ring-progress"]');
+    const ringTxt = root.querySelector('[data-live="ring-pct"]');
+    if (ring && m.totalAllowedSec > 0) {
+      const remRatio = Math.min(1, Math.max(0, m.remainingWeeklySec / m.totalAllowedSec));
+      const circ = 163.36;
+      ring.style.strokeDashoffset = (circ * (1 - remRatio)).toFixed(2);
+      if (ringTxt) ringTxt.textContent = `${Math.round(remRatio * 100)}%`;
+    }
+  }
+
+  function renderPushNotice() {
+    const { supported, permission, subscribed } = ui.pushStatus;
+    if (subscribed) return '';
+
+    if (isIosDevice() && !isStandalonePwa()) {
+      return `
+        <div class="banner banner-info">
+          <div>
+            <strong>홈 화면에 추가해 주세요</strong><br />
+            사파리 공유 버튼(□↑) → <strong>홈 화면에 추가</strong> 후 실행해야 시간 경고 알림이 울립니다.
+          </div>
+        </div>
+      `;
+    }
+
+    if (supported && permission !== 'denied') {
+      return `
+        <div class="banner banner-info">
+          <div><strong>시간 알림이 꺼져 있어요</strong><br />10분·5분 전 및 초과 경고를 받으려면 켜주세요.</div>
+          <button class="btn btn-sm btn-primary" data-action="enable-push">알림 켜기</button>
+        </div>
+      `;
+    }
+
+    if (permission === 'denied') {
+      return `
+        <div class="banner banner-warn">
+          <div>아이폰 설정 &gt; 알림에서 이 앱의 알림을 허용해 주세요.</div>
+        </div>
+      `;
+    }
+
+    return '';
+  }
+
+  function renderStartModal() {
+    const st = ui.state;
+    const maxMin = Math.max(1, Math.floor(st.week.remaining_seconds / 60));
+    const presets = [15, 30, 45, 60, 90].filter((v) => v <= maxMin);
+    if (ui.startDraft.planned_minutes > maxMin) {
+      ui.startDraft.planned_minutes = Math.min(30, maxMin);
+    }
+
+    const plannedEndPreview = formatKstTime(nowServerMs() + ui.startDraft.planned_minutes * 60_000);
+
+    return `
+      <div class="modal-backdrop" data-action="close-modal-backdrop">
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="start-modal-title">
+          <div class="modal-header">
+            <h2 class="modal-title" id="start-modal-title">사용 시작 정보 입력</h2>
+            <button class="btn btn-xs btn-ghost" data-action="close-modal">닫기</button>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">무엇을 할 건가요?</label>
+            <div class="choice-grid-2">
+              <button type="button" class="choice-card ${ui.startDraft.category === 'media' ? 'selected-media' : ''}" data-action="pick-start-cat" data-val="media">
+                🎬 미디어
+              </button>
+              <button type="button" class="choice-card ${ui.startDraft.category === 'game' ? 'selected-game' : ''}" data-action="pick-start-cat" data-val="game">
+                🎮 게임
+              </button>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">얼마나 사용할까요? (최대 ${formatMinutesLabel(maxMin)})</label>
+            <div class="chip-row">
+              ${presets
+                .map(
+                  (m) => `
+                <button type="button" class="chip ${ui.startDraft.planned_minutes === m ? 'active' : ''}" data-action="pick-start-min" data-val="${m}">${m}분</button>
+              `
+                )
+                .join('')}
+            </div>
+            <input
+              type="number"
+              class="input tabular"
+              id="start-minutes-input"
+              min="1"
+              max="${maxMin}"
+              value="${ui.startDraft.planned_minutes}"
+              inputmode="numeric"
+            />
+            <div class="helper-text">지금 시작하면 <strong data-planned-end-preview>${plannedEndPreview}</strong>에 종료 알림이 울려요.</div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="start-detail-input">자세한 내용</label>
+            <input
+              type="text"
+              class="input"
+              id="start-detail-input"
+              placeholder="예: 유튜브 과학 영상, 브롤스타즈"
+              value="${escapeHtml(ui.startDraft.planned_detail)}"
+              maxlength="100"
+            />
+          </div>
+
+          <button type="button" class="btn btn-lg btn-primary" id="submit-start-btn" data-action="submit-start" ${ui.busy ? 'disabled' : ''}>
+            ${ui.busy ? '시작하는 중...' : '사용 시작하기'}
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderEndModal() {
+    const m = computeLiveMetrics();
+    const s = ui.state.active_session;
+    if (!s || !m) return '';
+    const isOver = m.overtimeSec > 0;
+
+    return `
+      <div class="modal-backdrop" data-action="close-modal-backdrop">
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="end-modal-title">
+          <div class="modal-header">
+            <h2 class="modal-title" id="end-modal-title">사용 종료 확인</h2>
+            <button class="btn btn-xs btn-ghost" data-action="close-modal">닫기</button>
+          </div>
+
+          <div class="stat-box" style="margin-bottom: 14px; text-align: left; padding: 12px;">
+            <div class="flex-between">
+              <span class="helper-text" style="margin:0;">이번 사용 시간</span>
+              <strong class="tabular" style="font-size:16px;">${formatSecondsSummary(m.activeElapsed)}</strong>
+            </div>
+            ${
+              isOver
+                ? `<div class="flex-between" style="margin-top:4px; color: var(--danger);">
+                     <span>예정(${s.planned_minutes}분) 초과</span>
+                     <strong class="tabular">+${formatSecondsSummary(m.overtimeSec)}</strong>
+                   </div>`
+                : ''
+            }
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">항목 확인 (필요 시 수정 가능)</label>
+            <div class="choice-grid-2">
+              <button type="button" class="choice-card ${ui.endDraft.category === 'media' ? 'selected-media' : ''}" data-action="pick-end-cat" data-val="media">
+                🎬 미디어
+              </button>
+              <button type="button" class="choice-card ${ui.endDraft.category === 'game' ? 'selected-game' : ''}" data-action="pick-end-cat" data-val="game">
+                🎮 게임
+              </button>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="end-detail-input">자세한 내용 (시작 시 내용 미리 입력됨)</label>
+            <textarea
+              class="textarea"
+              id="end-detail-input"
+              maxlength="200"
+              placeholder="무엇을 했는지 확인하거나 수정해 주세요"
+            >${escapeHtml(ui.endDraft.detail)}</textarea>
+          </div>
+
+          <button type="button" class="btn btn-lg ${isOver ? 'btn-danger' : 'btn-primary'}" id="submit-end-btn" data-action="submit-end" ${ui.busy ? 'disabled' : ''}>
+            ${ui.busy ? '저장 중...' : '사용 종료 확정'}
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  function render() {
+    const st = ui.state;
+    if (!st) return;
+
+    const m = computeLiveMetrics();
+    lastAlertPhase = m.alertPhase;
+    updateBodyTheme(m.alertPhase);
+
+    const { child, week, availability, active_session: s, holidays, adjustments, sessions } = st;
+    const isOvertime = m.alertPhase === 'overtime';
+    const isCaution5 = m.alertPhase === 'warn_5';
+    const isCaution10 = m.alertPhase === 'warn_10';
+
+    const pct = m.totalAllowedSec > 0 ? Math.min(100, Math.max(0, (m.totalUsedSec / m.totalAllowedSec) * 100)) : 100;
+    const barClass = m.remainingWeeklySec <= 0 || isOvertime ? 'danger' : pct >= 80 ? 'warn' : '';
+
+    const breakdownParts = [`기본 ${formatMinutesLabel(week.base_minutes)}`];
+    if (week.carryover_minutes !== 0) {
+      breakdownParts.push(`이월 ${week.carryover_minutes > 0 ? '+' : ''}${week.carryover_minutes}분`);
+    }
+    if (week.holiday_bonus_minutes > 0) {
+      breakdownParts.push(`공휴일 +${week.holiday_bonus_minutes}분`);
+    }
+    if (week.manual_adjustment_minutes !== 0) {
+      breakdownParts.push(`가감 ${week.manual_adjustment_minutes > 0 ? '+' : ''}${week.manual_adjustment_minutes}분`);
+    }
+
+    let activeBlockHtml = '';
+    if (s) {
+      const catBadge =
+        s.category === 'game'
+          ? '<span class="badge badge-game">🎮 게임</span>'
+          : '<span class="badge badge-media">🎬 미디어</span>';
+
+      if (isOvertime) {
+        activeBlockHtml = `
+          <div class="overtime-hero-box" id="overtime-alert-screen">
+            <div class="overtime-hero-title">⚠️ 예정 시간 초과 경고!</div>
+            <div>${catBadge} <span style="font-size:13px; opacity:0.92;">예정 ${s.planned_minutes}분 종료 (${formatKstTime(s.planned_end_at)})</span></div>
+            <div class="overtime-big-clock tabular" data-live="session-overtime">+${formatClock(m.overtimeSec)}</div>
+            <div class="overtime-subinfo">
+              초과 중 · 총 사용 <strong class="tabular" data-live="session-elapsed">${formatClock(m.activeElapsed)}</strong><br />
+              주간 남은 시간: <strong class="tabular" data-live="weekly-remaining">${formatSecondsSummary(m.remainingWeeklySec)}</strong>
+            </div>
+            <div style="margin-top: 14px;">
+              <button type="button" class="btn btn-lg" style="background:#ffffff; color:#991B1B;" id="open-end-modal-btn" data-action="open-end-modal">
+                지금 사용 종료하기
+              </button>
+            </div>
+          </div>
+        `;
+      } else {
+        const noticeBanner = isCaution5
+          ? `<div class="banner banner-warn" style="margin-bottom:10px;"><strong>⏰ 5분 전!</strong> 곧 끝날 시간이에요. 마무리해 주세요.</div>`
+          : isCaution10
+            ? `<div class="banner banner-info" style="margin-bottom:10px;"><strong>🔔 10분 전</strong> 예정 종료 10분 전입니다.</div>`
+            : '';
+
+        activeBlockHtml = `
+          <div class="card" style="margin-bottom: 12px;">
+            ${noticeBanner}
+            <div class="flex-between">
+              <div style="display:flex; align-items:center; gap:6px;">
+                ${catBadge}
+                <strong style="font-size:14.5px;">${escapeHtml(s.planned_detail)}</strong>
+              </div>
+              <span class="badge badge-ok">사용 중</span>
+            </div>
+            <div class="running-panel ${isCaution5 ? 'is-caution' : ''}">
+              <div class="flex-between">
+                <span class="helper-text" style="margin:0;">종료 예정 ${formatKstTime(s.planned_end_at)} (목표 ${s.planned_minutes}분)</span>
+                <span class="helper-text" style="margin:0;">경과 <strong class="tabular" data-live="session-elapsed">${formatClock(m.activeElapsed)}</strong></span>
+              </div>
+              <div class="running-clock-row">
+                <span style="font-size:13px; color:var(--ink-secondary); font-weight:650;">남은 예정 시간</span>
+                <span class="running-clock-big tabular" data-live="session-planned-left">${formatClock(Math.max(0, m.remainingPlanned))}</span>
+              </div>
+            </div>
+            <div style="margin-top: 12px;">
+              <button type="button" class="btn btn-lg btn-danger" id="open-end-modal-btn" data-action="open-end-modal">
+                사용 종료하기
+              </button>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    const sessionsHtml =
+      sessions.length === 0
+        ? '<div class="empty-state">이번 주 사용 기록이 아직 없어요.</div>'
+        : `<div class="list-stack">
+            ${sessions
+              .map((item) => {
+                const cat = item.final_category || item.category;
+                const detail = item.final_detail || item.planned_detail || '-';
+                const catBadge =
+                  cat === 'game'
+                    ? '<span class="badge badge-game">게임</span>'
+                    : '<span class="badge badge-media">미디어</span>';
+                const isRun = item.status === 'running';
+                const overtime = !isRun ? Math.max(0, item.duration_seconds - item.planned_minutes * 60) : 0;
+                return `
+                  <div class="list-item">
+                    <div class="list-item-main">
+                      <div class="list-item-title">
+                        ${catBadge}
+                        <span>${escapeHtml(detail)}</span>
+                      </div>
+                      <div class="list-item-meta">
+                        ${formatKstDateTime(item.started_at)} ~ ${item.ended_at ? formatKstTime(item.ended_at) : '진행 중'}
+                        · 예정 ${item.planned_minutes}분
+                        ${item.ended_by && item.ended_by !== 'child' ? `· ${escapeHtml(item.ended_by)} 종료` : ''}
+                      </div>
+                    </div>
+                    <div class="list-item-right">
+                      <strong class="tabular">${isRun ? '사용 중' : formatSecondsSummary(item.duration_seconds)}</strong>
+                      ${overtime > 0 ? `<span class="badge badge-danger">+${formatSecondsSummary(overtime)} 초과</span>` : ''}
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>`;
+
+    const ledgerItems = [
+      ...holidays.map((h) => ({
+        ts: h.created_at,
+        kind: 'holiday',
+        title: `🎉 ${h.holiday_date} ${h.title}`,
+        delta: h.bonus_minutes,
+        by: h.created_by,
+        desc: '공휴일 · 쉬는 날 추가 시간',
+      })),
+      ...adjustments.map((a) => ({
+        ts: a.created_at,
+        kind: a.kind,
+        title: a.kind === 'carryover' ? '📅 지난주 이월 반영' : a.delta_minutes > 0 ? '➕ 시간 추가' : '➖ 시간 차감',
+        delta: a.delta_minutes,
+        by: a.created_by,
+        desc: a.reason,
+      })),
+    ].sort((a, b) => b.ts - a.ts);
+
+    const ledgerHtml =
+      ledgerItems.length === 0
+        ? '<div class="empty-state">이번 주 공휴일 추가나 시간 가감 내역이 없어요.</div>'
+        : `<div class="list-stack">
+            ${ledgerItems
+              .map((row) => {
+                const sign = row.delta > 0 ? `+${row.delta}분` : `${row.delta}분`;
+                const badgeCls = row.delta > 0 ? 'badge-ok' : 'badge-danger';
+                return `
+                  <div class="list-item">
+                    <div class="list-item-main">
+                      <div class="list-item-title">${escapeHtml(row.title)}</div>
+                      <div class="list-item-desc">${escapeHtml(row.desc)}</div>
+                      <div class="list-item-meta">${formatKstDateTime(row.ts)} · ${escapeHtml(row.by)}</div>
+                    </div>
+                    <div class="list-item-right">
+                      <span class="badge ${badgeCls} tabular">${sign}</span>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>`;
+
+    const remRatio = m.totalAllowedSec > 0 ? Math.min(1, Math.max(0, m.remainingWeeklySec / m.totalAllowedSec)) : 0;
+    const remPct = Math.round(remRatio * 100);
+    const ringCirc = 163.36;
+    const ringOffset = (ringCirc * (1 - remRatio)).toFixed(2);
+    const ringStroke = isOvertime || m.remainingWeeklySec <= 0 ? 'var(--danger)' : barClass === 'warn' ? '#f59e0b' : (child.avatar_color || 'var(--accent)');
+    const orbClass = child.avatar_color === '#0D9488' ? 'teal' : 'blue';
+    const nextTabIdx = ui.activeTab === 'ledger' ? 1 : 0;
+    const isDark = getResolvedColorScheme() === 'dark';
+
+    root.innerHTML = `
+      <header class="top-bar">
+        <div class="top-bar-left">
+          <img src="/icons/child-180.png" alt="아이콘" class="brand-mark" />
+          <div>
+            <h1 class="top-title">${escapeHtml(child.name)} 시간표</h1>
+            <div class="top-subtitle">
+              <span class="live-dot${ui.sseConnected ? '' : ' offline'}" data-conn-dot></span>
+              <span>${escapeHtml(week.week_label)}</span>
+              ${availability.is_holiday_today ? '<span class="badge badge-ok">오늘 쉬는 날</span>' : ''}
+            </div>
+          </div>
+        </div>
+        <div class="top-actions">
+          <button type="button" class="icon-btn-theme" data-action="toggle-theme" aria-label="화면 테마 전환" title="${isDark ? '라이트 모드로' : '다크 모드로'}">
+            ${isDark ? '☀️' : '🌙'}
+          </button>
+          ${
+            ui.pushStatus.subscribed
+              ? `<button class="btn btn-xs btn-ghost btn-ghost-light" data-action="test-push">알림 테스트</button>`
+              : `<button class="btn btn-xs btn-ghost btn-ghost-light" data-action="enable-push">알림 켜기</button>`
+          }
+        </div>
+      </header>
+
+      ${renderPushNotice()}
+
+      ${activeBlockHtml}
+
+      <section class="card card-hero" aria-label="주간 시간 요약">
+        <div class="aurora-orb ${orbClass}"></div>
+        <div class="hero-remaining">
+          <div class="hero-top-flex">
+            <div>
+              <div class="hero-label">이번 주 남은 사용 시간</div>
+              <div class="hero-time tabular ${m.remainingWeeklySec <= 0 ? 'is-negative' : ''}" data-live="weekly-remaining">
+                ${formatSecondsSummary(m.remainingWeeklySec)}
+              </div>
+              <div class="helper-text tabular" data-live="weekly-remaining-clock" style="margin-top:2px;">
+                ${formatClock(m.remainingWeeklySec)}
+              </div>
+            </div>
+            <svg class="ring-gauge lg" viewBox="0 0 64 64" aria-hidden="true">
+              <circle class="ring-track" cx="32" cy="32" r="26" />
+              <circle
+                class="ring-fill"
+                data-live="ring-progress"
+                cx="32" cy="32" r="26"
+                stroke="${ringStroke}"
+                stroke-dasharray="${ringCirc}"
+                stroke-dashoffset="${ringOffset}"
+                transform="rotate(-90 32 32)"
+              />
+              <text class="ring-pct-text tabular" data-live="ring-pct" x="32" y="36" text-anchor="middle">${remPct}%</text>
+            </svg>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill ${barClass}" data-live="progress-bar" style="width:${pct.toFixed(1)}%"></div>
+          </div>
+          <div class="stats-row">
+            <div class="stat-box">
+              <div class="stat-box-label">총 가능 시간</div>
+              <div class="stat-box-val tabular">${formatMinutesLabel(week.total_allowed_minutes)}</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-box-label">사용한 시간</div>
+              <div class="stat-box-val tabular" data-live="weekly-used">${formatSecondsSummary(m.totalUsedSec)}</div>
+            </div>
+            <div class="stat-box">
+              <div class="stat-box-label">상태</div>
+              <div class="stat-box-val">${s ? (isOvertime ? '초과 중' : '사용 중') : availability.can_start ? '사용 가능' : '잠금'}</div>
+            </div>
+          </div>
+          <div class="breakdown-line">
+            ${breakdownParts.map((p) => `<span>${escapeHtml(p)}</span>`).join('<span>·</span>')}
+          </div>
+        </div>
+
+        ${
+          !s
+            ? availability.can_start
+              ? `<button type="button" class="btn btn-lg btn-primary btn-cta-hero" id="open-start-modal-btn" data-action="open-start-modal" style="margin-top:8px;">
+                   ▶ 미디어 · 게임 사용 시작
+                 </button>`
+              : `<div class="banner banner-warn" style="margin-top:8px; margin-bottom:0; justify-content:center; text-align:center;">
+                   ${escapeHtml(availability.block_reason)}
+                 </div>`
+            : ''
+        }
+      </section>
+
+      <div class="tabs" role="tablist" style="--tab-count: 2;">
+        <div class="nav-slider" style="transform: translateX(${nextTabIdx * 100}%);"></div>
+        <button type="button" class="tab-btn ${ui.activeTab === 'sessions' ? 'active' : ''}" data-action="switch-tab" data-tab="sessions">
+          사용 기록 (${sessions.length})
+        </button>
+        <button type="button" class="tab-btn ${ui.activeTab === 'ledger' ? 'active' : ''}" data-action="switch-tab" data-tab="ledger">
+          추가·가감 내역 (${ledgerItems.length})
+        </button>
+      </div>
+
+      <section>
+        ${ui.activeTab === 'sessions' ? sessionsHtml : ledgerHtml}
+      </section>
+
+      ${ui.modal === 'start' ? renderStartModal() : ''}
+      ${ui.modal === 'end' ? renderEndModal() : ''}
+    `;
+
+    const slider = root.querySelector('.nav-slider');
+    if (slider && ui.prevTabIdx !== nextTabIdx) {
+      slider.style.transition = 'none';
+      slider.style.transform = `translateX(${ui.prevTabIdx * 100}%)`;
+      void slider.offsetWidth;
+      slider.style.transition = '';
+      slider.style.transform = `translateX(${nextTabIdx * 100}%)`;
+    }
+    ui.prevTabIdx = nextTabIdx;
+  }
+
+  root.addEventListener('input', (e) => {
+    if (e.target.id === 'start-minutes-input') {
+      const maxMin = Math.max(1, Math.floor((ui.state?.week.remaining_seconds || 60) / 60));
+      const val = Number(e.target.value);
+      if (Number.isFinite(val)) {
+        ui.startDraft.planned_minutes = Math.max(1, Math.min(maxMin, Math.floor(val)));
+      }
+      const preview = root.querySelector('[data-planned-end-preview]');
+      if (preview && ui.startDraft.planned_minutes >= 1) {
+        preview.textContent = formatKstTime(nowServerMs() + ui.startDraft.planned_minutes * 60_000);
+      }
+      root.querySelectorAll('[data-action="pick-start-min"]').forEach((chip) => {
+        chip.classList.toggle('active', Number(chip.dataset.val) === ui.startDraft.planned_minutes);
+      });
+    } else if (e.target.id === 'start-detail-input') {
+      ui.startDraft.planned_detail = e.target.value;
+    } else if (e.target.id === 'end-detail-input') {
+      ui.endDraft.detail = e.target.value;
+    }
+  });
+
+  root.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const action = btn.dataset.action;
+
+    if (action === 'toggle-theme') {
+      const next = toggleQuickDarkLight();
+      showToast(next === 'dark' ? '다크 모드로 전환했습니다.' : '라이트 모드로 전환했습니다.');
+      render();
+      return;
+    }
+    if (action === 'close-modal') {
+      ui.modal = null;
+      render();
+      return;
+    }
+    if (action === 'close-modal-backdrop' && e.target === btn) {
+      ui.modal = null;
+      render();
+      return;
+    }
+    if (action === 'switch-tab') {
+      ui.activeTab = btn.dataset.tab;
+      render();
+      return;
+    }
+    if (action === 'open-start-modal') {
+      const maxMin = Math.max(1, Math.floor((ui.state?.week.remaining_seconds || 60) / 60));
+      ui.startDraft = {
+        category: 'media',
+        planned_minutes: Math.min(30, maxMin),
+        planned_detail: '',
+      };
+      ui.modal = 'start';
+      render();
+      return;
+    }
+    if (action === 'pick-start-cat') {
+      ui.startDraft.category = btn.dataset.val;
+      render();
+      return;
+    }
+    if (action === 'pick-start-min') {
+      ui.startDraft.planned_minutes = Number(btn.dataset.val);
+      render();
+      return;
+    }
+    if (action === 'open-end-modal') {
+      const s = ui.state?.active_session;
+      if (!s) return;
+      ui.endDraft = {
+        category: s.category,
+        detail: s.planned_detail || '',
+      };
+      ui.modal = 'end';
+      render();
+      return;
+    }
+    if (action === 'pick-end-cat') {
+      ui.endDraft.category = btn.dataset.val;
+      render();
+      return;
+    }
+    if (action === 'submit-start') {
+      if (ui.busy) return;
+      const maxMin = Math.max(1, Math.floor((ui.state?.week.remaining_seconds || 60) / 60));
+      const minVal = Number(root.querySelector('#start-minutes-input')?.value || ui.startDraft.planned_minutes);
+      const detailVal = String(root.querySelector('#start-detail-input')?.value || ui.startDraft.planned_detail).trim();
+
+      if (!Number.isInteger(minVal) || minVal < 1 || minVal > maxMin) {
+        showToast(`1분 ~ ${maxMin}분 사이로 입력해 주세요.`, true);
+        return;
+      }
+      if (!detailVal) {
+        showToast('무엇을 할지 자세한 내용을 입력해 주세요.', true);
+        return;
+      }
+
+      ui.busy = true;
+      render();
+      try {
+        const res = await apiFetch(`/api/child/${encodeURIComponent(token)}/sessions/start`, {
+          method: 'POST',
+          body: {
+            category: ui.startDraft.category,
+            planned_minutes: minVal,
+            planned_detail: detailVal,
+          },
+        });
+        ui.state = { ...ui.state, ...res.state };
+        ui.serverOffsetMs = (res.state.server_now_ms || Date.now()) - Date.now();
+        ui.modal = null;
+        showToast('타이머를 시작했습니다!');
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        ui.busy = false;
+        render();
+      }
+      return;
+    }
+    if (action === 'submit-end') {
+      if (ui.busy) return;
+      const s = ui.state?.active_session;
+      if (!s) return;
+      const detailVal = String(root.querySelector('#end-detail-input')?.value ?? ui.endDraft.detail).trim();
+      if (!detailVal) {
+        showToast('자세한 내용을 입력해 주세요.', true);
+        return;
+      }
+
+      ui.busy = true;
+      render();
+      try {
+        const res = await apiFetch(`/api/child/${encodeURIComponent(token)}/sessions/${s.id}/end`, {
+          method: 'POST',
+          body: {
+            category: ui.endDraft.category,
+            detail: detailVal,
+          },
+        });
+        ui.state = { ...ui.state, ...res.state };
+        ui.serverOffsetMs = (res.state.server_now_ms || Date.now()) - Date.now();
+        ui.modal = null;
+        showToast('사용을 종료하고 기록했습니다.');
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        ui.busy = false;
+        render();
+      }
+      return;
+    }
+    if (action === 'enable-push') {
+      try {
+        await subscribeWebPush(`/api/child/${encodeURIComponent(token)}/push/subscribe`);
+        await refreshPushStatus();
+        showToast('알림이 켜졌습니다!');
+        render();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+    if (action === 'test-push') {
+      try {
+        await apiFetch(`/api/child/${encodeURIComponent(token)}/push/test`, { method: 'POST', body: {} });
+        showToast('테스트 알림을 보냈습니다.');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+  });
+
+  ensureServiceWorker();
+  loadState();
+  connectSse();
+  tickTimer = setInterval(tickLiveTimers, 1000);
+
+  const closeSse = () => {
+    if (eventSource) {
+      eventSource.close();
+      eventSource = null;
+    }
+  };
+  window.addEventListener('beforeunload', closeSse);
+  window.addEventListener('pagehide', closeSse);
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      loadState();
+    }
+  });
+
+  return () => {
+    clearInterval(tickTimer);
+    closeSse();
+    window.removeEventListener('beforeunload', closeSse);
+    window.removeEventListener('pagehide', closeSse);
+    document.body.classList.remove('is-overtime-screen', 'is-caution-screen');
+  };
+}

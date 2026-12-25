@@ -934,7 +934,7 @@ export function mountParentView(root) {
             <div class="form-group">
               <label class="form-label">시간 (분)</label>
               <div class="chip-row">
-                ${[10, 20, 30, 60]
+                ${[10, 20, 30, 60, 90, 120]
                   .map(
                     (m) => `
                   <button type="button" class="chip ${ui.adjustDraft.delta_minutes === m ? 'active' : ''}" data-action="pick-adj-min" data-val="${m}">${m}분</button>
@@ -942,14 +942,22 @@ export function mountParentView(root) {
                   )
                   .join('')}
               </div>
-              <input type="number" id="adj-minutes-input" class="input tabular" min="1" max="1440" value="${ui.adjustDraft.delta_minutes}" inputmode="numeric" />
+              <input type="number" id="adj-minutes-input" class="input tabular" min="1" max="1440" value="${ui.adjustDraft.delta_minutes > 0 ? ui.adjustDraft.delta_minutes : ''}" inputmode="numeric" />
             </div>
             <div class="form-group">
               <label class="form-label" for="adj-reason-input">가감 사유 (필수)</label>
               <input type="text" id="adj-reason-input" class="input" placeholder="예: 방 청소 칭찬, 종료 미입력 차감" value="${escapeHtml(ui.adjustDraft.reason)}" maxlength="120" />
             </div>
             <button type="button" class="btn btn-lg ${ui.adjustDraft.sign === -1 ? 'btn-danger' : 'btn-primary'}" data-action="submit-adjust" ${ui.busy ? 'disabled' : ''}>
-              ${ui.adjustDraft.sign === 1 ? `+${ui.adjustDraft.delta_minutes}분 추가 저장` : `-${ui.adjustDraft.delta_minutes}분 차감 저장`}
+              ${
+                ui.adjustDraft.delta_minutes >= 1
+                  ? ui.adjustDraft.sign === 1
+                    ? `+${ui.adjustDraft.delta_minutes}분 추가 저장`
+                    : `-${ui.adjustDraft.delta_minutes}분 차감 저장`
+                  : ui.adjustDraft.sign === 1
+                    ? '추가할 시간(분) 입력'
+                    : '차감할 시간(분) 입력'
+              }
             </button>
           </div>
         </div>
@@ -1206,13 +1214,48 @@ export function mountParentView(root) {
   root.addEventListener('input', (e) => {
     const id = e.target.id;
     if (id === 'parent-pin-input') ui.loginPin = e.target.value;
-    else if (id === 'adj-minutes-input') ui.adjustDraft.delta_minutes = Math.max(1, Number(e.target.value) || 1);
-    else if (id === 'adj-reason-input') ui.adjustDraft.reason = e.target.value;
+    else if (id === 'adj-minutes-input') {
+      const raw = String(e.target.value || '').trim();
+      const parsed = raw === '' ? 0 : Math.max(0, Math.floor(Number(raw) || 0));
+      ui.adjustDraft.delta_minutes = parsed;
+      root.querySelectorAll('[data-action="pick-adj-min"]').forEach((c) => {
+        c.classList.toggle('active', parsed >= 1 && Number(c.dataset.val) === parsed);
+      });
+      const submitBtn = root.querySelector('[data-action="submit-adjust"]');
+      if (submitBtn) {
+        submitBtn.textContent =
+          parsed >= 1
+            ? ui.adjustDraft.sign === 1
+              ? `+${parsed}분 추가 저장`
+              : `-${parsed}분 차감 저장`
+            : ui.adjustDraft.sign === 1
+              ? '추가할 시간(분) 입력'
+              : '차감할 시간(분) 입력';
+      }
+    } else if (id === 'adj-reason-input') ui.adjustDraft.reason = e.target.value;
     else if (id === 'holiday-date-input') ui.holidayDraft.holiday_date = e.target.value;
     else if (id === 'holiday-title-input') ui.holidayDraft.title = e.target.value;
-    else if (id === 'holiday-min-input') ui.holidayDraft.bonus_minutes = Math.max(1, Number(e.target.value) || 1);
-    else if (id === 'cs-name-input') ui.childSettingsDraft.name = e.target.value;
-    else if (id === 'cs-min-input') ui.childSettingsDraft.default_weekly_minutes = Math.max(0, Number(e.target.value) || 0);
+    else if (id === 'holiday-min-input') {
+      const raw = String(e.target.value || '').trim();
+      const parsed = raw === '' ? 0 : Math.max(0, Math.floor(Number(raw) || 0));
+      ui.holidayDraft.bonus_minutes = parsed >= 1 ? parsed : 1;
+      root.querySelectorAll('[data-action="pick-holiday-min"]').forEach((c) => {
+        c.classList.toggle('active', parsed >= 1 && Number(c.dataset.val) === parsed);
+      });
+    } else if (id === 'cs-name-input') ui.childSettingsDraft.name = e.target.value;
+    else if (id === 'cs-min-input') {
+      const raw = String(e.target.value || '').trim();
+      const parsed = raw === '' ? -1 : Math.max(0, Math.floor(Number(raw) || 0));
+      ui.childSettingsDraft.default_weekly_minutes = Math.max(0, parsed);
+      root.querySelectorAll('[data-action="pick-cs-min"]').forEach((c) => {
+        c.classList.toggle('active', parsed >= 0 && Number(c.dataset.val) === parsed);
+      });
+    } else if (id === 'overtime-interval-input') {
+      const parsed = Math.floor(Number(e.target.value) || 0);
+      root.querySelectorAll('[data-action="pick-overtime-interval"]').forEach((c) => {
+        c.classList.toggle('active', parsed >= 1 && Number(c.dataset.val) === parsed);
+      });
+    }
   });
 
   root.addEventListener('change', (e) => {
@@ -1307,9 +1350,11 @@ export function mountParentView(root) {
     }
 
     if (action === 'submit-adjust') {
-      const mins = Math.abs(Number(root.querySelector('#adj-minutes-input')?.value || ui.adjustDraft.delta_minutes));
+      const adjEl = root.querySelector('#adj-minutes-input');
+      const rawMins = adjEl ? adjEl.value.trim() : String(ui.adjustDraft.delta_minutes || '');
+      const mins = rawMins === '' ? 0 : Number(rawMins);
       const reason = String(root.querySelector('#adj-reason-input')?.value || ui.adjustDraft.reason).trim();
-      if (!Number.isInteger(mins) || mins < 1) return showToast('1분 이상 입력해 주세요.', true);
+      if (!Number.isInteger(mins) || mins < 1) return showToast('1분 이상의 정수로 입력해 주세요.', true);
       if (!reason) return showToast('가감 사유를 반드시 입력해 주세요.', true);
 
       ui.busy = true;

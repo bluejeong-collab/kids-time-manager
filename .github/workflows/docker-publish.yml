@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - initial-setup
   workflow_dispatch:
 
 permissions:

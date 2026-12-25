@@ -15,7 +15,19 @@ import {
   escapeHtml,
 } from '../utils/format.js';
 import { showToast } from '../components/toast.js';
-import { applyButtonTheme, applyColorMode, getResolvedColorScheme, toggleQuickDarkLight } from '../utils/theme.js';
+import {
+  DESIGN_STYLES,
+  BUTTON_THEMES,
+  applyDesignStyle,
+  applyButtonTheme,
+  applyColorMode,
+  getDesignStylePreference,
+  getButtonThemePreference,
+  getColorModePreference,
+  getResolvedColorScheme,
+  toggleQuickDarkLight,
+} from '../utils/theme.js';
+import { ICONS } from '../utils/icons.js';
 
 export function mountChildView(root, token) {
   root.className = 'app-shell child-shell';
@@ -26,7 +38,7 @@ export function mountChildView(root, token) {
     sseConnected: false,
     activeTab: 'sessions', // 'sessions' | 'ledger'
     prevTabIdx: 0,
-    modal: null, // null | 'start' | 'end' | 'push'
+    modal: null, // null | 'start' | 'end' | 'theme'
     startDraft: { category: 'media', planned_minutes: 30, planned_detail: '' },
     endDraft: { category: 'media', detail: '' },
     pushStatus: { supported: true, permission: 'default', subscribed: false },
@@ -50,7 +62,6 @@ export function mountChildView(root, token) {
       const data = await apiFetch(`/api/child/${encodeURIComponent(token)}/state`);
       ui.state = data;
       ui.serverOffsetMs = (data.server_now_ms || Date.now()) - Date.now();
-      applyButtonTheme(data.settings?.button_theme || 'cobalt');
       await refreshPushStatus();
       render();
     } catch (err) {
@@ -133,7 +144,7 @@ export function mountChildView(root, token) {
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
       if (isOver) meta.setAttribute('content', '#991B1B');
-      else meta.setAttribute('content', getResolvedColorScheme() === 'dark' ? '#111318' : '#F8F7F3');
+      else applyColorMode(getColorModePreference());
     }
   }
 
@@ -239,10 +250,10 @@ export function mountChildView(root, token) {
             <label class="form-label">무엇을 할 건가요?</label>
             <div class="choice-grid-2">
               <button type="button" class="choice-card ${ui.startDraft.category === 'media' ? 'selected-media' : ''}" data-action="pick-start-cat" data-val="media">
-                🎬 미디어
+                ${ICONS.tv}<span>미디어</span>
               </button>
               <button type="button" class="choice-card ${ui.startDraft.category === 'game' ? 'selected-game' : ''}" data-action="pick-start-cat" data-val="game">
-                🎮 게임
+                ${ICONS.gamepad}<span>게임</span>
               </button>
             </div>
           </div>
@@ -283,7 +294,7 @@ export function mountChildView(root, token) {
           </div>
 
           <button type="button" class="btn btn-lg btn-primary" id="submit-start-btn" data-action="submit-start" ${ui.busy ? 'disabled' : ''}>
-            ${ui.busy ? '시작하는 중...' : '사용 시작하기'}
+            ${ICONS.play}<span>${ui.busy ? '시작하는 중...' : '사용 시작하기'}</span>
           </button>
         </div>
       </div>
@@ -323,10 +334,10 @@ export function mountChildView(root, token) {
             <label class="form-label">항목 확인 (필요 시 수정 가능)</label>
             <div class="choice-grid-2">
               <button type="button" class="choice-card ${ui.endDraft.category === 'media' ? 'selected-media' : ''}" data-action="pick-end-cat" data-val="media">
-                🎬 미디어
+                ${ICONS.tv}<span>미디어</span>
               </button>
               <button type="button" class="choice-card ${ui.endDraft.category === 'game' ? 'selected-game' : ''}" data-action="pick-end-cat" data-val="game">
-                🎮 게임
+                ${ICONS.gamepad}<span>게임</span>
               </button>
             </div>
           </div>
@@ -342,8 +353,74 @@ export function mountChildView(root, token) {
           </div>
 
           <button type="button" class="btn btn-lg ${isOver ? 'btn-danger' : 'btn-primary'}" id="submit-end-btn" data-action="submit-end" ${ui.busy ? 'disabled' : ''}>
-            ${ui.busy ? '저장 중...' : '사용 종료 확정'}
+            ${ICONS.stop}<span>${ui.busy ? '저장 중...' : '사용 종료 확정'}</span>
           </button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderThemeModal() {
+    const curStyle = getDesignStylePreference();
+    const curMode = getColorModePreference();
+    const curAccent = getButtonThemePreference();
+
+    return `
+      <div class="modal-backdrop" data-action="close-modal-backdrop">
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="theme-modal-title">
+          <div class="modal-header">
+            <h2 class="modal-title" id="theme-modal-title" style="display:flex; align-items:center; gap:8px;">
+              ${ICONS.palette}<span>내 화면 테마 꾸미기</span>
+            </h2>
+            <button type="button" class="btn btn-xs btn-ghost" data-action="close-modal">닫기</button>
+          </div>
+          <p class="helper-text" style="margin-top:0; margin-bottom:14px;">
+            이 기기에만 저장되며 다른 가족 기기 화면에는 영향을 주지 않아요.
+          </p>
+
+          <div class="form-group">
+            <label class="form-label">디자인 스타일</label>
+            <div class="style-picker-grid">
+              ${DESIGN_STYLES.map(
+                (st) => `
+                <button type="button" class="style-option-card ${curStyle === st.id ? 'active' : ''}" data-action="set-design-style" data-val="${st.id}">
+                  <span class="style-option-badge">${escapeHtml(st.badge)}</span>
+                  <div class="style-option-title">${escapeHtml(st.label)}</div>
+                  <div class="style-option-desc">${escapeHtml(st.desc)}</div>
+                </button>
+              `
+              ).join('')}
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">화면 밝기</label>
+            <div class="choice-grid-3">
+              <button type="button" class="choice-card ${curMode === 'system' ? 'selected-primary' : ''}" data-action="set-color-mode" data-val="system">
+                자동
+              </button>
+              <button type="button" class="choice-card ${curMode === 'light' ? 'selected-primary' : ''}" data-action="set-color-mode" data-val="light">
+                ${ICONS.sun}<span>라이트</span>
+              </button>
+              <button type="button" class="choice-card ${curMode === 'dark' ? 'selected-primary' : ''}" data-action="set-color-mode" data-val="dark">
+                ${ICONS.moon}<span>다크</span>
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label class="form-label">버튼 · 포인트 색상</label>
+            <div class="theme-swatch-grid">
+              ${BUTTON_THEMES.map(
+                (t) => `
+                <button type="button" class="theme-swatch-btn ${curAccent === t.id ? 'active' : ''}" data-action="set-button-theme" data-val="${t.id}">
+                  <span class="theme-swatch-dot" style="background:${t.color};"></span>
+                  <span>${escapeHtml(t.label.split(' ')[1] || t.label)}</span>
+                </button>
+              `
+              ).join('')}
+            </div>
+          </div>
         </div>
       </div>
     `;
@@ -380,13 +457,15 @@ export function mountChildView(root, token) {
     if (s) {
       const catBadge =
         s.category === 'game'
-          ? '<span class="badge badge-game">🎮 게임</span>'
-          : '<span class="badge badge-media">🎬 미디어</span>';
+          ? `<span class="badge badge-game">${ICONS.gamepad}<span>게임</span></span>`
+          : `<span class="badge badge-media">${ICONS.tv}<span>미디어</span></span>`;
 
       if (isOvertime) {
         activeBlockHtml = `
           <div class="overtime-hero-box" id="overtime-alert-screen">
-            <div class="overtime-hero-title">⚠️ 예정 시간 초과 경고!</div>
+            <div class="overtime-hero-title" style="display:flex; align-items:center; justify-content:center; gap:6px;">
+              ${ICONS.alert}<span>예정 시간 초과 경고!</span>
+            </div>
             <div>${catBadge} <span style="font-size:13px; opacity:0.92;">예정 ${s.planned_minutes}분 종료 (${formatKstTime(s.planned_end_at)})</span></div>
             <div class="overtime-big-clock tabular" data-live="session-overtime">+${formatClock(m.overtimeSec)}</div>
             <div class="overtime-subinfo">
@@ -395,16 +474,16 @@ export function mountChildView(root, token) {
             </div>
             <div style="margin-top: 14px;">
               <button type="button" class="btn btn-lg" style="background:#ffffff; color:#991B1B;" id="open-end-modal-btn" data-action="open-end-modal">
-                지금 사용 종료하기
+                ${ICONS.stop}<span>지금 사용 종료하기</span>
               </button>
             </div>
           </div>
         `;
       } else {
         const noticeBanner = isCaution5
-          ? `<div class="banner banner-warn" style="margin-bottom:10px;"><strong>⏰ 5분 전!</strong> 곧 끝날 시간이에요. 마무리해 주세요.</div>`
+          ? `<div class="banner banner-warn" style="margin-bottom:10px;"><strong style="display:inline-flex; align-items:center; gap:5px;">${ICONS.clock}<span>5분 전!</span></strong> 곧 끝날 시간이에요. 마무리해 주세요.</div>`
           : isCaution10
-            ? `<div class="banner banner-info" style="margin-bottom:10px;"><strong>🔔 10분 전</strong> 예정 종료 10분 전입니다.</div>`
+            ? `<div class="banner banner-info" style="margin-bottom:10px;"><strong style="display:inline-flex; align-items:center; gap:5px;">${ICONS.bell}<span>10분 전</span></strong> 예정 종료 10분 전입니다.</div>`
             : '';
 
         activeBlockHtml = `
@@ -429,7 +508,7 @@ export function mountChildView(root, token) {
             </div>
             <div style="margin-top: 12px;">
               <button type="button" class="btn btn-lg btn-danger" id="open-end-modal-btn" data-action="open-end-modal">
-                사용 종료하기
+                ${ICONS.stop}<span>사용 종료하기</span>
               </button>
             </div>
           </div>
@@ -447,8 +526,8 @@ export function mountChildView(root, token) {
                 const detail = item.final_detail || item.planned_detail || '-';
                 const catBadge =
                   cat === 'game'
-                    ? '<span class="badge badge-game">게임</span>'
-                    : '<span class="badge badge-media">미디어</span>';
+                    ? `<span class="badge badge-game">${ICONS.gamepad}<span>게임</span></span>`
+                    : `<span class="badge badge-media">${ICONS.tv}<span>미디어</span></span>`;
                 const isRun = item.status === 'running';
                 const overtime = !isRun ? Math.max(0, item.duration_seconds - item.planned_minutes * 60) : 0;
                 return `
@@ -478,7 +557,8 @@ export function mountChildView(root, token) {
       ...holidays.map((h) => ({
         ts: h.created_at,
         kind: 'holiday',
-        title: `🎉 ${h.holiday_date} ${h.title}`,
+        icon: ICONS.calendarPlus,
+        title: `${h.holiday_date} ${h.title}`,
         delta: h.bonus_minutes,
         by: h.created_by,
         desc: '공휴일 · 쉬는 날 추가 시간',
@@ -486,7 +566,8 @@ export function mountChildView(root, token) {
       ...adjustments.map((a) => ({
         ts: a.created_at,
         kind: a.kind,
-        title: a.kind === 'carryover' ? '📅 지난주 이월 반영' : a.delta_minutes > 0 ? '➕ 시간 추가' : '➖ 시간 차감',
+        icon: a.kind === 'carryover' ? ICONS.calendar : ICONS.sliders,
+        title: a.kind === 'carryover' ? '지난주 이월 반영' : a.delta_minutes > 0 ? '시간 추가' : '시간 차감',
         delta: a.delta_minutes,
         by: a.created_by,
         desc: a.reason,
@@ -504,7 +585,7 @@ export function mountChildView(root, token) {
                 return `
                   <div class="list-item">
                     <div class="list-item-main">
-                      <div class="list-item-title">${escapeHtml(row.title)}</div>
+                      <div class="list-item-title">${row.icon}<span>${escapeHtml(row.title)}</span></div>
                       <div class="list-item-desc">${escapeHtml(row.desc)}</div>
                       <div class="list-item-meta">${formatKstDateTime(row.ts)} · ${escapeHtml(row.by)}</div>
                     </div>
@@ -521,7 +602,7 @@ export function mountChildView(root, token) {
     const remPct = Math.round(remRatio * 100);
     const ringCirc = 163.36;
     const ringOffset = (ringCirc * (1 - remRatio)).toFixed(2);
-    const ringStroke = isOvertime || m.remainingWeeklySec <= 0 ? 'var(--danger)' : barClass === 'warn' ? '#f59e0b' : (child.avatar_color || 'var(--accent)');
+    const ringStroke = isOvertime || m.remainingWeeklySec <= 0 ? 'var(--danger)' : barClass === 'warn' ? '#f59e0b' : 'var(--accent)';
     const orbClass = child.avatar_color === '#0D9488' ? 'teal' : 'blue';
     const nextTabIdx = ui.activeTab === 'ledger' ? 1 : 0;
     const isDark = getResolvedColorScheme() === 'dark';
@@ -540,8 +621,11 @@ export function mountChildView(root, token) {
           </div>
         </div>
         <div class="top-actions">
+          <button type="button" class="icon-btn-theme" data-action="open-theme-modal" aria-label="테마 스타일 설정" title="테마 · 색상 꾸미기">
+            ${ICONS.palette}
+          </button>
           <button type="button" class="icon-btn-theme" data-action="toggle-theme" aria-label="화면 테마 전환" title="${isDark ? '라이트 모드로' : '다크 모드로'}">
-            ${isDark ? '☀️' : '🌙'}
+            ${isDark ? ICONS.sun : ICONS.moon}
           </button>
           ${
             ui.pushStatus.subscribed
@@ -608,7 +692,7 @@ export function mountChildView(root, token) {
           !s
             ? availability.can_start
               ? `<button type="button" class="btn btn-lg btn-primary btn-cta-hero" id="open-start-modal-btn" data-action="open-start-modal" style="margin-top:8px;">
-                   ▶ 미디어 · 게임 사용 시작
+                   ${ICONS.play}<span>미디어 · 게임 사용 시작</span>
                  </button>`
               : `<div class="banner banner-warn" style="margin-top:8px; margin-bottom:0; justify-content:center; text-align:center;">
                    ${escapeHtml(availability.block_reason)}
@@ -633,6 +717,7 @@ export function mountChildView(root, token) {
 
       ${ui.modal === 'start' ? renderStartModal() : ''}
       ${ui.modal === 'end' ? renderEndModal() : ''}
+      ${ui.modal === 'theme' ? renderThemeModal() : ''}
     `;
 
     const slider = root.querySelector('.nav-slider');
@@ -672,6 +757,32 @@ export function mountChildView(root, token) {
     if (!btn) return;
     const action = btn.dataset.action;
 
+    if (action === 'open-theme-modal') {
+      ui.modal = 'theme';
+      render();
+      return;
+    }
+    if (action === 'set-design-style') {
+      const st = applyDesignStyle(btn.dataset.val);
+      const stObj = DESIGN_STYLES.find((s) => s.id === st);
+      showToast(`${stObj?.label || st} 스타일로 변경했습니다.`);
+      render();
+      return;
+    }
+    if (action === 'set-color-mode') {
+      const mode = btn.dataset.val;
+      applyColorMode(mode);
+      showToast(mode === 'dark' ? '다크 모드로 설정했습니다.' : mode === 'light' ? '라이트 모드로 설정했습니다.' : '기기 자동 밝기로 설정했습니다.');
+      render();
+      return;
+    }
+    if (action === 'set-button-theme') {
+      const tid = applyButtonTheme(btn.dataset.val);
+      const tObj = BUTTON_THEMES.find((t) => t.id === tid);
+      showToast(`${tObj?.label || tid} 색상으로 변경했습니다.`);
+      render();
+      return;
+    }
     if (action === 'toggle-theme') {
       const next = toggleQuickDarkLight();
       showToast(next === 'dark' ? '다크 모드로 전환했습니다.' : '라이트 모드로 전환했습니다.');

@@ -48,6 +48,22 @@ export function formatKstDateTime(epochMs) {
   return `${mo}/${d} ${h}:${m}`;
 }
 
+export function formatKstDateKey(epochMs) {
+  const kst = new Date(epochMs + 9 * 3600 * 1000);
+  const y = kst.getUTCFullYear();
+  const mo = String(kst.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(kst.getUTCDate()).padStart(2, '0');
+  return `${y}-${mo}-${d}`;
+}
+
+export function formatKstDayLabel(epochMs) {
+  const kst = new Date(epochMs + 9 * 3600 * 1000);
+  const mo = kst.getUTCMonth() + 1;
+  const d = kst.getUTCDate();
+  const weekdays = ['일', '월', '화', '수', '목', '금', '토'];
+  return `${mo}/${d}(${weekdays[kst.getUTCDay()]})`;
+}
+
 export function getTodayKstDateStr() {
   const kst = new Date(Date.now() + 9 * 3600 * 1000);
   const y = kst.getUTCFullYear();

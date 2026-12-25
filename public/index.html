@@ -6,24 +6,34 @@
   <title>__PAGE_TITLE__</title>
   <meta name="description" content="가족 주말 미디어 및 게임 사용 시간 관리" />
   <meta name="color-scheme" content="light dark" />
-  <meta name="theme-color" content="#F8F7F3" />
+  <meta name="theme-color" content="#eef3fb" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="__APPLE_APP_TITLE__" />
   <link rel="manifest" href="__MANIFEST_HREF__" />
   <link rel="apple-touch-icon" href="__APPLE_ICON_HREF__" />
   <link rel="icon" type="image/png" href="__APPLE_ICON_HREF__" />
-  <link rel="stylesheet" href="/src/styles/app.css" />
+  <link rel="stylesheet" href="/src/styles/app.css?v=3" />
   <script>
     (function(){
       try {
+        var st = localStorage.getItem('ktm_design_style') || 'liquid';
+        if (st !== 'liquid' && st !== 'linear' && st !== 'fintech') st = 'liquid';
+        document.documentElement.dataset.style = st;
         var m = localStorage.getItem('ktm_color_mode') || 'system';
         var dark = m === 'dark' || (m !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
         var a = localStorage.getItem('ktm_button_theme') || 'cobalt';
         document.documentElement.dataset.accent = a;
         var mt = document.querySelector('meta[name="theme-color"]');
-        if (mt) mt.setAttribute('content', dark ? '#111318' : '#F8F7F3');
+        if (mt) {
+          var bgMap = {
+            liquid: dark ? '#090d16' : '#eef3fb',
+            linear: dark ? '#09090b' : '#fafafa',
+            fintech: dark ? '#101317' : '#f2f4f6'
+          };
+          mt.setAttribute('content', bgMap[st]);
+        }
       } catch (e) {}
     })();
   </script>
@@ -36,6 +46,6 @@
       <p>불러오는 중...</p>
     </div>
   </div>
-  <script type="module" src="/src/main.js"></script>
+  <script type="module" src="/src/main.js?v=3"></script>
 </body>
 </html>

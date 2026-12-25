@@ -16,18 +16,25 @@ import {
   formatSecondsSummary,
   formatKstTime,
   formatKstDateTime,
+  formatKstDateKey,
+  formatKstDayLabel,
   getTodayKstDateStr,
   escapeHtml,
 } from '../utils/format.js';
 import { showToast } from '../components/toast.js';
 import {
+  DESIGN_STYLES,
   BUTTON_THEMES,
+  applyDesignStyle,
   applyButtonTheme,
   applyColorMode,
+  getDesignStylePreference,
+  getButtonThemePreference,
   getColorModePreference,
   getResolvedColorScheme,
   toggleQuickDarkLight,
 } from '../utils/theme.js';
+import { ICONS } from '../utils/icons.js';
 
 export function mountParentView(root) {
   root.className = 'app-shell';
@@ -44,6 +51,8 @@ export function mountParentView(root) {
     weekMode: 'current', // 'current' | 'previous'
     prevWeekData: {}, // { [childId]: weekResp }
     recordsChildFilter: 'all', // 'all' | childId
+    recordsTypeFilter: 'all', // 'all' | 'session' | 'adjust'
+    recordsViewMode: 'table', // 'table' | 'grouped'
     modal: null, // null | { type: 'adjust', childId } | { type: 'holiday', childId } | { type: 'child_settings', childId }
     adjustDraft: { delta_minutes: 30, sign: 1, reason: '' },
     holidayDraft: { child_ids: [], holiday_date: getTodayKstDateStr(), title: '', bonus_minutes: 60 },
@@ -80,7 +89,6 @@ export function mountParentView(root) {
       const data = await apiFetch('/api/parent/overview');
       ui.overview = data;
       ui.serverOffsetMs = (data.server_now_ms || Date.now()) - Date.now();
-      applyButtonTheme(data.settings?.button_theme || 'cobalt');
       ui.pushStatus = await getCurrentPushStatus();
       if (ui.weekMode === 'previous') {
         await loadPreviousWeeks();
@@ -215,7 +223,7 @@ export function mountParentView(root) {
           <div class="aurora-orb blue"></div>
           <div style="display:flex; justify-content:flex-end; margin-bottom:2px;">
             <button type="button" class="icon-btn-theme" data-action="toggle-theme" aria-label="화면 테마 전환" title="${isDark ? '라이트 모드로' : '다크 모드로'}">
-              ${isDark ? '☀️' : '🌙'}
+              ${isDark ? ICONS.sun : ICONS.moon}
             </button>
           </div>
           <div style="text-align:center; margin-bottom: 18px;">
@@ -236,10 +244,10 @@ export function mountParentView(root) {
             <label class="form-label">사용자 선택 (기록에 표시됩니다)</label>
             <div class="choice-grid-2">
               <button type="button" class="choice-card ${ui.loginActor === '아빠' ? 'selected-primary' : ''}" data-action="pick-login-actor" data-val="아빠">
-                👨 아빠
+                ${ICONS.user}<span>아빠</span>
               </button>
               <button type="button" class="choice-card ${ui.loginActor === '엄마' ? 'selected-primary' : ''}" data-action="pick-login-actor" data-val="엄마">
-                👩 엄마
+                ${ICONS.user}<span>엄마</span>
               </button>
             </div>
           </div>
@@ -270,7 +278,7 @@ export function mountParentView(root) {
               ? `
                 <div class="divider"></div>
                 <button type="button" class="btn btn-lg btn-outline" id="passkey-login-btn" data-action="passkey-login" style="width:100%;">
-                  🔐 지문 / Face ID로 잠금 해제
+                  ${ICONS.fingerprint}<span>지문 / Face ID로 잠금 해제</span>
                 </button>
               `
               : ''
@@ -380,10 +388,10 @@ export function mountParentView(root) {
     let statusBadge = '';
     if (s) {
       statusBadge = isOver
-        ? '<span class="badge badge-danger">🚨 시간 초과</span>'
+        ? `<span class="badge badge-danger">${ICONS.alert}<span>시간 초과</span></span>`
         : isWarn5
-          ? '<span class="badge badge-warn">⏰ 5분 전</span>'
-          : '<span class="badge badge-ok">▶ 사용 중</span>';
+          ? `<span class="badge badge-warn">${ICONS.clock}<span>5분 전</span></span>`
+          : `<span class="badge badge-ok">${ICONS.play}<span>사용 중</span></span>`;
     } else if (availability.can_start) {
       statusBadge = '<span class="badge badge-neutral">대기 중 (사용 가능)</span>';
     } else {
@@ -394,28 +402,28 @@ export function mountParentView(root) {
     if (s) {
       const catBadge =
         s.category === 'game'
-          ? '<span class="badge badge-game">게임</span>'
-          : '<span class="badge badge-media">미디어</span>';
+          ? `<span class="badge badge-game">${ICONS.gamepad}<span>게임</span></span>`
+          : `<span class="badge badge-media">${ICONS.tv}<span>미디어</span></span>`;
 
       if (isOver) {
         runningBox = `
-          <div style="background:#FEF2F2; border:1.5px solid #F87171; border-radius:14px; padding:12px; margin-bottom:12px;">
+          <div style="background:var(--danger-soft); border:1.5px solid var(--danger-border); border-radius:14px; padding:12px; margin-bottom:12px;">
             <div class="flex-between">
               <div style="display:flex; align-items:center; gap:6px;">
                 ${catBadge}
-                <strong style="color:#991B1B; font-size:14px;">${escapeHtml(s.planned_detail)}</strong>
+                <strong style="color:var(--danger); font-size:14px;">${escapeHtml(s.planned_detail)}</strong>
               </div>
               <button type="button" class="btn btn-xs btn-danger" data-action="force-end" data-session-id="${s.id}" data-child-name="${escapeHtml(child.name)}">
                 원격 종료
               </button>
             </div>
             <div class="flex-between" style="margin-top:8px;">
-              <span style="font-size:12.5px; color:#991B1B;">예정 ${s.planned_minutes}분 (${formatKstTime(s.planned_end_at)} 종료 예정)</span>
-              <span class="tabular" style="font-size:20px; font-weight:850; color:#B91C1C;" data-parent-live="${cid}-session-overtime">
+              <span style="font-size:12.5px; color:var(--danger);">예정 ${s.planned_minutes}분 (${formatKstTime(s.planned_end_at)} 종료 예정)</span>
+              <span class="tabular" style="font-size:20px; font-weight:850; color:var(--danger);" data-parent-live="${cid}-session-overtime">
                 +${formatClock(m.overtimeSec)}
               </span>
             </div>
-            <div class="helper-text" style="color:#991B1B; margin-top:2px;">
+            <div class="helper-text" style="color:var(--danger); margin-top:2px;">
               총 경과 <strong class="tabular" data-parent-live="${cid}-session-elapsed">${formatClock(m.activeElapsed)}</strong> (초과 경고 중)
             </div>
           </div>
@@ -458,7 +466,7 @@ export function mountParentView(root) {
         <div class="aurora-orb ${orbClass}"></div>
         <div class="child-card-head">
           <div class="child-identity">
-            <span class="child-dot" style="background:${escapeHtml(child.avatar_color)};"></span>
+            <span class="child-dot" style="background:${escapeHtml(child.avatar_color)}; box-shadow: 0 0 8px ${escapeHtml(child.avatar_color)};"></span>
             <h2 class="child-name" style="margin:0;">${escapeHtml(child.name)}</h2>
           </div>
           ${statusBadge}
@@ -514,13 +522,13 @@ export function mountParentView(root) {
 
           <div class="quick-actions-grid">
             <button type="button" class="btn btn-sm btn-outline" data-action="open-adjust-modal" data-child-id="${cid}">
-              ± 시간 가감
+              ${ICONS.sliders}<span>가감</span>
             </button>
             <button type="button" class="btn btn-sm btn-outline" data-action="open-holiday-modal" data-child-id="${cid}">
-              🎉 휴일 추가
+              ${ICONS.calendarPlus}<span>휴일</span>
             </button>
             <button type="button" class="btn btn-sm btn-outline" data-action="open-child-settings" data-child-id="${cid}">
-              ⚙️ 시간 설정
+              ${ICONS.cog}<span>설정</span>
             </button>
           </div>
         </div>
@@ -599,158 +607,392 @@ export function mountParentView(root) {
 
   function renderRecordsTab() {
     const filter = ui.recordsChildFilter;
+    const typeFilter = ui.recordsTypeFilter;
+    const viewMode = ui.recordsViewMode;
     const snaps = ui.overview.children.filter((s) => filter === 'all' || s.child.id === Number(filter));
 
-    const timeline = [];
+    const allItems = [];
     for (const s of snaps) {
       const cName = s.child.name;
       for (const sess of s.sessions) {
         const cat = sess.final_category || sess.category;
-        const detail = sess.final_detail || sess.planned_detail;
+        const detail = sess.final_detail || sess.planned_detail || '-';
         const over = sess.status !== 'running' ? Math.max(0, sess.duration_seconds - sess.planned_minutes * 60) : 0;
-        timeline.push({
+        const isGame = cat === 'game';
+        const statusText = sess.status === 'running' ? '진행 중' : over > 0 ? `+${formatSecondsSummary(over)} 초과` : '정상 종료';
+        const tone = sess.status === 'running' ? 'accent' : over > 0 ? 'danger' : 'ok';
+        allItems.push({
           ts: sess.started_at,
+          dayKey: formatKstDateKey(sess.started_at),
+          dayLabel: formatKstDayLabel(sess.started_at),
+          timeStr: `${formatKstTime(sess.started_at)}~${sess.ended_at ? formatKstTime(sess.ended_at) : '진행중'}`,
+          kind: 'session',
           type: 'session',
           id: sess.id,
           childName: cName,
-          title: `${cat === 'game' ? '🎮 게임' : '🎬 미디어'} · ${detail}`,
-          meta: `${formatKstDateTime(sess.started_at)} ~ ${sess.ended_at ? formatKstTime(sess.ended_at) : '사용 중'} · 예정 ${sess.planned_minutes}분${sess.ended_by && sess.ended_by !== 'child' ? ` · ${sess.ended_by} 종료` : ''}`,
-          right: sess.status === 'running' ? '진행 중' : formatSecondsSummary(sess.duration_seconds),
-          badge: over > 0 ? `+${formatSecondsSummary(over)} 초과` : null,
-          badgeType: 'danger',
+          catLabel: isGame ? '게임' : '미디어',
+          icon: isGame ? ICONS.gamepad : ICONS.tv,
+          iconBg: isGame ? 'var(--game-soft)' : 'var(--media-soft)',
+          iconFg: isGame ? 'var(--game)' : 'var(--media)',
+          detail,
+          subMeta: `예정 ${sess.planned_minutes}분${sess.ended_by && sess.ended_by !== 'child' ? ` · ${sess.ended_by} 종료` : ''}`,
+          deltaText: sess.status === 'running' ? '사용 중' : `-${formatSecondsSummary(sess.duration_seconds)}`,
+          deltaPositive: false,
+          usedSeconds: sess.duration_seconds || 0,
+          adjustMinutes: 0,
+          statusText,
+          tone,
+          deletable: false,
         });
       }
       for (const h of s.holidays) {
-        timeline.push({
+        allItems.push({
           ts: h.created_at,
+          dayKey: formatKstDateKey(h.created_at),
+          dayLabel: formatKstDayLabel(h.created_at),
+          timeStr: formatKstTime(h.created_at),
+          kind: 'adjust',
           type: 'holiday',
           id: h.id,
           childName: cName,
-          title: `🎉 공휴일 추가 · ${h.title} (${h.holiday_date})`,
-          meta: `${formatKstDateTime(h.created_at)} · ${h.created_by}`,
-          right: `+${h.bonus_minutes}분`,
-          badgeType: 'ok',
+          catLabel: '공휴일',
+          icon: ICONS.calendarPlus,
+          iconBg: 'var(--accent-soft)',
+          iconFg: 'var(--accent)',
+          detail: `${h.title} (${h.holiday_date})`,
+          subMeta: h.created_by,
+          deltaText: `+${h.bonus_minutes}분`,
+          deltaPositive: true,
+          usedSeconds: 0,
+          adjustMinutes: h.bonus_minutes,
+          statusText: '공휴일 추가',
+          tone: 'accent',
           deletable: true,
         });
       }
       for (const a of s.adjustments) {
-        timeline.push({
+        const isPos = a.delta_minutes > 0;
+        const isCarry = a.kind === 'carryover';
+        allItems.push({
           ts: a.created_at,
+          dayKey: formatKstDateKey(a.created_at),
+          dayLabel: formatKstDayLabel(a.created_at),
+          timeStr: formatKstTime(a.created_at),
+          kind: 'adjust',
           type: 'adjustment',
           id: a.id,
           childName: cName,
-          title: `${a.kind === 'carryover' ? '📅 주간 이월' : a.delta_minutes > 0 ? '➕ 시간 추가' : '➖ 시간 차감'} · ${a.reason}`,
-          meta: `${formatKstDateTime(a.created_at)} · ${a.created_by}`,
-          right: `${a.delta_minutes > 0 ? '+' : ''}${a.delta_minutes}분`,
-          badgeType: a.delta_minutes > 0 ? 'ok' : 'danger',
+          catLabel: isCarry ? '이월' : isPos ? '추가' : '차감',
+          icon: isCarry ? ICONS.calendar : ICONS.sliders,
+          iconBg: isPos ? 'var(--ok-soft)' : 'var(--warn-bg)',
+          iconFg: isPos ? 'var(--ok)' : 'var(--warn)',
+          detail: a.reason,
+          subMeta: a.created_by,
+          deltaText: `${isPos ? '+' : ''}${a.delta_minutes}분`,
+          deltaPositive: isPos,
+          usedSeconds: 0,
+          adjustMinutes: a.delta_minutes,
+          statusText: isCarry ? '주간 이월' : isPos ? '수동 추가' : '수동 차감',
+          tone: isCarry ? 'accent' : isPos ? 'ok' : 'warn',
           deletable: a.kind === 'manual',
         });
       }
     }
-    timeline.sort((a, b) => b.ts - a.ts);
+    allItems.sort((a, b) => b.ts - a.ts);
+
+    const timeline = allItems.filter((item) => typeFilter === 'all' || item.kind === typeFilter);
+    const sessionCount = allItems.filter((i) => i.kind === 'session').length;
+    const totalUsedSec = allItems.reduce((acc, i) => acc + i.usedSeconds, 0);
+    const totalAdjMin = allItems.reduce((acc, i) => acc + i.adjustMinutes, 0);
 
     const notifs = ui.overview.notifications.filter(
       (n) => filter === 'all' || n.child_id === null || n.child_id === Number(filter)
     );
 
+    const badgeClsForTone = (tone) =>
+      tone === 'danger' ? 'badge-danger' : tone === 'warn' ? 'badge-warn' : tone === 'ok' ? 'badge-ok' : 'badge-accent';
+
+    let bodyHtml = '';
+    if (timeline.length === 0) {
+      bodyHtml = '<div class="empty-state" style="margin-bottom:16px;">선택한 조건에 해당하는 이번 주 내역이 없습니다.</div>';
+    } else if (viewMode === 'table') {
+      bodyHtml = `
+        <section class="card records-card" style="margin-bottom: 16px;">
+          <div class="records-card-head">
+            <strong style="font-size: 14.5px;">이번 주 사용 · 가감 · 공휴일 표</strong>
+            <span class="helper-text" style="margin:0;">${timeline.length}건</span>
+          </div>
+
+          <div class="records-table-desktop">
+            <table class="rec-table desktop">
+              <thead>
+                <tr>
+                  <th>일시</th>
+                  <th>자녀</th>
+                  <th>구분</th>
+                  <th style="min-width:170px;">내용 · 사유</th>
+                  <th style="text-align:right;">변동 시간</th>
+                  <th>상태</th>
+                  <th style="text-align:right;">관리</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${timeline
+                  .map(
+                    (it) => `
+                  <tr>
+                    <td class="tabular" style="white-space:nowrap; color:var(--ink-muted);">${escapeHtml(it.dayLabel)} ${escapeHtml(it.timeStr)}</td>
+                    <td style="white-space:nowrap; font-weight:750;">${escapeHtml(it.childName)}</td>
+                    <td style="white-space:nowrap;">
+                      <span class="badge ${badgeClsForTone(it.tone)}">${it.icon}<span>${escapeHtml(it.catLabel)}</span></span>
+                    </td>
+                    <td style="min-width:170px;">
+                      <span style="font-weight:600;">${escapeHtml(it.detail)}</span>
+                      <span class="helper-text" style="margin-left:4px;">(${escapeHtml(it.subMeta)})</span>
+                    </td>
+                    <td class="tabular" style="white-space:nowrap; text-align:right; font-weight:800; color:${it.deltaPositive ? 'var(--ok)' : 'var(--ink)'};">
+                      ${escapeHtml(it.deltaText)}
+                    </td>
+                    <td style="white-space:nowrap;">
+                      <span class="badge ${badgeClsForTone(it.tone)}">${escapeHtml(it.statusText)}</span>
+                    </td>
+                    <td style="white-space:nowrap; text-align:right;">
+                      ${
+                        it.deletable
+                          ? `<button type="button" class="btn btn-xs btn-ghost" data-action="delete-${it.type}" data-id="${it.id}">삭제</button>`
+                          : '<span style="color:var(--ink-muted);">-</span>'
+                      }
+                    </td>
+                  </tr>
+                `
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>
+
+          <div class="records-table-mobile">
+            <table class="rec-table mobile">
+              <thead>
+                <tr>
+                  <th style="width:30%;">자녀 · 일시</th>
+                  <th style="width:46%;">구분 · 내용</th>
+                  <th style="width:24%; text-align:right;">변동</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${timeline
+                  .map(
+                    (it) => `
+                  <tr>
+                    <td>
+                      <div style="font-weight:800;">${escapeHtml(it.childName)}</div>
+                      <div class="tabular" style="font-size:11px; color:var(--ink-muted); margin-top:2px; line-height:1.35;">
+                        ${escapeHtml(it.dayLabel)}<br />${escapeHtml(it.timeStr)}
+                      </div>
+                    </td>
+                    <td>
+                      <div style="display:flex; flex-wrap:wrap; gap:4px; margin-bottom:4px;">
+                        <span class="badge ${badgeClsForTone(it.tone)}" style="padding:2px 7px; font-size:11px;">${it.icon}<span>${escapeHtml(it.catLabel)}</span></span>
+                        <span class="badge ${badgeClsForTone(it.tone)}" style="padding:2px 7px; font-size:11px;">${escapeHtml(it.statusText)}</span>
+                      </div>
+                      <div style="font-weight:600; line-height:1.35;">${escapeHtml(it.detail)}</div>
+                      <div style="font-size:11px; color:var(--ink-muted); margin-top:2px;">${escapeHtml(it.subMeta)}</div>
+                    </td>
+                    <td style="text-align:right;">
+                      <div class="tabular" style="font-weight:850; white-space:nowrap; color:${it.deltaPositive ? 'var(--ok)' : 'var(--ink)'};">
+                        ${escapeHtml(it.deltaText)}
+                      </div>
+                      ${
+                        it.deletable
+                          ? `<button type="button" class="btn btn-xs btn-ghost" style="margin-top:6px;" data-action="delete-${it.type}" data-id="${it.id}">삭제</button>`
+                          : ''
+                      }
+                    </td>
+                  </tr>
+                `
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      `;
+    } else {
+      const groups = new Map();
+      for (const it of timeline) {
+        if (!groups.has(it.dayKey)) {
+          groups.set(it.dayKey, { dayLabel: it.dayLabel, items: [] });
+        }
+        groups.get(it.dayKey).items.push(it);
+      }
+      bodyHtml = `
+        <div style="margin-bottom: 16px;">
+          ${Array.from(groups.values())
+            .map(
+              (g) => `
+            <section class="card records-card rec-day-group">
+              <div class="rec-day-head">
+                <span>${escapeHtml(g.dayLabel)}</span>
+                <span style="color:var(--ink-muted); font-weight:700;">${g.items.length}건</span>
+              </div>
+              <div>
+                ${g.items
+                  .map(
+                    (it) => `
+                  <div class="rec-day-row">
+                    <div style="display:flex; align-items:flex-start; gap:10px; min-width:0; flex:1;">
+                      <span class="rec-cat-icon" style="background:${it.iconBg}; color:${it.iconFg};">${it.icon}</span>
+                      <div style="min-width:0;">
+                        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:13.5px;">
+                          <strong>${escapeHtml(it.childName)}</strong>
+                          <span style="font-weight:600;">${escapeHtml(it.detail)}</span>
+                        </div>
+                        <div class="list-item-meta tabular">${escapeHtml(it.timeStr)} · ${escapeHtml(it.subMeta)}</div>
+                      </div>
+                    </div>
+                    <div class="list-item-right">
+                      <strong class="tabular" style="color:${it.deltaPositive ? 'var(--ok)' : 'var(--ink)'};">${escapeHtml(it.deltaText)}</strong>
+                      <span class="badge ${badgeClsForTone(it.tone)}" style="font-size:11px; padding:2px 7px;">${escapeHtml(it.statusText)}</span>
+                      ${
+                        it.deletable
+                          ? `<button type="button" class="btn btn-xs btn-ghost" data-action="delete-${it.type}" data-id="${it.id}">삭제</button>`
+                          : ''
+                      }
+                    </div>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            </section>
+          `
+            )
+            .join('')}
+        </div>
+      `;
+    }
+
     return `
-      <div class="chip-row" style="margin-bottom: 12px;">
-        <button type="button" class="chip ${filter === 'all' ? 'active' : ''}" data-action="filter-records" data-val="all">전체</button>
-        ${ui.overview.children
-          .map(
-            (s) => `
-          <button type="button" class="chip ${Number(filter) === s.child.id ? 'active' : ''}" data-action="filter-records" data-val="${s.child.id}">
-            ${escapeHtml(s.child.name)}
+      <div class="records-toolbar">
+        <div class="chip-row" style="margin:0;">
+          <button type="button" class="chip ${filter === 'all' ? 'active' : ''}" data-action="filter-records" data-val="all">전체</button>
+          ${ui.overview.children
+            .map(
+              (s) => `
+            <button type="button" class="chip ${Number(filter) === s.child.id ? 'active' : ''}" data-action="filter-records" data-val="${s.child.id}">
+              ${escapeHtml(s.child.name)}
+            </button>
+          `
+            )
+            .join('')}
+        </div>
+
+        <div class="seg-switch" role="group" aria-label="기록 보기 방식">
+          <button type="button" class="seg-switch-btn ${viewMode === 'table' ? 'active' : ''}" data-action="switch-records-view" data-val="table">
+            ${ICONS.table}<span>전체 표</span>
           </button>
-        `
-          )
-          .join('')}
+          <button type="button" class="seg-switch-btn ${viewMode === 'grouped' ? 'active' : ''}" data-action="switch-records-view" data-val="grouped">
+            ${ICONS.calendar}<span>날짜별 요약</span>
+          </button>
+        </div>
       </div>
 
-      <h3 style="margin: 0 0 8px; font-size: 15px;">이번 주 사용 · 가감 · 공휴일 내역</h3>
-      ${
-        timeline.length === 0
-          ? '<div class="empty-state" style="margin-bottom:16px;">이번 주 내역이 아직 없습니다.</div>'
-          : `<div class="list-stack" style="margin-bottom: 18px;">
-              ${timeline
-                .map(
-                  (item) => `
-                <div class="list-item">
-                  <div class="list-item-main">
-                    <div class="list-item-title">
-                      <span class="badge badge-neutral">${escapeHtml(item.childName)}</span>
-                      <span>${escapeHtml(item.title)}</span>
-                    </div>
-                    <div class="list-item-meta">${escapeHtml(item.meta)}</div>
-                  </div>
-                  <div class="list-item-right">
-                    <strong class="tabular ${item.badgeType === 'ok' ? '' : ''}">${escapeHtml(item.right)}</strong>
-                    ${item.badge ? `<span class="badge badge-danger">${escapeHtml(item.badge)}</span>` : ''}
-                    ${
-                      item.deletable
-                        ? `<button type="button" class="btn btn-xs btn-ghost" data-action="delete-${item.type}" data-id="${item.id}">삭제</button>`
-                        : ''
-                    }
-                  </div>
-                </div>
-              `
-                )
-                .join('')}
-            </div>`
-      }
+      <div class="chip-row" style="margin-bottom: 12px;">
+        <button type="button" class="chip ${typeFilter === 'all' ? 'active' : ''}" data-action="filter-records-type" data-val="all">모든 내역</button>
+        <button type="button" class="chip ${typeFilter === 'session' ? 'active' : ''}" data-action="filter-records-type" data-val="session">${ICONS.gamepad}<span>사용 기록만</span></button>
+        <button type="button" class="chip ${typeFilter === 'adjust' ? 'active' : ''}" data-action="filter-records-type" data-val="adjust">${ICONS.sliders}<span>가감 · 공휴일만</span></button>
+      </div>
 
-      <h3 style="margin: 0 0 8px; font-size: 15px;">실시간 알림 발송 기록</h3>
-      ${
-        notifs.length === 0
-          ? '<div class="empty-state">알림 기록이 없습니다.</div>'
-          : `<div class="list-stack">
-              ${notifs
-                .map(
-                  (n) => `
-                <div class="list-item">
-                  <div class="list-item-main">
-                    <div class="list-item-title">${escapeHtml(n.title)}</div>
-                    <div class="list-item-desc">${escapeHtml(n.body)}</div>
-                    <div class="list-item-meta">${formatKstDateTime(n.created_at)}</div>
+      <div class="records-kpi-grid">
+        <div class="records-kpi-card">
+          <div class="records-kpi-label">총 사용</div>
+          <div class="records-kpi-val tabular">${sessionCount}회 · ${formatSecondsSummary(totalUsedSec)}</div>
+        </div>
+        <div class="records-kpi-card">
+          <div class="records-kpi-label">가감 · 공휴일</div>
+          <div class="records-kpi-val tabular">${totalAdjMin > 0 ? '+' : ''}${totalAdjMin}분</div>
+        </div>
+        <div class="records-kpi-card">
+          <div class="records-kpi-label">실시간 알림</div>
+          <div class="records-kpi-val tabular">${notifs.length}건</div>
+        </div>
+      </div>
+
+      ${bodyHtml}
+
+      <section class="card records-card">
+        <div class="records-card-head">
+          <strong style="font-size: 14.5px; display:inline-flex; align-items:center; gap:6px;">${ICONS.bell}<span>실시간 알림 발송 기록</span></strong>
+          <span class="helper-text" style="margin:0;">최근 ${notifs.length}건</span>
+        </div>
+        ${
+          notifs.length === 0
+            ? '<div class="empty-state" style="border:none; border-radius:0;">알림 기록이 없습니다.</div>'
+            : `<div>
+                ${notifs
+                  .map(
+                    (n) => `
+                  <div class="rec-day-row">
+                    <div style="min-width:0; flex:1;">
+                      <div style="font-size:13.5px; font-weight:750;">${escapeHtml(n.title)}</div>
+                      <div class="list-item-desc">${escapeHtml(n.body)}</div>
+                    </div>
+                    <div class="tabular" style="font-size:11.5px; color:var(--ink-muted); white-space:nowrap;">${formatKstDateTime(n.created_at)}</div>
                   </div>
-                </div>
-              `
-                )
-                .join('')}
-            </div>`
-      }
+                `
+                  )
+                  .join('')}
+              </div>`
+        }
+      </section>
     `;
   }
 
   function renderSettingsTab() {
     const { settings, children, passkeys, push_devices } = ui.overview;
     const origin = window.location.origin;
+    const curStyle = getDesignStylePreference();
     const colorPref = getColorModePreference();
-    const curBtnTheme = settings.button_theme || 'cobalt';
+    const curBtnTheme = getButtonThemePreference();
 
     return `
       <div class="list-stack" style="gap: 14px;">
         <section class="card">
-          <h3 style="margin:0 0 6px; font-size:16px;">🎨 화면 모드 · 버튼 색상 테마</h3>
+          <h3 style="margin:0 0 6px; font-size:16px; display:flex; align-items:center; gap:7px;">${ICONS.palette}<span>화면 디자인 스타일 · 테마 (이 기기 전용)</span></h3>
           <p class="helper-text" style="margin-bottom:12px;">
-            라이트/다크 모드는 현재 기기에 바로 적용되며, 버튼 색상 테마는 지우·준우 화면에도 함께 반영됩니다.
+            선택한 스타일, 밝기, 버튼 색상은 <strong>현재 기기</strong>에만 저장되며 다른 가족 기기에는 영향을 주지 않습니다.
           </p>
           <div class="form-group">
-            <label class="form-label">이 기기 화면 모드</label>
+            <label class="form-label">2026 디자인 스타일 (A / B / C)</label>
+            <div class="style-picker-grid">
+              ${DESIGN_STYLES.map(
+                (st) => `
+                <button type="button" class="style-option-card ${curStyle === st.id ? 'active' : ''}" data-action="set-design-style" data-val="${st.id}">
+                  <span class="style-option-badge">${escapeHtml(st.badge)}</span>
+                  <div class="style-option-title">${escapeHtml(st.label)}</div>
+                  <div class="style-option-desc">${escapeHtml(st.desc)}</div>
+                </button>
+              `
+              ).join('')}
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">화면 밝기</label>
             <div class="choice-grid-3">
               <button type="button" class="choice-card ${colorPref === 'system' ? 'selected-primary' : ''}" data-action="set-color-mode" data-val="system">
-                📱 자동
+                자동
               </button>
               <button type="button" class="choice-card ${colorPref === 'light' ? 'selected-primary' : ''}" data-action="set-color-mode" data-val="light">
-                ☀️ 라이트
+                ${ICONS.sun}<span>라이트</span>
               </button>
               <button type="button" class="choice-card ${colorPref === 'dark' ? 'selected-primary' : ''}" data-action="set-color-mode" data-val="dark">
-                🌙 다크
+                ${ICONS.moon}<span>다크</span>
               </button>
             </div>
           </div>
           <div>
-            <label class="form-label">버튼 색상 테마 (가족 전체 적용)</label>
+            <label class="form-label">버튼 · 포인트 색상</label>
             <div class="theme-swatch-grid">
               ${BUTTON_THEMES.map(
                 (t) => `
@@ -765,7 +1007,7 @@ export function mountParentView(root) {
         </section>
 
         <section class="card">
-          <h3 style="margin:0 0 6px; font-size:16px;">👧👦 자녀 전용 접속 링크 (아이폰 12 미니 설치용)</h3>
+          <h3 style="margin:0 0 6px; font-size:16px; display:flex; align-items:center; gap:7px;">${ICONS.link}<span>자녀 전용 접속 링크 (아이폰 12 미니 설치용)</span></h3>
           <p class="helper-text" style="margin-bottom:12px;">
             각 자녀의 아이폰 사파리에서 해당 전용 주소를 열고 <strong>공유 → 홈 화면에 추가</strong>해 주세요.<br />
             스크린 타임 <em>웹 콘텐츠 &gt; 허용된 웹사이트만</em>에는 <strong>${escapeHtml(origin)}</strong>만 등록하면 됩니다.
@@ -793,7 +1035,7 @@ export function mountParentView(root) {
         </section>
 
         <section class="card">
-          <h3 style="margin:0 0 10px; font-size:16px;">⏰ 초과 시간 반복 경고 간격</h3>
+          <h3 style="margin:0 0 10px; font-size:16px; display:flex; align-items:center; gap:7px;">${ICONS.clock}<span>초과 시간 반복 경고 간격</span></h3>
           <div class="chip-row">
             ${[1, 3, 5, 10, 15]
               .map(
@@ -813,7 +1055,7 @@ export function mountParentView(root) {
         </section>
 
         <section class="card">
-          <h3 style="margin:0 0 6px; font-size:16px;">🔐 지문 · Face ID 생체 인증 & PIN 변경</h3>
+          <h3 style="margin:0 0 6px; font-size:16px; display:flex; align-items:center; gap:7px;">${ICONS.fingerprint}<span>지문 · Face ID 생체 인증 & PIN 변경</span></h3>
           <p class="helper-text" style="margin-bottom:12px;">
             아빠(갤럭시 폴드8 지문)와 엄마(아이폰 16 프로 Face ID) 각 기기에서 등록해 두면 PIN 없이 바로 잠금 해제됩니다.
           </p>
@@ -858,7 +1100,7 @@ export function mountParentView(root) {
 
         <section class="card">
           <div class="flex-between" style="margin-bottom:8px; flex-wrap:wrap; gap:8px;">
-            <h3 style="margin:0; font-size:15.5px; white-space:nowrap;">🔔 알림 기기 (${push_devices.length})</h3>
+            <h3 style="margin:0; font-size:15.5px; white-space:nowrap; display:flex; align-items:center; gap:7px;">${ICONS.bell}<span>알림 기기 (${push_devices.length})</span></h3>
             <div style="display:flex; gap:6px; flex-shrink:0;">
               ${!ui.pushStatus.subscribed ? `<button type="button" class="btn btn-xs btn-primary" data-action="enable-push">이 기기 켜기</button>` : ''}
               <button type="button" class="btn btn-xs btn-outline" data-action="test-parent-push">테스트 알림</button>
@@ -889,7 +1131,7 @@ export function mountParentView(root) {
         </section>
 
         <section class="card">
-          <h3 style="margin:0 0 6px; font-size:16px;">🏠 Home Assistant Webhook 연동 (선택)</h3>
+          <h3 style="margin:0 0 6px; font-size:16px; display:flex; align-items:center; gap:7px;">${ICONS.home}<span>Home Assistant Webhook 연동 (선택)</span></h3>
           <p class="helper-text" style="margin-bottom:10px;">
             시작, 10분/5분 전, 초과 경고 발생 시 같은 NAS의 Home Assistant로 JSON 이벤트를 전송합니다.
           </p>
@@ -1098,7 +1340,7 @@ export function mountParentView(root) {
         </div>
         <div class="top-actions">
           <button type="button" class="icon-btn-theme" data-action="toggle-theme" aria-label="화면 테마 전환" title="${isDark ? '라이트 모드로' : '다크 모드로'}">
-            ${isDark ? '☀️' : '🌙'}
+            ${isDark ? ICONS.sun : ICONS.moon}
           </button>
           <button type="button" class="btn btn-xs btn-ghost" data-action="logout">로그아웃</button>
         </div>
@@ -1120,8 +1362,8 @@ export function mountParentView(root) {
           const m = computeSnapLive(s);
           return `
             <div class="banner banner-danger">
-              <div>
-                🚨 <strong>${escapeHtml(s.child.name)}</strong> 예정 시간 초과 중!
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                ${ICONS.alert}<strong>${escapeHtml(s.child.name)}</strong> 예정 시간 초과 중!
                 (<span class="tabular" data-parent-live="${s.child.id}-banner-overtime">+${formatClock(m.overtimeSec)}</span>)
               </div>
               <button type="button" class="btn btn-xs" style="background:#ffffff; color:#991B1B;" data-action="force-end" data-session-id="${s.active_session.id}" data-child-name="${escapeHtml(s.child.name)}">
@@ -1151,7 +1393,7 @@ export function mountParentView(root) {
               </div>
               ${
                 ui.weekMode === 'current'
-                  ? `<button type="button" class="btn btn-xs btn-primary" data-action="open-holiday-all">🎉 두 아이 공휴일 추가</button>`
+                  ? `<button type="button" class="btn btn-xs btn-primary" data-action="open-holiday-all">${ICONS.calendarPlus}<span>두 아이 공휴일 추가</span></button>`
                   : ''
               }
             </div>
@@ -1314,6 +1556,18 @@ export function mountParentView(root) {
 
     if (action === 'filter-records') {
       ui.recordsChildFilter = btn.dataset.val;
+      render();
+      return;
+    }
+
+    if (action === 'filter-records-type') {
+      ui.recordsTypeFilter = btn.dataset.val;
+      render();
+      return;
+    }
+
+    if (action === 'switch-records-view') {
+      ui.recordsViewMode = btn.dataset.val;
       render();
       return;
     }
@@ -1589,11 +1843,19 @@ export function mountParentView(root) {
       return;
     }
 
+    if (action === 'set-design-style') {
+      const st = applyDesignStyle(btn.dataset.val);
+      const stObj = DESIGN_STYLES.find((s) => s.id === st);
+      showToast(`${stObj?.label || st} 디자인으로 변경했습니다.`);
+      render();
+      return;
+    }
+
     if (action === 'set-color-mode') {
       const mode = btn.dataset.val;
       applyColorMode(mode);
       showToast(
-        mode === 'dark' ? '다크 모드로 설정했습니다.' : mode === 'light' ? '라이트 모드로 설정했습니다.' : '기기 자동 테마로 설정했습니다.'
+        mode === 'dark' ? '다크 모드로 설정했습니다.' : mode === 'light' ? '라이트 모드로 설정했습니다.' : '기기 자동 밝기로 설정했습니다.'
       );
       render();
       return;
@@ -1601,19 +1863,10 @@ export function mountParentView(root) {
 
     if (action === 'set-button-theme') {
       const themeId = btn.dataset.val;
-      applyButtonTheme(themeId);
-      try {
-        const res = await apiFetch('/api/parent/settings', {
-          method: 'PUT',
-          body: { button_theme: themeId },
-        });
-        ui.overview = res.overview;
-        const themeObj = BUTTON_THEMES.find((t) => t.id === themeId);
-        showToast(`버튼 색상을 '${themeObj?.label || themeId}' 테마로 적용했습니다.`);
-        render();
-      } catch (err) {
-        showToast(err.message, true);
-      }
+      const applied = applyButtonTheme(themeId);
+      const themeObj = BUTTON_THEMES.find((t) => t.id === applied);
+      showToast(`'${themeObj?.label || applied}' 색상을 이 기기에 적용했습니다.`);
+      render();
       return;
     }
 

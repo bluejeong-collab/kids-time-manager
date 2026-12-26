@@ -3,6 +3,7 @@ import {
   ensureServiceWorker,
   getCurrentPushStatus,
   subscribeWebPush,
+  summarizePushTestFeedback,
   detectDeviceLabel,
   isIosDevice,
   isStandalonePwa,
@@ -172,7 +173,11 @@ export function mountParentView(root) {
       const data = await apiFetch('/api/parent/overview');
       ui.overview = data;
       ui.serverOffsetMs = (data.server_now_ms || Date.now()) - Date.now();
-      ui.pushStatus = await getCurrentPushStatus();
+      const parentHashes = (data.push_devices || [])
+        .filter((d) => d.role === 'parent' && (!d.actor_name || d.actor_name === ui.auth.actor))
+        .map((d) => d.endpoint_hash)
+        .filter(Boolean);
+      ui.pushStatus = await getCurrentPushStatus(parentHashes);
       if (ui.weekMode === 'previous') {
         await loadPreviousWeeks();
       }
@@ -403,10 +408,20 @@ export function mountParentView(root) {
       `;
     }
     if (ui.pushStatus.supported && ui.pushStatus.permission !== 'denied') {
+      const needsReconnect = Boolean(ui.pushStatus.keyMismatch || ui.pushStatus.hasBrowserSub);
+      const titleText = ui.pushStatus.keyMismatch
+        ? `이 기기(${escapeHtml(ui.auth.actor)}) 푸시 키 업데이트가 필요해요`
+        : ui.pushStatus.hasBrowserSub
+          ? `이 기기(${escapeHtml(ui.auth.actor)}) 알림이 서버에 연결되어 있지 않아요`
+          : `이 기기(${escapeHtml(ui.auth.actor)}) 푸시 알림이 꺼져 있어요`;
+      const descText = needsReconnect
+        ? '아래 버튼을 한 번 눌러 이 기기의 알림 연결을 새로고침해 주세요.'
+        : '아이들의 시작/종료/초과 알림을 실시간으로 받아보세요.';
+      const btnText = needsReconnect ? '알림 재연결' : '알림 켜기';
       return `
         <div class="banner banner-info">
-          <div><strong>이 기기(${escapeHtml(ui.auth.actor)}) 푸시 알림이 꺼져 있어요</strong><br />아이들의 시작/종료/초과 알림을 실시간으로 받아보세요.</div>
-          <button type="button" class="btn btn-sm btn-primary" data-action="enable-push">알림 켜기</button>
+          <div><strong>${titleText}</strong><br />${descText}</div>
+          <button type="button" class="btn btn-sm btn-primary" data-action="${needsReconnect ? 'reconnect-push' : 'enable-push'}">${btnText}</button>
         </div>
       `;
     }
@@ -1337,13 +1352,18 @@ export function mountParentView(root) {
             <strong style="font-size:13.5px; display:flex; align-items:center; gap:6px;">
               <span>연결된 웹 푸시 브라우저 (${push_devices.length}대)</span>
             </strong>
-            ${
-              push_devices.length > 0
-                ? '<button type="button" class="btn btn-xs btn-outline" data-action="test-parent-push">부모 테스트</button>'
-                : !ui.pushStatus.subscribed
-                  ? '<button type="button" class="btn btn-xs btn-outline" data-action="enable-push">이 기기 연결</button>'
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              ${
+                ui.pushStatus.supported
+                  ? `<button type="button" class="btn btn-xs btn-ghost" data-action="${ui.pushStatus.subscribed ? 'reconnect-push' : 'enable-push'}">${ui.pushStatus.subscribed ? '이 기기 재연결' : '이 기기 연결'}</button>`
                   : ''
-            }
+              }
+              ${
+                push_devices.length > 0
+                  ? '<button type="button" class="btn btn-xs btn-outline" data-action="test-parent-push">부모 테스트</button>'
+                  : ''
+              }
+            </div>
           </div>
           ${
             push_devices.length === 0
@@ -2979,13 +2999,15 @@ export function mountParentView(root) {
       return;
     }
 
-    if (action === 'enable-push') {
+    if (action === 'enable-push' || action === 'reconnect-push') {
+      const forceResubscribe = action === 'reconnect-push';
       try {
         await subscribeWebPush('/api/parent/push/subscribe', {
           actor_label: detectDeviceLabel(ui.auth.actor),
+          forceResubscribe,
         });
         await loadOverview();
-        showToast('이 기기 알림이 활성화되었습니다!');
+        showToast(forceResubscribe ? '이 기기 알림 연결을 새로고침했습니다!' : '이 기기 알림이 활성화되었습니다!');
       } catch (err) {
         showToast(err.message, true);
       }
@@ -3013,7 +3035,12 @@ export function mountParentView(root) {
                 ? res.tablet_name
                 : '전체 등록 기기';
         const devList = Array.isArray(res.devices) && res.devices.length > 0 ? ` (${res.devices.join(', ')})` : '';
-        showToast(`${who} ${res.count}대로 테스트 알림을 보냈습니다${devList}`);
+        const delivered = res.delivered_count != null ? res.delivered_count : res.count;
+        const feedback = summarizePushTestFeedback(res, `${who} ${delivered}대로 테스트 알림을 보냈습니다${devList}`);
+        if (res.pruned_count > 0) {
+          await loadOverview();
+        }
+        showToast(feedback.message, feedback.isError);
       } catch (err) {
         showToast(err.message, true);
       }

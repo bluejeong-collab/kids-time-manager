@@ -3,6 +3,7 @@ import {
   ensureServiceWorker,
   getCurrentPushStatus,
   subscribeWebPush,
+  summarizePushTestFeedback,
   detectDeviceType,
   isIosDevice,
   isStandalonePwa,
@@ -58,7 +59,7 @@ export function mountChildView(root, token) {
   }
 
   async function refreshPushStatus() {
-    ui.pushStatus = await getCurrentPushStatus();
+    ui.pushStatus = await getCurrentPushStatus(ui.state?.push_endpoint_hashes || null);
   }
 
   async function loadState() {
@@ -974,8 +975,13 @@ export function mountChildView(root, token) {
     }
     if (action === 'test-push') {
       try {
-        await apiFetch(`/api/child/${encodeURIComponent(token)}/push/test`, { method: 'POST', body: {} });
-        showToast('테스트 알림을 보냈습니다.');
+        const res = await apiFetch(`/api/child/${encodeURIComponent(token)}/push/test`, { method: 'POST', body: {} });
+        const delivered = res.delivered_count != null ? res.delivered_count : res.count || 1;
+        const feedback = summarizePushTestFeedback(res, `테스트 알림을 ${delivered}대로 보냈습니다.`);
+        if (res.pruned_count > 0) {
+          await loadState();
+        }
+        showToast(feedback.message, feedback.isError);
       } catch (err) {
         showToast(err.message, true);
       }

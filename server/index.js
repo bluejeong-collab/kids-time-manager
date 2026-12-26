@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { URL, fileURLToPath } from 'node:url';
 import {
   db,
@@ -53,6 +54,36 @@ import {
 import { startScheduler } from './scheduler.js';
 
 initSchema();
+
+function hashEndpoint(endpoint = '') {
+  return crypto.createHash('sha256').update(String(endpoint || '')).digest('hex').slice(0, 16);
+}
+
+function summarizePushTestResults(subs, rawResults, resolveLabel) {
+  const results = subs.map((sub, i) => {
+    const r = rawResults[i] || { ok: false, status: 0, error: '알 수 없는 오류' };
+    return {
+      id: sub.id,
+      label: resolveLabel(sub),
+      host: r.host || '',
+      ok: Boolean(r.ok),
+      status: r.status ?? 0,
+      pruned: Boolean(r.pruned),
+      ...(r.error ? { error: r.error } : {}),
+    };
+  });
+  const deliveredCount = results.filter((r) => r.ok).length;
+  const failedCount = results.length - deliveredCount;
+  const prunedCount = results.filter((r) => r.pruned).length;
+  return {
+    ok: deliveredCount > 0,
+    count: subs.length,
+    delivered_count: deliveredCount,
+    failed_count: failedCount,
+    pruned_count: prunedCount,
+    results,
+  };
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -279,16 +310,17 @@ function buildParentOverview(nowMs = Date.now()) {
     .all();
   const pushDevices = db
     .prepare(
-      `SELECT p.id, p.role, p.child_id, c.name AS child_name, p.tablet_id, t.name AS tablet_name, p.actor_name, p.actor_label, p.created_at, p.last_used_at
+      `SELECT p.id, p.role, p.child_id, c.name AS child_name, p.tablet_id, t.name AS tablet_name, p.actor_name, p.actor_label, p.endpoint, p.created_at, p.last_used_at
        FROM push_subscriptions p
        LEFT JOIN children c ON c.id = p.child_id
        LEFT JOIN tablets t ON t.id = p.tablet_id
        ORDER BY p.role ASC, p.last_used_at DESC`
     )
     .all()
-    .map((d) => ({
+    .map(({ endpoint, ...d }) => ({
       ...d,
       actor_name: d.role === 'parent' ? resolveParentPushActor(d) : '',
+      endpoint_hash: hashEndpoint(endpoint),
     }));
   const notifications = getNotificationsLog(40);
 
@@ -701,6 +733,7 @@ const server = http.createServer(async (req, res) => {
           button_theme: settings.button_theme || 'cobalt',
         },
         active_on_this_tablet_child_id: activeOnThisTablet ? activeOnThisTablet.child.id : null,
+        push_endpoint_hashes: getPushSubscriptions('tablet', tablet.id).map((s) => hashEndpoint(s.endpoint)),
         children: snapshots,
       };
     }
@@ -718,6 +751,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, {
           ...computeChildSnapshot(child.id, now),
           previous_week: getPreviousWeekSummary(child.id, now),
+          push_endpoint_hashes: getPushSubscriptions('child', child.id).map((s) => hashEndpoint(s.endpoint)),
           notifications: db
             .prepare(
               `SELECT * FROM notifications_log
@@ -810,7 +844,7 @@ const server = http.createServer(async (req, res) => {
         if (subs.length === 0) {
           return sendError(res, 400, '먼저 이 기기에서 알림 허용을 켜주세요.');
         }
-        const results = await Promise.all(
+        const rawResults = await Promise.all(
           subs.map((sub) =>
             sendWebPush(sub, {
               title: `🔔 ${child.name} 테스트 알림`,
@@ -823,7 +857,9 @@ const server = http.createServer(async (req, res) => {
             })
           )
         );
-        return sendJson(res, 200, { ok: true, results });
+        const summary = summarizePushTestResults(subs, rawResults, (s) => s.actor_label || `${child.name} 기기`);
+        if (summary.pruned_count > 0) broadcastUpdate(null);
+        return sendJson(res, 200, summary);
       }
 
       return sendError(res, 404, '존재하지 않는 요청입니다.');
@@ -941,7 +977,7 @@ const server = http.createServer(async (req, res) => {
         if (subs.length === 0) {
           return sendError(res, 400, '먼저 이 태블릿에서 알림 허용을 켜주세요.');
         }
-        const results = await Promise.all(
+        const rawResults = await Promise.all(
           subs.map((sub) =>
             sendWebPush(sub, {
               title: `🔔 ${tablet.name} 테스트 알림`,
@@ -954,7 +990,9 @@ const server = http.createServer(async (req, res) => {
             })
           )
         );
-        return sendJson(res, 200, { ok: true, results });
+        const summary = summarizePushTestResults(subs, rawResults, (s) => s.actor_label || tablet.name);
+        if (summary.pruned_count > 0) broadcastUpdate(null);
+        return sendJson(res, 200, summary);
       }
 
       return sendError(res, 404, '존재하지 않는 요청입니다.');
@@ -2158,7 +2196,7 @@ const server = http.createServer(async (req, res) => {
                 ? `${session.actor}님이 보낸 ${targetTablet.name} 전용 테스트 알림입니다.`
                 : `${session.actor}님이 보낸 전체 가족 기기 테스트 알림입니다.`;
 
-        const results = await Promise.all(
+        const rawResults = await Promise.all(
           subs.map((sub) => {
             const isParent = sub.role === 'parent';
             const isTablet = sub.role === 'tablet' && sub.tablet_token;
@@ -2194,22 +2232,22 @@ const server = http.createServer(async (req, res) => {
           })
         );
 
-        const deliveredCount = results.filter((r) => r?.ok).length;
-        const failedCount = results.length - deliveredCount;
+        const summary = summarizePushTestResults(
+          subs,
+          rawResults,
+          (s) => s.actor_label || s.tablet_name || s.child_name || s.role
+        );
+        if (summary.pruned_count > 0) broadcastUpdate(null);
         const devices = subs.map((s) => s.actor_label || s.tablet_name || s.child_name || s.role);
 
         return sendJson(res, 200, {
-          ok: true,
+          ...summary,
           target,
           actor_key: targetParentMember?.actor_key || '',
           actor_name: targetParentMember?.name || '',
           child_name: targetChild?.name || '',
           tablet_name: targetTablet?.name || '',
-          count: subs.length,
-          delivered_count: deliveredCount,
-          failed_count: failedCount,
           devices,
-          results,
         });
       }
 

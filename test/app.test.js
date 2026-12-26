@@ -1897,3 +1897,186 @@ describe('8. Overtime 1-minute normal termination grace period', () => {
   });
 });
 
+describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnostics', () => {
+  test('validates VAPID subject and upgrades legacy .local subject in vapid.json without rotating keys', async () => {
+    assert.equal(pushMod.isValidVapidSubject('mailto:family@kids-time.local'), false);
+    assert.equal(pushMod.isValidVapidSubject('mailto:user@localhost'), false);
+    assert.equal(pushMod.isValidVapidSubject('http://time.example.com'), false);
+    assert.equal(pushMod.isValidVapidSubject('mailto:kids-time@users.noreply.github.com'), true);
+    assert.equal(pushMod.isValidVapidSubject('https://time.example.com'), true);
+
+    const jwt = pushMod.createVapidJwt('https://web.push.apple.com/Qtest-endpoint');
+    const claims = JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString('utf8'));
+    assert.equal(pushMod.isValidVapidSubject(claims.sub), true);
+
+    // Simulate legacy data/vapid.json containing mailto:family@kids-time.local
+    const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ktm-vapid-legacy-'));
+    try {
+      const ecdh = crypto.createECDH('prime256v1');
+      ecdh.generateKeys();
+      const origPub = ecdh.getPublicKey().toString('base64url');
+      const origPriv = ecdh.getPrivateKey().toString('base64url');
+      fs.writeFileSync(
+        path.join(legacyDir, 'vapid.json'),
+        JSON.stringify({ publicKey: origPub, privateKey: origPriv, subject: 'mailto:family@kids-time.local' })
+      );
+
+      const probeScript = `
+        import fs from 'node:fs';
+        import path from 'node:path';
+        const mod = await import('./server/push.js');
+        const jwt = mod.createVapidJwt('https://web.push.apple.com/abc');
+        const claims = JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString('utf8'));
+        const saved = JSON.parse(fs.readFileSync(path.join(process.env.DATA_DIR, 'vapid.json'), 'utf8'));
+        console.log(JSON.stringify({ pub: mod.getVapidPublicKey(), sub: claims.sub, savedSub: saved.subject }));
+      `;
+      const out = execFileSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', probeScript], {
+        cwd: process.cwd(),
+        env: { ...process.env, DATA_DIR: legacyDir, NODE_ENV: 'test', VAPID_SUBJECT: '' },
+        encoding: 'utf8',
+      });
+      const parsed = JSON.parse(out.trim().split('\n').pop());
+      assert.equal(parsed.pub, origPub);
+      assert.equal(pushMod.isValidVapidSubject(parsed.sub), true);
+      assert.equal(parsed.savedSub, parsed.sub);
+    } finally {
+      fs.rmSync(legacyDir, { recursive: true, force: true });
+    }
+  });
+
+  test('push/test reports 403 reason, handles unreachable endpoints without 500, prunes 410, and exposes endpoint hashes safely', async () => {
+    const loginRes = await api('/api/parent/auth/login-pin', {
+      method: 'POST',
+      body: { pin: '1234', actor_name: '아빠' },
+    });
+    assert.equal(loginRes.status, 200);
+    const parentCookie = loginRes.headers.get('set-cookie').split(';')[0];
+    const overviewInit = await api('/api/parent/overview', { cookie: parentCookie });
+    assert.equal(overviewInit.status, 200);
+    const jiwoo = overviewInit.json.children[0].child;
+
+    const mockServer = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        if (req.url === '/apple-403') {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ reason: 'BadJwtToken' }));
+        } else if (req.url === '/gone-410') {
+          res.writeHead(410);
+          res.end();
+        } else {
+          res.writeHead(201);
+          res.end();
+        }
+      });
+    });
+    await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+    const port = mockServer.address().port;
+
+    // Reserve an unbound port for connection-refused network error check
+    const closedSrv = http.createServer();
+    await new Promise((resolve) => closedSrv.listen(0, '127.0.0.1', resolve));
+    const deadPort = closedSrv.address().port;
+    await new Promise((resolve) => closedSrv.close(resolve));
+
+    const makeSub = (urlPath, customPort = port) => {
+      const ua = crypto.createECDH('prime256v1');
+      ua.generateKeys();
+      return {
+        endpoint: `http://127.0.0.1:${customPort}${urlPath}`,
+        keys: {
+          p256dh: ua.getPublicKey().toString('base64url'),
+          auth: crypto.randomBytes(16).toString('base64url'),
+        },
+      };
+    };
+
+    try {
+      dbMod.db.prepare('DELETE FROM push_subscriptions').run();
+
+      const badEp = makeSub('/apple-403');
+      await api('/api/parent/push/subscribe', {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { actor_label: '엄마 (iPhone)', subscription: badEp },
+      });
+
+      const ov = await api('/api/parent/overview', { cookie: parentCookie });
+      assert.equal(ov.json.push_devices.length, 1);
+      assert.equal(ov.json.push_devices[0].endpoint, undefined);
+      const expectedHash = crypto.createHash('sha256').update(badEp.endpoint).digest('hex').slice(0, 16);
+      assert.equal(ov.json.push_devices[0].endpoint_hash, expectedHash);
+
+      // 403 BadJwtToken -> ok: false, delivered_count: 0, failed_count: 1, keeps subscription
+      const failTest = await api('/api/parent/push/test', {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { target: 'parent' },
+      });
+      assert.equal(failTest.status, 200);
+      assert.equal(failTest.json.ok, false);
+      assert.equal(failTest.json.delivered_count, 0);
+      assert.equal(failTest.json.failed_count, 1);
+      assert.equal(failTest.json.results[0].status, 403);
+      assert.equal(failTest.json.results[0].error, 'BadJwtToken');
+      assert.equal(dbMod.db.prepare('SELECT COUNT(*) AS cnt FROM push_subscriptions').get().cnt, 1);
+
+      // Network error (connection refused) -> no 500 crash, returns status 0 failure cleanly
+      await api('/api/parent/push/subscribe', {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { actor_label: '죽은엔드포인트', subscription: makeSub('/dead', deadPort) },
+      });
+      const netTest = await api('/api/parent/push/test', {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { target: 'parent' },
+      });
+      assert.equal(netTest.status, 200);
+      assert.equal(netTest.json.ok, false);
+      assert.equal(netTest.json.failed_count, 2);
+      assert.ok(netTest.json.results.some((r) => r.status === 0 && r.error));
+
+      // Child endpoint hash + 410 auto-pruning in /api/child/:token/push/test
+      const goneSub = makeSub('/gone-410');
+      await api(`/api/child/${jiwoo.access_token}/push/subscribe`, {
+        method: 'POST',
+        body: { subscription: goneSub },
+      });
+      const childState = await api(`/api/child/${jiwoo.access_token}/state`);
+      assert.deepEqual(childState.json.push_endpoint_hashes, [
+        crypto.createHash('sha256').update(goneSub.endpoint).digest('hex').slice(0, 16),
+      ]);
+      const childGoneRes = await api(`/api/child/${jiwoo.access_token}/push/test`, {
+        method: 'POST',
+        body: {},
+      });
+      assert.equal(childGoneRes.status, 200);
+      assert.equal(childGoneRes.json.ok, false);
+      assert.equal(childGoneRes.json.pruned_count, 1);
+
+      const childStateAfter = await api(`/api/child/${jiwoo.access_token}/state`);
+      assert.deepEqual(childStateAfter.json.push_endpoint_hashes, []);
+
+      // Verify frontend feedback formatter
+      const apiJs = await import('../src/utils/api.js');
+      const zeroFeedback = apiJs.summarizePushTestFeedback(failTest.json);
+      assert.equal(zeroFeedback.isError, true);
+      assert.ok(zeroFeedback.message.includes('Apple JWT'));
+      const okFeedback = apiJs.summarizePushTestFeedback({
+        count: 1,
+        delivered_count: 1,
+        failed_count: 0,
+        results: [{ ok: true, status: 201 }],
+      }, '테스트 성공');
+      assert.equal(okFeedback.isError, false);
+      assert.equal(okFeedback.message, '테스트 성공');
+    } finally {
+      dbMod.db.prepare('DELETE FROM push_subscriptions').run();
+      mockServer.closeAllConnections?.();
+      await new Promise((resolve) => mockServer.close(resolve));
+    }
+  });
+});
+
+

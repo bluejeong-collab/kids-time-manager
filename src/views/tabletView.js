@@ -3,6 +3,7 @@ import {
   ensureServiceWorker,
   getCurrentPushStatus,
   subscribeWebPush,
+  summarizePushTestFeedback,
   isIosDevice,
   isStandalonePwa,
 } from '../utils/api.js';
@@ -112,7 +113,7 @@ export function mountTabletView(root, token) {
   }
 
   async function refreshPushStatus() {
-    ui.pushStatus = await getCurrentPushStatus();
+    ui.pushStatus = await getCurrentPushStatus(ui.data?.push_endpoint_hashes || null);
   }
 
   async function loadState() {
@@ -1134,8 +1135,13 @@ export function mountTabletView(root, token) {
     }
     if (action === 'test-push') {
       try {
-        await apiFetch(`/api/tablet/${encodeURIComponent(token)}/push/test`, { method: 'POST', body: {} });
-        showToast('테스트 알림을 보냈습니다.');
+        const res = await apiFetch(`/api/tablet/${encodeURIComponent(token)}/push/test`, { method: 'POST', body: {} });
+        const delivered = res.delivered_count != null ? res.delivered_count : res.count || 1;
+        const feedback = summarizePushTestFeedback(res, `테스트 알림을 ${delivered}대로 보냈습니다.`);
+        if (res.pruned_count > 0) {
+          await loadState();
+        }
+        showToast(feedback.message, feedback.isError);
       } catch (err) {
         showToast(err.message, true);
       }

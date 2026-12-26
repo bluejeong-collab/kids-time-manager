@@ -17,13 +17,67 @@ import {
 } from './db.js';
 
 const VAPID_PATH = path.join(DATA_DIR, 'vapid.json');
+const DEFAULT_VAPID_SUBJECT = 'mailto:kids-time@users.noreply.github.com';
+
+export function isValidVapidSubject(subject) {
+  const raw = String(subject || '').trim();
+  if (!raw) return false;
+  if (raw.startsWith('mailto:')) {
+    const addr = raw.slice('mailto:'.length).trim();
+    const atIdx = addr.lastIndexOf('@');
+    if (atIdx <= 0 || atIdx === addr.length - 1) return false;
+    const domain = addr.slice(atIdx + 1).toLowerCase();
+    if (!domain.includes('.')) return false;
+    if (
+      domain === 'localhost' ||
+      domain.endsWith('.localhost') ||
+      domain.endsWith('.local') ||
+      domain.endsWith('.internal') ||
+      domain.endsWith('.lan')
+    ) {
+      return false;
+    }
+    return true;
+  }
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    if (!host.includes('.')) return false;
+    if (
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.lan')
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveVapidSubject(savedSubject = '') {
+  if (isValidVapidSubject(process.env.VAPID_SUBJECT)) {
+    return process.env.VAPID_SUBJECT.trim();
+  }
+  if (isValidVapidSubject(savedSubject)) {
+    return String(savedSubject).trim();
+  }
+  if (isValidVapidSubject(process.env.APP_ORIGIN)) {
+    return process.env.APP_ORIGIN.trim();
+  }
+  return DEFAULT_VAPID_SUBJECT;
+}
 
 function loadOrCreateVapidKeys() {
   if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
     return {
       publicKey: process.env.VAPID_PUBLIC_KEY.trim(),
       privateKey: process.env.VAPID_PRIVATE_KEY.trim(),
-      subject: process.env.VAPID_SUBJECT || 'mailto:family@kids-time.local',
+      subject: resolveVapidSubject(''),
     };
   }
 
@@ -31,10 +85,19 @@ function loadOrCreateVapidKeys() {
     try {
       const parsed = JSON.parse(fs.readFileSync(VAPID_PATH, 'utf8'));
       if (parsed.publicKey && parsed.privateKey) {
+        const subject = resolveVapidSubject(parsed.subject);
+        if (parsed.subject !== subject) {
+          const updated = { ...parsed, subject };
+          try {
+            fs.writeFileSync(VAPID_PATH, JSON.stringify(updated, null, 2), { mode: 0o600 });
+          } catch {
+            // ignore read-only error
+          }
+        }
         return {
           publicKey: parsed.publicKey,
           privateKey: parsed.privateKey,
-          subject: process.env.VAPID_SUBJECT || parsed.subject || 'mailto:family@kids-time.local',
+          subject,
         };
       }
     } catch {
@@ -44,10 +107,12 @@ function loadOrCreateVapidKeys() {
 
   const ecdh = crypto.createECDH('prime256v1');
   ecdh.generateKeys();
+  const privRaw = ecdh.getPrivateKey();
+  const privPadded = privRaw.length === 32 ? privRaw : Buffer.concat([Buffer.alloc(Math.max(0, 32 - privRaw.length)), privRaw]);
   const keys = {
     publicKey: ecdh.getPublicKey().toString('base64url'), // 65 bytes uncompressed
-    privateKey: ecdh.getPrivateKey().toString('base64url'), // 32 bytes scalar
-    subject: process.env.VAPID_SUBJECT || 'mailto:family@kids-time.local',
+    privateKey: privPadded.toString('base64url'), // 32 bytes scalar
+    subject: resolveVapidSubject(''),
   };
   fs.writeFileSync(VAPID_PATH, JSON.stringify(keys, null, 2), { mode: 0o600 });
   return keys;
@@ -64,13 +129,15 @@ function getVapidPrivateKeyObject() {
   const pubBuf = Buffer.from(VAPID.publicKey, 'base64url');
   const x = pubBuf.subarray(1, 33).toString('base64url');
   const y = pubBuf.subarray(33, 65).toString('base64url');
+  const privRaw = Buffer.from(VAPID.privateKey, 'base64url');
+  const privPadded = privRaw.length === 32 ? privRaw : Buffer.concat([Buffer.alloc(Math.max(0, 32 - privRaw.length)), privRaw]);
   return crypto.createPrivateKey({
     key: {
       kty: 'EC',
       crv: 'P-256',
       x,
       y,
-      d: VAPID.privateKey,
+      d: privPadded.toString('base64url'),
     },
     format: 'jwk',
   });
@@ -131,28 +198,65 @@ export function encryptWebPushPayload(p256dhB64Url, authB64Url, payloadObjOrStri
   return Buffer.concat([salt, rsBuf, idLenBuf, asPublic, encrypted]);
 }
 
-export async function sendWebPush(sub, payload) {
-  const body = encryptWebPushPayload(sub.p256dh, sub.auth, payload);
-  const jwt = createVapidJwt(sub.endpoint);
-
-  const res = await fetch(sub.endpoint, {
-    method: 'POST',
-    headers: {
-      Authorization: `vapid t=${jwt}, k=${VAPID.publicKey}`,
-      'Content-Encoding': 'aes128gcm',
-      'Content-Type': 'application/octet-stream',
-      TTL: '3600',
-      Urgency: 'high',
-    },
-    body,
-    signal: AbortSignal.timeout(8000),
-  });
-
-  if (res.status === 404 || res.status === 410) {
-    db.prepare('DELETE FROM push_subscriptions WHERE id = ?').run(sub.id);
-    return { ok: false, status: res.status, pruned: true };
+function extractPushHost(endpoint) {
+  try {
+    return new URL(endpoint).host || 'unknown';
+  } catch {
+    return 'unknown';
   }
-  return { ok: res.ok, status: res.status };
+}
+
+function parsePushErrorReason(rawText = '') {
+  const txt = String(rawText || '').trim();
+  if (!txt) return '';
+  try {
+    const parsed = JSON.parse(txt);
+    const reason = parsed?.reason || parsed?.message || parsed?.error?.message || parsed?.error || '';
+    if (reason) return String(reason).slice(0, 140);
+  } catch {
+    // plain text body
+  }
+  return txt.slice(0, 140);
+}
+
+export async function sendWebPush(sub, payload) {
+  const host = extractPushHost(sub?.endpoint);
+  try {
+    const body = encryptWebPushPayload(sub.p256dh, sub.auth, payload);
+    const jwt = createVapidJwt(sub.endpoint);
+
+    const res = await fetch(sub.endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `vapid t=${jwt}, k=${VAPID.publicKey}`,
+        'Content-Encoding': 'aes128gcm',
+        'Content-Type': 'application/octet-stream',
+        TTL: '3600',
+        Urgency: 'high',
+      },
+      body,
+      signal: AbortSignal.timeout(8000),
+    });
+
+    if (res.status === 404 || res.status === 410) {
+      const reason = parsePushErrorReason(await res.text().catch(() => ''));
+      db.prepare('DELETE FROM push_subscriptions WHERE id = ?').run(sub.id);
+      console.warn(`[WebPush] Pruned expired subscription (${res.status}) host=${host}${reason ? ` reason=${reason}` : ''}`);
+      return { ok: false, status: res.status, pruned: true, host, error: reason || '만료된 알림 구독(자동 정리됨)' };
+    }
+
+    if (!res.ok) {
+      const reason = parsePushErrorReason(await res.text().catch(() => ''));
+      console.error(`[WebPush] Delivery failed (${res.status}) host=${host}${reason ? ` reason=${reason}` : ''}`);
+      return { ok: false, status: res.status, host, error: reason || `HTTP ${res.status}` };
+    }
+
+    return { ok: true, status: res.status, host };
+  } catch (err) {
+    const reason = err?.name === 'TimeoutError' ? '푸시 서버 연결 시간 초과(8초)' : err?.message || '푸시 전송 오류';
+    console.error(`[WebPush] Error host=${host}: ${reason}`);
+    return { ok: false, status: 0, host, error: reason };
+  }
 }
 
 export async function notifySubscriptions(subs, payload) {

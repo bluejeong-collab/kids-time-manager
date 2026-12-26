@@ -1060,7 +1060,8 @@ describe('Tablet Mode, Shared Switching Toggle, Cross-Device Sync & Push Routing
            const tabs = dbMod.getAllTablets();
            const settings = dbMod.getSettings();
            const ch = dbMod.getAllChildren()[0];
-           console.log(JSON.stringify({ subsCount: subs.length, actor: subs[0]?.actor_label, hasParentHookCol: typeof settings.ha_webhook_url_parent === 'string', hasChildHookCol: typeof ch.ha_webhook_url === 'string', tablets: tabs.map(t => ({ name: t.name, owner: t.default_child_name, allow: t.allow_switch })) }));
+           const pms = dbMod.getAllParentMembers();
+           console.log(JSON.stringify({ subsCount: subs.length, actor: subs[0]?.actor_label, actorName: subs[0]?.actor_name, hasParentHookCol: typeof settings.ha_webhook_url_parent === 'string', hasChildHookCol: typeof ch.ha_webhook_url === 'string', childNotify: ch.notify_enabled, childSound: ch.sound_enabled, parentMembers: pms.map(p => ({ key: p.actor_key, name: p.name, notify: p.notify_enabled, sound: p.sound_enabled })), tablets: tabs.map(t => ({ name: t.name, owner: t.default_child_name, allow: t.allow_switch })) }));
            dbMod.db.close();`,
         ],
         {
@@ -1073,8 +1074,15 @@ describe('Tablet Mode, Shared Switching Toggle, Cross-Device Sync & Push Routing
       const migrated = JSON.parse(out.trim());
       assert.equal(migrated.subsCount, 1);
       assert.equal(migrated.actor, '아빠 (Android)');
+      assert.equal(migrated.actorName, '아빠');
       assert.equal(migrated.hasParentHookCol, true);
       assert.equal(migrated.hasChildHookCol, true);
+      assert.equal(migrated.childNotify, 1);
+      assert.equal(migrated.childSound, 1);
+      assert.deepEqual(migrated.parentMembers, [
+        { key: 'dad', name: '아빠', notify: 1, sound: 1 },
+        { key: 'mom', name: '엄마', notify: 1, sound: 1 },
+      ]);
       assert.equal(migrated.tablets.length, 2);
       assert.deepEqual(migrated.tablets[0], { name: '아이패드', owner: '정준우', allow: 0 });
       assert.deepEqual(migrated.tablets[1], { name: '안드로이드 패드', owner: '정지우', allow: 0 });
@@ -1372,6 +1380,517 @@ describe('Targeted Push Test, Per-Target HA Webhook Routing & Security Hardening
       });
       hookServer.closeAllConnections?.();
       await new Promise((resolve) => hookServer.close(resolve));
+    }
+  });
+});
+
+describe('Per-Member Notification & HA Sound (TTS) Controls (Parent-Only)', () => {
+  let dadCookie = '';
+  let momCookie = '';
+  let childJiwoo = null;
+  let childJunwoo = null;
+  let androidPad = null;
+
+  before(async () => {
+    const dadLogin = await api('/api/parent/auth/login-pin', {
+      method: 'POST',
+      body: { pin: '1234', actor_name: '아빠' },
+    });
+    assert.equal(dadLogin.status, 200);
+    dadCookie = dadLogin.headers.get('set-cookie').split(';')[0];
+
+    const momLogin = await api('/api/parent/auth/login-pin', {
+      method: 'POST',
+      body: { pin: '1234', actor_name: '엄마' },
+    });
+    assert.equal(momLogin.status, 200);
+    momCookie = momLogin.headers.get('set-cookie').split(';')[0];
+
+    const overview = await api('/api/parent/overview', { cookie: dadCookie });
+    assert.equal(overview.status, 200);
+    assert.equal(overview.json.parents.length, 2);
+    childJiwoo = overview.json.children.find((c) => c.child.name === '정지우').child;
+    childJunwoo = overview.json.children.find((c) => c.child.name === '정준우').child;
+    androidPad = overview.json.tablets.find((t) => t.name === '안드로이드 패드');
+  });
+
+  test('only authenticated parents can configure member notify/sound settings and child state hides HA config', async () => {
+    const unauthParent = await api('/api/parent/parents/mom/settings', {
+      method: 'PUT',
+      body: { notify_enabled: false },
+    });
+    assert.equal(unauthParent.status, 401);
+
+    const unauthChild = await api(`/api/parent/children/${childJiwoo.id}/settings`, {
+      method: 'PUT',
+      body: { sound_enabled: false },
+    });
+    assert.equal(unauthChild.status, 401);
+
+    const childState = await api(`/api/child/${childJiwoo.access_token}/state`);
+    assert.equal(childState.status, 200);
+    assert.equal(childState.json.child.sound_enabled, undefined);
+    assert.equal(childState.json.child.ha_webhook_url, undefined);
+  });
+
+  test('filters Web Push per family member and controls Home Assistant sound flags independently', async () => {
+    dbMod.db.prepare('DELETE FROM push_subscriptions').run();
+    const pushHits = [];
+    const hookHits = [];
+
+    const mockServer = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const raw = Buffer.concat(chunks);
+        if (req.url.startsWith('/push/')) {
+          pushHits.push(req.url);
+          res.writeHead(201);
+          res.end();
+        } else {
+          hookHits.push({ path: req.url, body: JSON.parse(raw.toString('utf8')) });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end('{"ok":true}');
+        }
+      });
+    });
+
+    await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+    const port = mockServer.address().port;
+
+    const makeSub = (suffix) => {
+      const ec = crypto.createECDH('prime256v1');
+      ec.generateKeys();
+      return {
+        endpoint: `http://127.0.0.1:${port}${suffix}`,
+        keys: {
+          p256dh: ec.getPublicKey().toString('base64url'),
+          auth: crypto.randomBytes(16).toString('base64url'),
+        },
+      };
+    };
+
+    try {
+      // Register dad, mom, jiwoo phone, android pad (jiwoo default), junwoo phone
+      await api('/api/parent/push/subscribe', {
+        method: 'POST',
+        cookie: dadCookie,
+        body: { actor_label: '아빠 (Android)', subscription: makeSub('/push/dad') },
+      });
+      const momSubRes = await api('/api/parent/push/subscribe', {
+        method: 'POST',
+        cookie: momCookie,
+        body: { actor_label: '엄마 (iPhone)', subscription: makeSub('/push/mom') },
+      });
+      await api(`/api/child/${childJiwoo.access_token}/push/subscribe`, {
+        method: 'POST',
+        body: { device_label: 'iPhone', subscription: makeSub('/push/jiwoo') },
+      });
+      await api(`/api/tablet/${androidPad.access_token}/push/subscribe`, {
+        method: 'POST',
+        body: { subscription: makeSub('/push/android-pad') },
+      });
+      await api(`/api/child/${childJunwoo.access_token}/push/subscribe`, {
+        method: 'POST',
+        body: { device_label: 'iPhone', subscription: makeSub('/push/junwoo') },
+      });
+
+      // Test targeted parent push by actor_name (아빠 vs 엄마) and actor reassignment
+      pushHits.length = 0;
+      const momTestRes = await api('/api/parent/push/test', {
+        method: 'POST',
+        cookie: dadCookie,
+        body: { target: 'parent', actor_name: '엄마' },
+      });
+      assert.equal(momTestRes.status, 200);
+      assert.equal(momTestRes.json.actor_name, '엄마');
+      assert.deepEqual(pushHits, ['/push/mom']);
+
+      const reassignRes = await api(`/api/parent/push/${momSubRes.json.device.id}`, {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { actor_name: '아빠' },
+      });
+      assert.equal(reassignRes.status, 200);
+      pushHits.length = 0;
+      const dadAfterReassign = await api('/api/parent/push/test', {
+        method: 'POST',
+        cookie: dadCookie,
+        body: { target: 'parent', actor_name: '아빠' },
+      });
+      assert.equal(dadAfterReassign.json.count, 2);
+      assert.deepEqual([...pushHits].sort(), ['/push/dad', '/push/mom']);
+
+      // Reassign back to 엄마
+      await api(`/api/parent/push/${momSubRes.json.device.id}`, {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { actor_name: '엄마' },
+      });
+
+      // Configure global HA webhook URL + turn 엄마 notify OFF, 정지우 notify ON & HA sound OFF
+      await api('/api/parent/settings', {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { ha_webhook_enabled: true, ha_webhook_url: `http://127.0.0.1:${port}/ha-global` },
+      });
+      await api('/api/parent/parents/mom/settings', {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { notify_enabled: false, sound_enabled: true },
+      });
+      await api(`/api/parent/children/${childJiwoo.id}/settings`, {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { notify_enabled: true, sound_enabled: false },
+      });
+
+      // Dispatch alert for 정지우 -> Dad gets push, Mom does NOT; Jiwoo + Android Pad get push; HA global receives sound_child=false, sound_dad=true, notify_mom=false
+      pushHits.length = 0;
+      hookHits.length = 0;
+      await pushMod.dispatchEventAlerts({
+        childId: childJiwoo.id,
+        childName: childJiwoo.name,
+        childToken: childJiwoo.access_token,
+        eventType: 'warning_5m',
+        title: '5분 전',
+        body: '곧 끝납니다.',
+        targetParents: true,
+        targetChild: true,
+        webhookPayload: { planned_minutes: 30 },
+      });
+
+      assert.deepEqual([...pushHits].sort(), ['/push/android-pad', '/push/dad', '/push/jiwoo']);
+      assert.equal(hookHits.length, 1);
+      assert.equal(hookHits[0].body.notify_dad, true);
+      assert.equal(hookHits[0].body.notify_mom, false);
+      assert.equal(hookHits[0].body.notify_child, true);
+      assert.equal(hookHits[0].body.sound_dad, true);
+      assert.equal(hookHits[0].body.sound_mom, false);
+      assert.equal(hookHits[0].body.sound_child, false);
+      assert.equal(hookHits[0].body.sound_enabled, true);
+
+      // Now turn 정지우 notify OFF too -> child push & child test blocked (403), only Dad gets push, HA global receives notify_child=false
+      await api(`/api/parent/children/${childJiwoo.id}/settings`, {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { notify_enabled: false },
+      });
+      const blockedChildTest = await api(`/api/child/${childJiwoo.access_token}/push/test`, {
+        method: 'POST',
+        body: {},
+      });
+      assert.equal(blockedChildTest.status, 403);
+
+      pushHits.length = 0;
+      hookHits.length = 0;
+      await pushMod.dispatchEventAlerts({
+        childId: childJiwoo.id,
+        childName: childJiwoo.name,
+        childToken: childJiwoo.access_token,
+        eventType: 'warning_10m',
+        title: '10분 전',
+        body: '10분 전입니다.',
+        targetParents: true,
+        targetChild: true,
+        webhookPayload: { planned_minutes: 30 },
+      });
+
+      assert.deepEqual(pushHits, ['/push/dad']);
+      assert.equal(hookHits.length, 1);
+      assert.equal(hookHits[0].body.notify_child, false);
+      assert.equal(hookHits[0].body.sound_child, false);
+      assert.equal(hookHits[0].body.notify_dad, true);
+
+      // Dedicated per-member HA URLs (dad, mom, jiwoo) respect per-member notify & sound flags independently
+      await api('/api/parent/settings', {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: {
+          ha_webhook_enabled: true,
+          ha_webhook_url: '',
+          ha_webhook_url_parent: '',
+          parent_ha_webhooks: {
+            dad: `http://127.0.0.1:${port}/ha-dad`,
+            mom: `http://127.0.0.1:${port}/ha-mom`,
+          },
+          child_ha_webhooks: {
+            [childJiwoo.id]: `http://127.0.0.1:${port}/ha-jiwoo`,
+          },
+        },
+      });
+      // Dad: notify ON, sound OFF; Mom: notify ON, sound ON; Jiwoo: notify ON, sound OFF
+      await api('/api/parent/parents/dad/settings', {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { notify_enabled: true, sound_enabled: false },
+      });
+      await api('/api/parent/parents/mom/settings', {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { notify_enabled: true, sound_enabled: true },
+      });
+      await api(`/api/parent/children/${childJiwoo.id}/settings`, {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { notify_enabled: true, sound_enabled: false },
+      });
+
+      hookHits.length = 0;
+      await pushMod.dispatchEventAlerts({
+        childId: childJiwoo.id,
+        childName: childJiwoo.name,
+        eventType: 'overtime_reached',
+        title: '시간 종료',
+        body: '종료하세요.',
+        targetParents: true,
+        targetChild: true,
+        webhookPayload: { planned_minutes: 30 },
+      });
+
+      assert.equal(hookHits.length, 3);
+      const byPath = Object.fromEntries(hookHits.map((h) => [h.path, h.body]));
+      assert.equal(byPath['/ha-dad'].sound_enabled, false);
+      assert.equal(byPath['/ha-dad'].target_actor, '아빠');
+      assert.equal(byPath['/ha-mom'].sound_enabled, true);
+      assert.equal(byPath['/ha-mom'].target_actor, '엄마');
+      assert.equal(byPath['/ha-jiwoo'].sound_enabled, false);
+
+      // Dedicated test-webhook for individual parent (dad / mom)
+      hookHits.length = 0;
+      const dadTestHook = await api('/api/parent/settings/test-webhook', {
+        method: 'POST',
+        cookie: dadCookie,
+        body: { target: 'parent', actor_key: 'dad' },
+      });
+      assert.equal(dadTestHook.status, 200);
+      assert.equal(dadTestHook.json.actor_name, '아빠');
+      assert.equal(hookHits.length, 1);
+      assert.equal(hookHits[0].path, '/ha-dad');
+      assert.equal(hookHits[0].body.target_actor, '아빠');
+
+      // When ALL targeted members have notify_enabled = false, neither Web Push nor HA webhook is dispatched
+      await api('/api/parent/parents/dad/settings', {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { notify_enabled: false },
+      });
+      await api('/api/parent/parents/mom/settings', {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { notify_enabled: false },
+      });
+      await api(`/api/parent/children/${childJiwoo.id}/settings`, {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { notify_enabled: false },
+      });
+
+      pushHits.length = 0;
+      hookHits.length = 0;
+      await pushMod.dispatchEventAlerts({
+        childId: childJiwoo.id,
+        childName: childJiwoo.name,
+        eventType: 'warning_5m',
+        title: '모두 꺼짐',
+        body: '발송되지 않아야 함',
+        targetParents: true,
+        targetChild: true,
+        webhookPayload: { planned_minutes: 30 },
+      });
+      assert.equal(pushHits.length, 0);
+      assert.equal(hookHits.length, 0);
+    } finally {
+      // Restore clean defaults
+      await api('/api/parent/parents/dad/settings', {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { notify_enabled: true, sound_enabled: true, ha_webhook_url: '' },
+      });
+      await api('/api/parent/parents/mom/settings', {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { notify_enabled: true, sound_enabled: true, ha_webhook_url: '' },
+      });
+      await api(`/api/parent/children/${childJiwoo.id}/settings`, {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { notify_enabled: true, sound_enabled: true },
+      });
+      await api('/api/parent/settings', {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: {
+          ha_webhook_enabled: false,
+          ha_webhook_url: '',
+          ha_webhook_url_parent: '',
+          parent_ha_webhooks: { dad: '', mom: '' },
+          child_ha_webhooks: { [childJiwoo.id]: '', [childJunwoo.id]: '' },
+        },
+      });
+      dbMod.db.prepare('DELETE FROM push_subscriptions').run();
+      mockServer.closeAllConnections?.();
+      await new Promise((resolve) => mockServer.close(resolve));
+    }
+  });
+});
+
+describe('8. Overtime 1-minute normal termination grace period', () => {
+  test('allows up to 60s past scheduled end without overtime warning or badge, while sounding due alert', async () => {
+    const formatMod = await import('../src/utils/format.js');
+
+    // Pure boundary checks on both server and client helpers
+    assert.equal(timeMod.OVERTIME_GRACE_SECONDS, 60);
+    assert.equal(formatMod.OVERTIME_GRACE_SECONDS, 60);
+    assert.equal(timeMod.computeOvertimeSeconds(1800, 30), 0);
+    assert.equal(timeMod.computeOvertimeSeconds(1860, 30), 0);
+    assert.equal(timeMod.computeOvertimeSeconds(1861, 30), 61);
+    assert.equal(formatMod.computeOvertimeSeconds(600, 10), 0);
+    assert.equal(formatMod.computeOvertimeSeconds(660, 10), 0);
+    assert.equal(formatMod.computeOvertimeSeconds(661, 10), 61);
+
+    const loginRes = await api('/api/parent/auth/login-pin', {
+      method: 'POST',
+      body: { pin: '1234', actor_name: '아빠' },
+    });
+    assert.equal(loginRes.status, 200);
+    const parentCookie = loginRes.headers.get('set-cookie').split(';')[0];
+
+    const overviewRes = await api('/api/parent/overview', { cookie: parentCookie });
+    assert.equal(overviewRes.status, 200);
+    const targetSnap = overviewRes.json.children.find((c) => c.child.name === '정준우') || overviewRes.json.children[0];
+    const targetChild = targetSnap.child;
+    const prevWeekdayOverride = Boolean(targetChild.allow_weekday_override);
+    const prevInterval = Number(overviewRes.json.settings?.overtime_interval_minutes) || 5;
+
+    try {
+      await api(`/api/parent/children/${targetChild.id}/settings`, {
+        method: 'PUT',
+        cookie: parentCookie,
+        body: { allow_weekday_override: true },
+      });
+      await api('/api/parent/settings', {
+        method: 'PUT',
+        cookie: parentCookie,
+        body: { overtime_interval_minutes: 1 },
+      });
+
+      const startRes = await api(`/api/child/${targetChild.access_token}/sessions/start`, {
+        method: 'POST',
+        body: { category: 'media', planned_minutes: 10, planned_detail: '유예 테스트 영상' },
+      });
+      assert.equal(startRes.status, 201);
+      const s1 = startRes.json.state.active_session;
+      const tStart = s1.started_at;
+
+      // Snapshots at T+10m (due), T+10m+60s (exact boundary), and T+10m+61s (overtime)
+      const snapDue = dbMod.computeChildSnapshot(targetChild.id, tStart + 600 * 1000);
+      assert.equal(snapDue.active_session.alert_phase, 'grace');
+      assert.equal(snapDue.active_session.is_grace_period, true);
+      assert.equal(snapDue.active_session.is_overtime, false);
+      assert.equal(snapDue.active_session.overtime_seconds, 0);
+      assert.equal(snapDue.active_session.grace_remaining_seconds, 60);
+
+      const snapBoundary = dbMod.computeChildSnapshot(targetChild.id, tStart + 660 * 1000);
+      assert.equal(snapBoundary.active_session.alert_phase, 'grace');
+      assert.equal(snapBoundary.active_session.is_grace_period, true);
+      assert.equal(snapBoundary.active_session.is_overtime, false);
+      assert.equal(snapBoundary.active_session.overtime_seconds, 0);
+      assert.equal(snapBoundary.active_session.grace_remaining_seconds, 0);
+
+      const snapOver = dbMod.computeChildSnapshot(targetChild.id, tStart + 661 * 1000);
+      assert.equal(snapOver.active_session.alert_phase, 'overtime');
+      assert.equal(snapOver.active_session.is_grace_period, false);
+      assert.equal(snapOver.active_session.is_overtime, true);
+      assert.equal(snapOver.active_session.overtime_seconds, 61);
+
+      // Scheduler: end alarm rings at T+10m with 1-minute grace guidance; repeat stays silent during <=60s grace
+      const notifCountBefore = dbMod.db.prepare('SELECT MAX(id) AS m FROM notifications_log').get().m || 0;
+      await schedMod.checkRunningSessions(tStart + 600 * 1000, null);
+      const dueLogs = dbMod.db
+        .prepare('SELECT * FROM notifications_log WHERE id > ? AND child_id = ?')
+        .all(notifCountBefore, targetChild.id);
+      assert.equal(dueLogs.length, 1);
+      assert.equal(dueLogs[0].event_type, 'overtime_reached');
+      assert.ok(dueLogs[0].title.includes('사용 종료 시간'));
+      assert.ok(dueLogs[0].body.includes('1분 이내'));
+
+      await schedMod.checkRunningSessions(tStart + 645 * 1000, null);
+      await schedMod.checkRunningSessions(tStart + 660 * 1000, null);
+      const graceRepeats = dbMod.db
+        .prepare("SELECT COUNT(*) AS cnt FROM notifications_log WHERE id > ? AND child_id = ? AND event_type = 'overtime_repeat'")
+        .get(notifCountBefore, targetChild.id).cnt;
+      assert.equal(graceRepeats, 0);
+
+      // Once strictly past 60s (T+10m+61s), repeat alert triggers
+      await schedMod.checkRunningSessions(tStart + 661 * 1000, null);
+      const pastGraceRepeats = dbMod.db
+        .prepare("SELECT COUNT(*) AS cnt FROM notifications_log WHERE id > ? AND child_id = ? AND event_type = 'overtime_repeat'")
+        .get(notifCountBefore, targetChild.id).cnt;
+      assert.equal(pastGraceRepeats, 1);
+
+      // Backdate session to end ~45s after planned end (inside 1m grace) -> normal termination
+      const nowForGrace = Date.now();
+      const graceStartedAt = nowForGrace - (10 * 60 + 45) * 1000;
+      dbMod.db
+        .prepare('UPDATE sessions SET started_at = ?, planned_end_at = ? WHERE id = ?')
+        .run(graceStartedAt, graceStartedAt + 10 * 60 * 1000, s1.id);
+
+      const graceEndMark = dbMod.db.prepare('SELECT MAX(id) AS m FROM notifications_log').get().m || 0;
+      const graceEndRes = await api(`/api/child/${targetChild.access_token}/sessions/${s1.id}/end`, {
+        method: 'POST',
+        body: { category: 'media', detail: '유예 내 정상 종료' },
+      });
+      assert.equal(graceEndRes.status, 200);
+      const endedGraceRow = graceEndRes.json.state.sessions.find((r) => r.id === s1.id);
+      assert.equal(endedGraceRow.status, 'completed');
+      assert.ok(endedGraceRow.duration_seconds >= 645 && endedGraceRow.duration_seconds <= 655);
+      assert.equal(timeMod.computeOvertimeSeconds(endedGraceRow.duration_seconds, endedGraceRow.planned_minutes), 0);
+
+      const graceEndLog = dbMod.db
+        .prepare("SELECT * FROM notifications_log WHERE id > ? AND child_id = ? AND event_type = 'session_ended'")
+        .get(graceEndMark, targetChild.id);
+      assert.ok(graceEndLog);
+      assert.equal(graceEndLog.body.includes('초과'), false);
+
+      // Second session backdated to ~65s past planned end (strictly > 60s) -> overtime recorded
+      const startRes2 = await api(`/api/child/${targetChild.access_token}/sessions/start`, {
+        method: 'POST',
+        body: { category: 'game', planned_minutes: 10, planned_detail: '유예 초과 테스트' },
+      });
+      assert.equal(startRes2.status, 201);
+      const s2 = startRes2.json.state.active_session;
+      const nowForOver = Date.now();
+      const overStartedAt = nowForOver - (10 * 60 + 65) * 1000;
+      dbMod.db
+        .prepare('UPDATE sessions SET started_at = ?, planned_end_at = ? WHERE id = ?')
+        .run(overStartedAt, overStartedAt + 10 * 60 * 1000, s2.id);
+
+      const overEndMark = dbMod.db.prepare('SELECT MAX(id) AS m FROM notifications_log').get().m || 0;
+      const overEndRes = await api(`/api/child/${targetChild.access_token}/sessions/${s2.id}/end`, {
+        method: 'POST',
+        body: { category: 'game', detail: '유예 초과 종료' },
+      });
+      assert.equal(overEndRes.status, 200);
+      const endedOverRow = overEndRes.json.state.sessions.find((r) => r.id === s2.id);
+      assert.ok(timeMod.computeOvertimeSeconds(endedOverRow.duration_seconds, endedOverRow.planned_minutes) >= 65);
+
+      const overEndLog = dbMod.db
+        .prepare("SELECT * FROM notifications_log WHERE id > ? AND child_id = ? AND event_type = 'session_ended'")
+        .get(overEndMark, targetChild.id);
+      assert.ok(overEndLog);
+      assert.ok(overEndLog.body.includes('⚠️ 초과'));
+    } finally {
+      await api(`/api/parent/children/${targetChild.id}/settings`, {
+        method: 'PUT',
+        cookie: parentCookie,
+        body: { allow_weekday_override: prevWeekdayOverride },
+      });
+      await api('/api/parent/settings', {
+        method: 'PUT',
+        cookie: parentCookie,
+        body: { overtime_interval_minutes: Number(prevInterval) || 5 },
+      });
     }
   });
 });

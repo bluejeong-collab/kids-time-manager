@@ -14,6 +14,8 @@ import {
   formatKstTime,
   formatKstDateTime,
   escapeHtml,
+  OVERTIME_GRACE_SECONDS,
+  computeOvertimeSeconds,
 } from '../utils/format.js';
 import { showToast } from '../components/toast.js';
 import {
@@ -112,17 +114,26 @@ export function mountChildView(root, token) {
     const s = st.active_session;
     let activeElapsed = 0;
     let remainingPlanned = 0;
+    let rawOverSec = 0;
     let overtimeSec = 0;
+    let isGrace = false;
+    let graceRemainingSec = 0;
     let alertPhase = 'normal';
 
     if (s) {
       activeElapsed = Math.max(0, Math.floor((now - s.started_at) / 1000));
       const plannedSec = s.planned_minutes * 60;
       remainingPlanned = plannedSec - activeElapsed;
-      overtimeSec = Math.max(0, activeElapsed - plannedSec);
+      rawOverSec = Math.max(0, activeElapsed - plannedSec);
+      overtimeSec = computeOvertimeSeconds(activeElapsed, s.planned_minutes);
+      const isOvertime = overtimeSec > 0;
+      isGrace = remainingPlanned <= 0 && !isOvertime;
+      graceRemainingSec = isGrace ? Math.max(0, OVERTIME_GRACE_SECONDS - rawOverSec) : 0;
 
-      if (remainingPlanned <= 0) {
+      if (isOvertime) {
         alertPhase = 'overtime';
+      } else if (isGrace) {
+        alertPhase = 'grace';
       } else if (remainingPlanned <= 300) {
         alertPhase = 'warn_5';
       } else if (remainingPlanned <= 600 && s.planned_minutes > 10) {
@@ -137,7 +148,10 @@ export function mountChildView(root, token) {
     return {
       activeElapsed,
       remainingPlanned,
+      rawOverSec,
       overtimeSec,
+      isGrace,
+      graceRemainingSec,
       alertPhase,
       totalAllowedSec,
       totalUsedSec,
@@ -148,7 +162,7 @@ export function mountChildView(root, token) {
   function updateBodyTheme(alertPhase) {
     const isOver = alertPhase === 'overtime';
     document.body.classList.toggle('is-overtime-screen', isOver);
-    document.body.classList.toggle('is-caution-screen', alertPhase === 'warn_5');
+    document.body.classList.toggle('is-caution-screen', alertPhase === 'warn_5' || alertPhase === 'grace');
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
       if (isOver) meta.setAttribute('content', '#991B1B');
@@ -160,7 +174,7 @@ export function mountChildView(root, token) {
     const m = computeLiveMetrics();
     if (!m) return;
 
-    // If phase transitioned across 10m / 5m / overtime boundary, re-render structural UI cleanly
+    // If phase transitioned across 10m / 5m / grace / overtime boundary, re-render structural UI cleanly
     if (lastAlertPhase !== null && lastAlertPhase !== m.alertPhase) {
       lastAlertPhase = m.alertPhase;
       updateBodyTheme(m.alertPhase);
@@ -182,6 +196,7 @@ export function mountChildView(root, token) {
     setEl('[data-live="weekly-used"]', formatSecondsSummary(m.totalUsedSec));
     setEl('[data-live="session-elapsed"]', formatClock(m.activeElapsed));
     setEl('[data-live="session-planned-left"]', formatClock(Math.max(0, m.remainingPlanned)));
+    setEl('[data-live="session-grace-left"]', formatClock(m.graceRemainingSec));
     setEl('[data-live="session-overtime"]', `+${formatClock(m.overtimeSec)}`);
     setEl('[data-live="session-overtime-summary"]', formatSecondsSummary(m.overtimeSec));
 
@@ -334,7 +349,12 @@ export function mountChildView(root, token) {
                      <span>예정(${s.planned_minutes}분) 초과</span>
                      <strong class="tabular">+${formatSecondsSummary(m.overtimeSec)}</strong>
                    </div>`
-                : ''
+                : m.isGrace
+                  ? `<div class="flex-between" style="margin-top:4px; color: var(--warn);">
+                       <span>종료 후 1분 이내 종료</span>
+                       <strong class="tabular">정상 종료 처리</strong>
+                     </div>`
+                  : ''
             }
           </div>
 
@@ -444,6 +464,7 @@ export function mountChildView(root, token) {
 
     const { child, week, availability, active_session: s, holidays, adjustments, sessions } = st;
     const isOvertime = m.alertPhase === 'overtime';
+    const isGrace = m.alertPhase === 'grace';
     const isCaution5 = m.alertPhase === 'warn_5';
     const isCaution10 = m.alertPhase === 'warn_10';
 
@@ -495,11 +516,13 @@ export function mountChildView(root, token) {
           </div>
         `;
       } else {
-        const noticeBanner = isCaution5
-          ? `<div class="banner banner-warn" style="margin-bottom:10px;"><strong style="display:inline-flex; align-items:center; gap:5px;">${ICONS.clock}<span>5분 전!</span></strong> 곧 끝날 시간이에요. 마무리해 주세요.</div>`
-          : isCaution10
-            ? `<div class="banner banner-info" style="margin-bottom:10px;"><strong style="display:inline-flex; align-items:center; gap:5px;">${ICONS.bell}<span>10분 전</span></strong> 예정 종료 10분 전입니다.</div>`
-            : '';
+        const noticeBanner = isGrace
+          ? `<div class="banner banner-warn" style="margin-bottom:10px;"><strong style="display:inline-flex; align-items:center; gap:5px;">${ICONS.clock}<span>종료 시간!</span></strong> 예정 시간 종료 후 1분 이내에 종료하면 <strong>정상 종료</strong>로 처리돼요.</div>`
+          : isCaution5
+            ? `<div class="banner banner-warn" style="margin-bottom:10px;"><strong style="display:inline-flex; align-items:center; gap:5px;">${ICONS.clock}<span>5분 전!</span></strong> 곧 끝날 시간이에요. 마무리해 주세요.</div>`
+            : isCaution10
+              ? `<div class="banner banner-info" style="margin-bottom:10px;"><strong style="display:inline-flex; align-items:center; gap:5px;">${ICONS.bell}<span>10분 전</span></strong> 예정 종료 10분 전입니다.</div>`
+              : '';
 
         activeBlockHtml = `
           <div class="card" style="margin-bottom: 12px;">
@@ -510,16 +533,20 @@ export function mountChildView(root, token) {
                 <strong style="font-size:14.5px;">${escapeHtml(s.planned_detail)}</strong>
                 ${deviceBadge}
               </div>
-              <span class="badge badge-ok">사용 중</span>
+              ${isGrace ? '<span class="badge badge-warn">종료 대기</span>' : '<span class="badge badge-ok">사용 중</span>'}
             </div>
-            <div class="running-panel ${isCaution5 ? 'is-caution' : ''}">
+            <div class="running-panel ${isCaution5 || isGrace ? 'is-caution' : ''}">
               <div class="flex-between">
                 <span class="helper-text" style="margin:0;">종료 예정 ${formatKstTime(s.planned_end_at)} (목표 ${s.planned_minutes}분)</span>
                 <span class="helper-text" style="margin:0;">경과 <strong class="tabular" data-live="session-elapsed">${formatClock(m.activeElapsed)}</strong></span>
               </div>
               <div class="running-clock-row">
-                <span style="font-size:13px; color:var(--ink-secondary); font-weight:650;">남은 예정 시간</span>
-                <span class="running-clock-big tabular" data-live="session-planned-left">${formatClock(Math.max(0, m.remainingPlanned))}</span>
+                <span style="font-size:13px; color:var(--ink-secondary); font-weight:650;">${isGrace ? '정상 종료 유예' : '남은 예정 시간'}</span>
+                ${
+                  isGrace
+                    ? `<span class="running-clock-big tabular" data-live="session-grace-left">${formatClock(m.graceRemainingSec)}</span>`
+                    : `<span class="running-clock-big tabular" data-live="session-planned-left">${formatClock(Math.max(0, m.remainingPlanned))}</span>`
+                }
               </div>
             </div>
             <div style="margin-top: 12px;">
@@ -545,7 +572,7 @@ export function mountChildView(root, token) {
                     ? `<span class="badge badge-game">${ICONS.gamepad}<span>게임</span></span>`
                     : `<span class="badge badge-media">${ICONS.tv}<span>미디어</span></span>`;
                 const isRun = item.status === 'running';
-                const overtime = !isRun ? Math.max(0, item.duration_seconds - item.planned_minutes * 60) : 0;
+                const overtime = !isRun ? computeOvertimeSeconds(item.duration_seconds, item.planned_minutes) : 0;
                 const devInfo = item.started_device_label
                   ? ` · ${escapeHtml(item.started_device_label)}${item.ended_device_label && item.ended_device_label !== item.started_device_label && item.ended_by === 'child' ? `→${escapeHtml(item.ended_device_label)}` : ''}`
                   : '';

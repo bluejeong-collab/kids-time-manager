@@ -15,6 +15,8 @@ import {
   isSundayAfter20Kst,
   formatDurationKo,
   formatMinutesKo,
+  OVERTIME_GRACE_SECONDS,
+  computeOvertimeSeconds,
 } from './time.js';
 import { dispatchEventAlerts } from './push.js';
 
@@ -152,7 +154,8 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
     const elapsedSeconds = Math.max(0, Math.floor((nowMs - s.started_at) / 1000));
     const plannedSeconds = s.planned_minutes * 60;
     const remainingPlannedSeconds = plannedSeconds - elapsedSeconds;
-    const overtimeSeconds = Math.max(0, elapsedSeconds - plannedSeconds);
+    const rawOverSeconds = Math.max(0, elapsedSeconds - plannedSeconds);
+    const overtimeSeconds = computeOvertimeSeconds(elapsedSeconds, s.planned_minutes);
     const catLabel = s.category === 'game' ? '게임' : '미디어';
     const endKst = getKstParts(s.planned_end_at);
     const sentKst = getKstParts(nowMs);
@@ -160,9 +163,9 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
     const snap = computeChildSnapshot(s.child_id, nowMs);
     const weeklyRemainingMin = snap ? snap.week.remaining_minutes_rounded : 0;
 
-    // 1. Check overtime & repeat buckets first so catch-up doesn't fire stale pre-warnings
+    // 1. Check end time & overtime repeat buckets first so catch-up doesn't fire stale pre-warnings
     if (remainingPlannedSeconds <= 0) {
-      const bucket = Math.floor(overtimeSeconds / (intervalMinutes * 60));
+      const bucket = overtimeSeconds > 0 ? Math.floor(overtimeSeconds / (intervalMinutes * 60)) : 0;
 
       if (!s.notified_due) {
         const newBucket = Math.max(s.last_overtime_bucket || 0, bucket);
@@ -173,15 +176,21 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
         ).run(newBucket, s.id);
         anyUpdated = true;
 
-        const overLabel = overtimeSeconds >= 10 ? `초과 ${formatDurationKo(overtimeSeconds)}` : '초과 시작';
+        const inGrace = rawOverSeconds <= OVERTIME_GRACE_SECONDS;
+        const dueTitle = inGrace
+          ? `⏰ ${s.child_name} · 사용 종료 시간 (${endKst.hhmm})`
+          : `⚠️ ${s.child_name} · 시간 종료 경고 (${endKst.hhmm})`;
+        const dueBody = inGrace
+          ? `${catLabel}(${s.planned_minutes}분) 예정 시간이 끝났습니다. 1분 이내에 종료하면 정상 종료로 처리됩니다.`
+          : `${catLabel}(${s.planned_minutes}분) 예정 시간이 지났습니다. (초과 ${formatDurationKo(overtimeSeconds)}) 지금 사용을 종료하세요.`;
         await dispatchEventAlerts({
           childId: s.child_id,
           childName: s.child_name,
           childToken: s.child_token,
           startedTabletId: s.started_tablet_id || null,
           eventType: 'overtime_reached',
-          title: `⚠️ ${s.child_name} · 시간 종료 경고 (${endKst.hhmm})`,
-          body: `${catLabel}(${s.planned_minutes}분) 예정 시간이 끝났습니다. (${overLabel}) 지금 사용을 종료하세요.`,
+          title: dueTitle,
+          body: dueBody,
           targetParents: true,
           targetChild: true,
           tag: `session-overtime-${s.id}`,
@@ -192,11 +201,13 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
             sent_time_kst: sentKst.hhmm,
             elapsed_seconds: elapsedSeconds,
             overtime_seconds: overtimeSeconds,
+            in_grace_period: inGrace,
+            grace_seconds: OVERTIME_GRACE_SECONDS,
             weekly_remaining_minutes: weeklyRemainingMin,
             started_device: s.started_device_label || undefined,
           },
         });
-      } else if (bucket >= 1 && bucket > (s.last_overtime_bucket || 0)) {
+      } else if (overtimeSeconds > 0 && bucket >= 1 && bucket > (s.last_overtime_bucket || 0)) {
         db.prepare('UPDATE sessions SET last_overtime_bucket = ? WHERE id = ?').run(bucket, s.id);
         anyUpdated = true;
 

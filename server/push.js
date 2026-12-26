@@ -4,9 +4,10 @@ import crypto from 'node:crypto';
 import {
   DATA_DIR,
   db,
+  getAllParentMembers,
   getChildById,
   getSettings,
-  getPushSubscriptions,
+  getTargetPushSubscriptionsForParentAlert,
   getTargetPushSubscriptionsForChildAlert,
   isValidHttpUrl,
   logNotification,
@@ -194,11 +195,26 @@ export async function dispatchEventAlerts({
 }) {
   logNotification(childId, eventType, title, body);
 
+  const parents = getAllParentMembers();
+  const dad = parents.find((p) => p.actor_key === 'dad') || null;
+  const mom = parents.find((p) => p.actor_key === 'mom') || null;
+  const child = childId != null ? getChildById(childId) : null;
+
+  const dadNotify = Boolean(targetParents && (dad ? dad.notify_enabled : true));
+  const momNotify = Boolean(targetParents && (mom ? mom.notify_enabled : true));
+  const dadSound = Boolean(dadNotify && (dad ? dad.sound_enabled : true));
+  const momSound = Boolean(momNotify && (mom ? mom.sound_enabled : true));
+  const effectiveTargetParents = dadNotify || momNotify;
+  const effectiveSoundParents = dadSound || momSound;
+
+  const effectiveTargetChild = Boolean(targetChild && childId != null && (child ? child.notify_enabled : true));
+  const effectiveSoundChild = Boolean(effectiveTargetChild && (child ? child.sound_enabled : true));
+
   const eventTimestampMs = Date.now();
   const tasks = [];
 
-  if (targetParents) {
-    const parentSubs = getPushSubscriptions('parent');
+  if (effectiveTargetParents) {
+    const parentSubs = getTargetPushSubscriptionsForParentAlert(null);
     if (parentSubs.length > 0) {
       tasks.push(
         notifySubscriptions(parentSubs, {
@@ -217,7 +233,7 @@ export async function dispatchEventAlerts({
     }
   }
 
-  if (targetChild && childId != null) {
+  if (effectiveTargetChild) {
     const targetSubs = getTargetPushSubscriptionsForChildAlert(childId, startedTabletId);
     if (targetSubs.length > 0) {
       const childUrl = childToken ? `/c/${childToken}` : '/';
@@ -249,21 +265,33 @@ export async function dispatchEventAlerts({
     }
   }
 
-  if (webhookPayload) {
+  if (webhookPayload && (effectiveTargetParents || effectiveTargetChild)) {
     const settings = getSettings();
     if (settings?.ha_webhook_enabled) {
       const globalUrl = String(settings.ha_webhook_url || '').trim();
-      const dedicatedParentUrl = String(settings.ha_webhook_url_parent || '').trim();
-      const child = childId != null ? getChildById(childId) : null;
+      const sharedParentUrl = String(settings.ha_webhook_url_parent || '').trim();
+      const dadDedicatedUrl = String(dad?.ha_webhook_url || '').trim();
+      const momDedicatedUrl = String(mom?.ha_webhook_url || '').trim();
       const dedicatedChildUrl = String(child?.ha_webhook_url || '').trim();
+
+      const dadUrl = dadDedicatedUrl || sharedParentUrl || globalUrl;
+      const momUrl = momDedicatedUrl || sharedParentUrl || globalUrl;
+      const childDestUrl = dedicatedChildUrl || globalUrl;
 
       const baseBody = {
         event: eventType,
         target: childId != null ? 'child' : 'parent',
         child_id: childId,
         child_name: childName,
-        notify_parents: Boolean(targetParents),
-        notify_child: Boolean(targetChild && childId != null),
+        notify_parents: effectiveTargetParents,
+        notify_dad: dadNotify,
+        notify_mom: momNotify,
+        notify_child: effectiveTargetChild,
+        sound_enabled: Boolean(effectiveSoundChild || effectiveSoundParents),
+        sound_parents: effectiveSoundParents,
+        sound_dad: dadSound,
+        sound_mom: momSound,
+        sound_child: effectiveSoundChild,
         title,
         message: body,
         timestamp: new Date().toISOString(),
@@ -271,20 +299,55 @@ export async function dispatchEventAlerts({
       };
 
       const deliveries = new Map();
-      if (childId == null) {
-        const dest = dedicatedParentUrl || globalUrl;
-        if (dest) deliveries.set(dest, baseBody);
-      } else {
-        if (targetChild) {
-          const destChild = dedicatedChildUrl || globalUrl;
-          if (destChild) deliveries.set(destChild, { ...baseBody, target: 'child' });
+      const addDelivery = (destUrl, payloadObj) => {
+        if (!destUrl) return;
+        const existing = deliveries.get(destUrl);
+        if (!existing) {
+          deliveries.set(destUrl, payloadObj);
+        } else {
+          existing.sound_enabled = Boolean(existing.sound_enabled || payloadObj.sound_enabled);
         }
-        if (targetParents) {
-          const destParent = dedicatedParentUrl || globalUrl;
-          if (destParent && !deliveries.has(destParent)) {
-            deliveries.set(destParent, {
+      };
+
+      if (childId != null && effectiveTargetChild && childDestUrl) {
+        addDelivery(childDestUrl, {
+          ...baseBody,
+          target: 'child',
+          sound_enabled: effectiveSoundChild,
+        });
+      }
+
+      if (effectiveTargetParents) {
+        const sameParentDest = dadNotify && momNotify && dadUrl && dadUrl === momUrl;
+        if (sameParentDest) {
+          const parentTarget =
+            childId == null ? 'parent' : dadUrl !== globalUrl || targetChild ? 'parent' : 'child';
+          addDelivery(dadUrl, {
+            ...baseBody,
+            target: parentTarget,
+            sound_enabled: effectiveSoundParents,
+          });
+        } else {
+          if (dadNotify && dadUrl) {
+            const dadIsOwnDedicated = Boolean(dadDedicatedUrl && dadDedicatedUrl !== momDedicatedUrl);
+            const dadTarget =
+              childId == null ? 'parent' : dadUrl !== globalUrl || targetChild ? 'parent' : 'child';
+            addDelivery(dadUrl, {
               ...baseBody,
-              target: targetChild ? 'parent' : 'child',
+              target: dadTarget,
+              ...(dadIsOwnDedicated ? { target_actor: '아빠', actor_key: 'dad' } : {}),
+              sound_enabled: dadSound,
+            });
+          }
+          if (momNotify && momUrl) {
+            const momIsOwnDedicated = Boolean(momDedicatedUrl && momDedicatedUrl !== dadDedicatedUrl);
+            const momTarget =
+              childId == null ? 'parent' : momUrl !== globalUrl || targetChild ? 'parent' : 'child';
+            addDelivery(momUrl, {
+              ...baseBody,
+              target: momTarget,
+              ...(momIsOwnDedicated ? { target_actor: '엄마', actor_key: 'mom' } : {}),
+              sound_enabled: momSound,
             });
           }
         }
@@ -298,3 +361,4 @@ export async function dispatchEventAlerts({
 
   await Promise.allSettled(tasks);
 }
+

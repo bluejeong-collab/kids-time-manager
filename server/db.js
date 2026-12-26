@@ -10,6 +10,8 @@ import {
   formatWeekRangeKo,
   isWeekendKst,
   isSundayAfter20Kst,
+  OVERTIME_GRACE_SECONDS,
+  computeOvertimeSeconds,
 } from './time.js';
 
 export const DATA_DIR = process.env.DATA_DIR || path.resolve(process.cwd(), 'data');
@@ -150,11 +152,23 @@ export function initSchema() {
       created_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS parent_members (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_key TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL UNIQUE,
+      notify_enabled INTEGER NOT NULL DEFAULT 1,
+      sound_enabled INTEGER NOT NULL DEFAULT 1,
+      ha_webhook_url TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS push_subscriptions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       role TEXT NOT NULL CHECK (role IN ('parent', 'child', 'tablet')),
       child_id INTEGER REFERENCES children(id) ON DELETE CASCADE,
       tablet_id INTEGER REFERENCES tablets(id) ON DELETE CASCADE,
+      actor_name TEXT NOT NULL DEFAULT '',
       actor_label TEXT NOT NULL DEFAULT '',
       endpoint TEXT NOT NULL UNIQUE,
       p256dh TEXT NOT NULL,
@@ -203,6 +217,12 @@ export function initSchema() {
   if (!childCols.some((c) => c.name === 'ha_webhook_url')) {
     db.exec("ALTER TABLE children ADD COLUMN ha_webhook_url TEXT NOT NULL DEFAULT ''");
   }
+  if (!childCols.some((c) => c.name === 'notify_enabled')) {
+    db.exec('ALTER TABLE children ADD COLUMN notify_enabled INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!childCols.some((c) => c.name === 'sound_enabled')) {
+    db.exec('ALTER TABLE children ADD COLUMN sound_enabled INTEGER NOT NULL DEFAULT 1');
+  }
 
   const sessionCols = db.prepare('PRAGMA table_info(sessions)').all();
   if (!sessionCols.some((c) => c.name === 'started_tablet_id')) {
@@ -219,16 +239,20 @@ export function initSchema() {
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'push_subscriptions'")
     .get();
   const pushCols = db.prepare('PRAGMA table_info(push_subscriptions)').all();
-  if (!pushCols.some((c) => c.name === 'tablet_id') || !pushTableMeta?.sql?.includes("'tablet'")) {
+  const hasTabletId = pushCols.some((c) => c.name === 'tablet_id');
+  const hasActorName = pushCols.some((c) => c.name === 'actor_name');
+  if (!hasTabletId || !pushTableMeta?.sql?.includes("'tablet'")) {
     db.exec('PRAGMA foreign_keys = OFF;');
     db.exec('BEGIN;');
     try {
+      const actorNameExpr = hasActorName ? 'actor_name' : "''";
       db.exec(`
         CREATE TABLE push_subscriptions_new (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           role TEXT NOT NULL CHECK (role IN ('parent', 'child', 'tablet')),
           child_id INTEGER REFERENCES children(id) ON DELETE CASCADE,
           tablet_id INTEGER REFERENCES tablets(id) ON DELETE CASCADE,
+          actor_name TEXT NOT NULL DEFAULT '',
           actor_label TEXT NOT NULL DEFAULT '',
           endpoint TEXT NOT NULL UNIQUE,
           p256dh TEXT NOT NULL,
@@ -237,8 +261,8 @@ export function initSchema() {
           created_at INTEGER NOT NULL,
           last_used_at INTEGER NOT NULL
         );
-        INSERT INTO push_subscriptions_new (id, role, child_id, tablet_id, actor_label, endpoint, p256dh, auth, user_agent, created_at, last_used_at)
-        SELECT id, role, child_id, NULL, actor_label, endpoint, p256dh, auth, user_agent, created_at, last_used_at FROM push_subscriptions;
+        INSERT INTO push_subscriptions_new (id, role, child_id, tablet_id, actor_name, actor_label, endpoint, p256dh, auth, user_agent, created_at, last_used_at)
+        SELECT id, role, child_id, NULL, ${actorNameExpr}, actor_label, endpoint, p256dh, auth, user_agent, created_at, last_used_at FROM push_subscriptions;
         DROP TABLE push_subscriptions;
         ALTER TABLE push_subscriptions_new RENAME TO push_subscriptions;
       `);
@@ -249,7 +273,20 @@ export function initSchema() {
     } finally {
       db.exec('PRAGMA foreign_keys = ON;');
     }
+  } else if (!hasActorName) {
+    db.exec("ALTER TABLE push_subscriptions ADD COLUMN actor_name TEXT NOT NULL DEFAULT ''");
   }
+
+  // Backfill parent actor_name from actor_label for existing subscriptions
+  db.exec(`
+    UPDATE push_subscriptions
+    SET actor_name = CASE
+      WHEN actor_label LIKE '%엄마%' THEN '엄마'
+      WHEN actor_label LIKE '%아빠%' THEN '아빠'
+      ELSE ''
+    END
+    WHERE role = 'parent' AND actor_name = ''
+  `);
 
   const now = Date.now();
   const settingsRow = db.prepare('SELECT id FROM settings WHERE id = 1').get();
@@ -259,6 +296,16 @@ export function initSchema() {
       `INSERT INTO settings (id, parent_pin_hash, pin_is_default, overtime_interval_minutes, button_theme, ha_webhook_url, ha_webhook_url_parent, ha_webhook_enabled, updated_at)
        VALUES (1, ?, 1, 5, 'cobalt', '', '', 0, ?)`
     ).run(hashPin(initialPin), now);
+  }
+
+  const parentCount = db.prepare('SELECT COUNT(*) AS cnt FROM parent_members').get().cnt;
+  if (parentCount === 0) {
+    const insertParent = db.prepare(
+      `INSERT INTO parent_members (actor_key, name, notify_enabled, sound_enabled, ha_webhook_url, sort_order, updated_at)
+       VALUES (?, ?, 1, 1, '', ?, ?)`
+    );
+    insertParent.run('dad', '아빠', 1, now);
+    insertParent.run('mom', '엄마', 2, now);
   }
 
   const childCount = db.prepare('SELECT COUNT(*) AS cnt FROM children').get().cnt;
@@ -408,12 +455,17 @@ export function computeChildSnapshot(childId, nowMs = Date.now()) {
     const elapsedSeconds = Math.max(0, Math.floor((nowMs - s.started_at) / 1000));
     const plannedSeconds = s.planned_minutes * 60;
     const remainingPlannedSeconds = plannedSeconds - elapsedSeconds;
-    const overtimeSeconds = Math.max(0, elapsedSeconds - plannedSeconds);
-    const isOvertime = remainingPlannedSeconds <= 0;
+    const rawOverSeconds = Math.max(0, elapsedSeconds - plannedSeconds);
+    const overtimeSeconds = computeOvertimeSeconds(elapsedSeconds, s.planned_minutes);
+    const isOvertime = overtimeSeconds > 0;
+    const isGracePeriod = remainingPlannedSeconds <= 0 && !isOvertime;
+    const graceRemainingSeconds = isGracePeriod ? Math.max(0, OVERTIME_GRACE_SECONDS - rawOverSeconds) : 0;
 
     let alertPhase = 'normal';
     if (isOvertime) {
       alertPhase = 'overtime';
+    } else if (isGracePeriod) {
+      alertPhase = 'grace';
     } else if (remainingPlannedSeconds <= 300) {
       alertPhase = 'warn_5';
     } else if (remainingPlannedSeconds <= 600 && s.planned_minutes > 10) {
@@ -432,6 +484,9 @@ export function computeChildSnapshot(childId, nowMs = Date.now()) {
       elapsed_seconds: elapsedSeconds,
       remaining_planned_seconds: remainingPlannedSeconds,
       overtime_seconds: overtimeSeconds,
+      overtime_grace_seconds: OVERTIME_GRACE_SECONDS,
+      is_grace_period: isGracePeriod,
+      grace_remaining_seconds: graceRemainingSeconds,
       is_overtime: isOvertime,
       alert_phase: alertPhase,
     };
@@ -584,6 +639,42 @@ export function getChildById(id) {
   return db.prepare('SELECT * FROM children WHERE id = ?').get(id);
 }
 
+export function getAllParentMembers() {
+  return db.prepare('SELECT * FROM parent_members ORDER BY sort_order ASC, id ASC').all();
+}
+
+export function getParentMemberByKey(actorKeyOrName) {
+  if (!actorKeyOrName) return null;
+  const raw = String(actorKeyOrName).trim();
+  return db.prepare('SELECT * FROM parent_members WHERE actor_key = ? OR name = ?').get(raw, raw);
+}
+
+export function resolveParentPushActor(sub) {
+  if (!sub) return '';
+  if (sub.actor_name === '아빠' || sub.actor_name === '엄마') return sub.actor_name;
+  const lbl = String(sub.actor_label || '');
+  if (lbl.includes('엄마')) return '엄마';
+  if (lbl.includes('아빠')) return '아빠';
+  return '';
+}
+
+export function getTargetPushSubscriptionsForParentAlert(actorName = null) {
+  const subs = getPushSubscriptions('parent');
+  const parents = getAllParentMembers();
+  const enabledNames = new Set(parents.filter((p) => Boolean(p.notify_enabled)).map((p) => p.name));
+
+  return subs.filter((sub) => {
+    const resolved = resolveParentPushActor(sub);
+    if (actorName) {
+      return resolved === actorName;
+    }
+    if (resolved) {
+      return enabledNames.has(resolved);
+    }
+    return enabledNames.size > 0;
+  });
+}
+
 export function getPushSubscriptions(role = null, targetId = null) {
   if (role === 'parent') {
     return db.prepare("SELECT * FROM push_subscriptions WHERE role = 'parent' ORDER BY last_used_at DESC").all();
@@ -667,5 +758,3 @@ export function getTargetPushSubscriptionsForChildAlert(childId, startedTabletId
   }
   return Array.from(byEndpoint.values());
 }
-
-

@@ -23,4 +23,6 @@ export const ICONS = {
   tablet: `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="2" width="16" height="20" rx="2.5"/><path stroke-linecap="round" d="M11 18h2"/></svg>`,
   smartphone: `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><path stroke-linecap="round" d="M11.5 18h1"/></svg>`,
   users: `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path stroke-linecap="round" d="M2 20a7 7 0 0 1 14 0"/><circle cx="17" cy="9" r="2.5"/><path stroke-linecap="round" d="M17.5 14a5 5 0 0 1 4.5 5"/></svg>`,
+  bellOff: `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M8.7 3.9A6 6 0 0 1 18 9v2.5c0 .7.2 1.3.6 1.9L20 15m-5 2h5M4 17h11m-5 0v1a3 3 0 1 1-6 0v-1M6 8.3V11c0 .5-.2 1-.6 1.4L4 14m-2-10 20 20"/></svg>`,
+  volumeOff: `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" stroke-linejoin="round"/><path stroke-linecap="round" d="m22 9-6 6m0-6 6 6"/></svg>`,
 };

@@ -80,3 +80,12 @@ export function escapeHtml(str) {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
+
+export const OVERTIME_GRACE_SECONDS = 60;
+
+export function computeOvertimeSeconds(totalSeconds, plannedMinutes) {
+  const plannedSeconds = Math.max(0, Number(plannedMinutes || 0)) * 60;
+  const rawOver = Math.max(0, Number(totalSeconds || 0) - plannedSeconds);
+  return rawOver > OVERTIME_GRACE_SECONDS ? rawOver : 0;
+}
+

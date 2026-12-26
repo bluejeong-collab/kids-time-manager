@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ktm-assets-v15';
+const CACHE_NAME = 'ktm-assets-v16';
 const STATIC_ASSETS = [
   '/src/styles/app.css',
   '/icons/parent-180.png',
@@ -6,6 +6,48 @@ const STATIC_ASSETS = [
   '/icons/child-180.png',
   '/icons/child-192.png',
 ];
+
+async function broadcastPushDiag(payload) {
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel('ktm-push-diag');
+      ch.postMessage(payload);
+      ch.close();
+    }
+  } catch {
+    // ignore BroadcastChannel failures
+  }
+  try {
+    const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of clientList) {
+      client.postMessage(payload);
+    }
+  } catch {
+    // ignore client postMessage failures
+  }
+}
+
+async function showNotificationWithFallback(title, options) {
+  let fallbackUsed = false;
+  try {
+    await self.registration.showNotification(title, options);
+  } catch (primaryErr) {
+    fallbackUsed = true;
+    await self.registration
+      .showNotification(title, {
+        body: options?.body || '',
+        data: options?.data || { url: '/' },
+      })
+      .catch(() => {
+        throw primaryErr;
+      });
+  }
+  const activeList = await self.registration.getNotifications().catch(() => []);
+  return {
+    fallbackUsed,
+    activeCount: Array.isArray(activeList) ? activeList.length : 0,
+  };
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -65,26 +107,63 @@ self.addEventListener('push', (event) => {
   if (event.data) {
     try {
       const parsed = event.data.json();
-      data = { ...data, ...parsed };
+      if (parsed && typeof parsed === 'object') {
+        data = { ...data, ...parsed };
+      } else {
+        data.body = String(parsed);
+      }
     } catch {
       data.body = event.data.text();
     }
   }
 
+  const notifTitle = String(data.title || '주말 시간 관리 알림');
+  const notifTag = String(data.tag || 'kids-time-alert').trim() || 'kids-time-alert';
   const notifTimestamp = Number(data.timestamp) || Date.now();
 
   event.waitUntil(
-    self.registration.showNotification(data.title, {
-      body: data.body,
-      icon: data.icon,
-      badge: data.badge,
-      tag: data.tag,
-      timestamp: notifTimestamp,
-      renotify: true,
-      requireInteraction: Boolean(data.requireInteraction),
-      vibrate: data.requireInteraction ? [250, 100, 250, 100, 350] : [180, 80, 180],
-      data: { url: data.url || '/' },
-    })
+    (async () => {
+      await broadcastPushDiag({
+        type: 'KTM_PUSH_DIAG',
+        phase: 'received',
+        title: notifTitle,
+        tag: notifTag,
+        ts: Date.now(),
+      });
+      try {
+        const res = await showNotificationWithFallback(notifTitle, {
+          body: String(data.body || ''),
+          icon: data.icon,
+          badge: data.badge,
+          tag: notifTag,
+          timestamp: notifTimestamp,
+          renotify: true,
+          requireInteraction: Boolean(data.requireInteraction),
+          vibrate: data.requireInteraction ? [250, 100, 250, 100, 350] : [180, 80, 180],
+          data: { url: data.url || '/' },
+        });
+        await broadcastPushDiag({
+          type: 'KTM_PUSH_DIAG',
+          phase: 'shown',
+          ok: true,
+          fallbackUsed: res.fallbackUsed,
+          activeCount: res.activeCount,
+          title: notifTitle,
+          tag: notifTag,
+          ts: Date.now(),
+        });
+      } catch (err) {
+        await broadcastPushDiag({
+          type: 'KTM_PUSH_DIAG',
+          phase: 'error',
+          ok: false,
+          error: err?.message || String(err || '알림 표시 오류'),
+          title: notifTitle,
+          tag: notifTag,
+          ts: Date.now(),
+        });
+      }
+    })()
   );
 });
 

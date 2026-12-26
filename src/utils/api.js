@@ -93,7 +93,98 @@ async function hashEndpointClient(endpoint) {
 
 export async function ensureServiceWorker() {
   if (!('serviceWorker' in navigator)) return null;
-  return navigator.serviceWorker.register('/sw.js', { scope: '/' });
+  const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+  reg.update?.().catch(() => {});
+  return reg;
+}
+
+export function listenForPushDiag(onEvent) {
+  if (typeof onEvent !== 'function') return () => {};
+  const cleanups = [];
+
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      const ch = new BroadcastChannel('ktm-push-diag');
+      const onCh = (event) => {
+        if (event?.data?.type === 'KTM_PUSH_DIAG') onEvent(event.data);
+      };
+      ch.addEventListener('message', onCh);
+      cleanups.push(() => {
+        ch.removeEventListener('message', onCh);
+        ch.close();
+      });
+    } catch {
+      // ignore BroadcastChannel failures
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
+    const onSw = (event) => {
+      if (event?.data?.type === 'KTM_PUSH_DIAG') onEvent(event.data);
+    };
+    navigator.serviceWorker.addEventListener?.('message', onSw);
+    cleanups.push(() => navigator.serviceWorker.removeEventListener?.('message', onSw));
+  }
+
+  return () => {
+    for (const fn of cleanups) {
+      try {
+        fn();
+      } catch {
+        // ignore
+      }
+    }
+  };
+}
+
+export async function sendLocalTestNotification(label = '이 기기') {
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+    throw new Error('이 브라우저는 서비스 워커 알림을 지원하지 않습니다.');
+  }
+  const permission = await Notification.requestPermission();
+  if (permission !== 'granted') {
+    throw new Error('알림 권한이 거부되었습니다. 기기 설정에서 알림을 허용해 주세요.');
+  }
+  const reg = await ensureServiceWorker();
+  await navigator.serviceWorker.ready;
+  if (!reg) {
+    throw new Error('서비스 워커를 찾을 수 없습니다.');
+  }
+
+  const title = `🔔 ${label} 직접 알림 테스트`;
+  const tag = `ktm-local-${Date.now()}`;
+  let fallbackUsed = false;
+  try {
+    await reg.showNotification(title, {
+      body: '이 알림이 상단 알림창에 보이면 브라우저/OS 차단은 없습니다.',
+      tag,
+      renotify: true,
+      vibrate: [180, 80, 180],
+      icon: '/icons/child-192.png',
+      badge: '/icons/child-192.png',
+      data: { url: window.location.pathname || '/' },
+    });
+  } catch (err) {
+    fallbackUsed = true;
+    await reg
+      .showNotification(title, {
+        body: '이 알림이 상단 알림창에 보이면 브라우저/OS 차단은 없습니다.',
+        data: { url: window.location.pathname || '/' },
+      })
+      .catch(() => {
+        throw err;
+      });
+  }
+
+  const activeList = await reg.getNotifications().catch(() => []);
+  return {
+    ok: true,
+    fallbackUsed,
+    scope: reg.scope || '/',
+    permission: Notification.permission,
+    standalone: isStandalonePwa(),
+    activeCount: Array.isArray(activeList) ? activeList.length : 0,
+  };
 }
 
 export async function getCurrentPushStatus(registeredEndpointHashes = null) {

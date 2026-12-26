@@ -4,6 +4,8 @@ import {
   getCurrentPushStatus,
   subscribeWebPush,
   summarizePushTestFeedback,
+  listenForPushDiag,
+  sendLocalTestNotification,
   detectDeviceType,
   isIosDevice,
   isStandalonePwa,
@@ -46,6 +48,7 @@ export function mountChildView(root, token) {
     startDraft: { category: 'media', planned_minutes: 30, planned_detail: '' },
     endDraft: { category: 'media', detail: '' },
     pushStatus: { supported: true, permission: 'default', subscribed: false },
+    pushDiag: null,
     busy: false,
   };
 
@@ -53,6 +56,7 @@ export function mountChildView(root, token) {
   let tickTimer = null;
   let fallbackPollTimer = null;
   let lastAlertPhase = null;
+  let activePushDiagCleanup = null;
 
   function nowServerMs() {
     return Date.now() + ui.serverOffsetMs;
@@ -465,10 +469,15 @@ export function mountChildView(root, token) {
               <div>
                 <div style="font-size:13px; font-weight:700;">이 기기 웹 푸시 연결</div>
                 <div class="helper-text" style="margin:2px 0 0;">
-                  권한: ${escapeHtml(ui.pushStatus.permission || 'unknown')} · 구독: ${ui.pushStatus.hasBrowserSub ? '있음' : '없음'} · 서버: ${ui.pushStatus.registeredOnServer ? '연결됨' : '미연결'}
+                  권한: ${escapeHtml(ui.pushStatus.permission || 'unknown')} · 실행: ${isStandalonePwa() ? 'PWA 앱' : '브라우저'} · 구독: ${ui.pushStatus.hasBrowserSub ? '있음' : '없음'} · 서버: ${ui.pushStatus.registeredOnServer ? '연결됨' : '미연결'}
                 </div>
               </div>
               <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                ${
+                  ui.pushStatus.supported
+                    ? `<button type="button" class="btn btn-xs btn-outline" data-action="local-test-push">직접 알림</button>`
+                    : ''
+                }
                 ${
                   ui.pushStatus.supported
                     ? `<button type="button" class="btn btn-xs btn-outline" data-action="reconnect-push">알림 재연결</button>`
@@ -481,6 +490,17 @@ export function mountChildView(root, token) {
                 }
               </div>
             </div>
+            ${
+              ui.pushDiag
+                ? `<div class="helper-text" style="margin-top:8px; padding:8px 10px; border-radius:10px; background:rgba(148,163,184,0.12); color:${
+                    ui.pushDiag.type === 'error'
+                      ? 'var(--danger)'
+                      : ui.pushDiag.type === 'ok'
+                        ? 'var(--ok, #16a34a)'
+                        : 'var(--ink-secondary)'
+                  }; line-height:1.45;">${escapeHtml(ui.pushDiag.text)}</div>`
+                : ''
+            }
           </div>
         </div>
       </div>
@@ -996,6 +1016,7 @@ export function mountChildView(root, token) {
       const forceResubscribe =
         action === 'reconnect-push' || Boolean(ui.pushStatus.keyMismatch || ui.pushStatus.hasBrowserSub);
       try {
+        ui.pushDiag = null;
         await subscribeWebPush(`/api/child/${encodeURIComponent(token)}/push/subscribe`, {
           device_label: detectDeviceType(),
           forceResubscribe,
@@ -1007,16 +1028,97 @@ export function mountChildView(root, token) {
       }
       return;
     }
-    if (action === 'test-push') {
+    if (action === 'local-test-push') {
       try {
+        const res = await sendLocalTestNotification(ui.state?.child?.name || '이 기기');
+        const modeLabel = res.standalone ? 'PWA 앱' : 'Chrome/브라우저';
+        ui.pushDiag = {
+          type: 'ok',
+          text: `✅ ${modeLabel}에서 OS로 직접 알림 전달됨(보관 ${res.activeCount}개${res.fallbackUsed ? ', 기본모드' : ''}). 상단창에 '알림 없음'이면 OS 알림 차단 설정을 확인하세요.`,
+        };
+        if (ui.modal === 'theme') render();
+        showToast('브라우저 직접 알림을 보냈습니다. 상단 알림창을 확인해 주세요.');
+      } catch (err) {
+        ui.pushDiag = { type: 'error', text: `❌ 직접 알림 실패: ${err.message}` };
+        if (ui.modal === 'theme') render();
+        showToast(err.message, true);
+      }
+      return;
+    }
+    if (action === 'test-push') {
+      if (activePushDiagCleanup) {
+        activePushDiagCleanup();
+        activePushDiagCleanup = null;
+      }
+      let diagResolved = false;
+      let diagTimer = null;
+      let stopListen = null;
+      const cleanupDiag = () => {
+        if (diagTimer) {
+          clearTimeout(diagTimer);
+          diagTimer = null;
+        }
+        if (stopListen) {
+          stopListen();
+          stopListen = null;
+        }
+        if (activePushDiagCleanup === cleanupDiag) {
+          activePushDiagCleanup = null;
+        }
+      };
+      activePushDiagCleanup = cleanupDiag;
+      try {
+        stopListen = listenForPushDiag((msg) => {
+          if (msg.phase === 'shown') {
+            diagResolved = true;
+            cleanupDiag();
+            ui.pushDiag = {
+              type: 'ok',
+              text: `✅ 이 기기 SW가 푸시 수신 및 알림 호출 완료(보관 ${msg.activeCount ?? 0}개${msg.fallbackUsed ? ', 기본모드' : ''}).`,
+            };
+            if (ui.modal === 'theme') render();
+            showToast('이 기기에서 푸시 수신이 확인되었습니다!');
+          } else if (msg.phase === 'error') {
+            diagResolved = true;
+            cleanupDiag();
+            ui.pushDiag = {
+              type: 'error',
+              text: `❌ 푸시는 도착했으나 알림 표시 실패: ${msg.error || '알 수 없음'}`,
+            };
+            if (ui.modal === 'theme') render();
+            showToast(`푸시 표시 실패: ${msg.error || '알 수 없음'}`, true);
+          }
+        });
+
         const res = await apiFetch(`/api/child/${encodeURIComponent(token)}/push/test`, { method: 'POST', body: {} });
         const delivered = res.delivered_count != null ? res.delivered_count : res.count || 1;
         const feedback = summarizePushTestFeedback(res, `테스트 알림을 ${delivered}대로 보냈습니다.`);
         if (res.pruned_count > 0) {
           await loadState();
         }
+        if (delivered > 0 && !diagResolved) {
+          ui.pushDiag = {
+            type: 'info',
+            text: `서버 전송 완료(${delivered}대) · 이 기기 SW 수신 대기 중(최대 5초)...`,
+          };
+          if (ui.modal === 'theme') render();
+          diagTimer = setTimeout(() => {
+            if (diagResolved) return;
+            cleanupDiag();
+            ui.pushDiag = {
+              type: 'warn',
+              text: '⚠️ 서버(FCM) 201 전송 완료 · 5초 내 이 기기 SW 미수신 — [직접 알림]으로 OS 차단 여부를 확인해 주세요.',
+            };
+            if (ui.modal === 'theme') render();
+          }, 5000);
+        } else {
+          cleanupDiag();
+        }
         showToast(feedback.message, feedback.isError);
       } catch (err) {
+        cleanupDiag();
+        ui.pushDiag = { type: 'error', text: `❌ 푸시 테스트 실패: ${err.message}` };
+        if (ui.modal === 'theme') render();
         showToast(err.message, true);
       }
     }
@@ -1059,6 +1161,10 @@ export function mountChildView(root, token) {
   return () => {
     clearInterval(tickTimer);
     clearInterval(fallbackPollTimer);
+    if (activePushDiagCleanup) {
+      activePushDiagCleanup();
+      activePushDiagCleanup = null;
+    }
     closeSse();
     window.removeEventListener('beforeunload', closeSse);
     window.removeEventListener('pagehide', closeSse);

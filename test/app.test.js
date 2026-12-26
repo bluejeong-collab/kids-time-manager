@@ -6,6 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import vm from 'node:vm';
 import { DatabaseSync } from 'node:sqlite';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ktm-test-'));
@@ -2060,15 +2061,20 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
 
       // Verify frontend feedback formatter
       const apiJs = await import('../src/utils/api.js');
+      assert.equal(typeof apiJs.listenForPushDiag, 'function');
+      assert.equal(typeof apiJs.sendLocalTestNotification, 'function');
       const zeroFeedback = apiJs.summarizePushTestFeedback(failTest.json);
       assert.equal(zeroFeedback.isError, true);
       assert.ok(zeroFeedback.message.includes('Apple JWT'));
-      const okFeedback = apiJs.summarizePushTestFeedback({
-        count: 1,
-        delivered_count: 1,
-        failed_count: 0,
-        results: [{ ok: true, status: 201 }],
-      }, '테스트 성공');
+      const okFeedback = apiJs.summarizePushTestFeedback(
+        {
+          count: 1,
+          delivered_count: 1,
+          failed_count: 0,
+          results: [{ ok: true, status: 201 }],
+        },
+        '테스트 성공'
+      );
       assert.equal(okFeedback.isError, false);
       assert.equal(okFeedback.message, '테스트 성공');
     } finally {
@@ -2076,6 +2082,86 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
       mockServer.closeAllConnections?.();
       await new Promise((resolve) => mockServer.close(resolve));
     }
+  });
+
+  test('service worker emits KTM_PUSH_DIAG telemetry and falls back on showNotification option failure', async () => {
+    const swCode = fs.readFileSync(path.join(process.cwd(), 'public', 'sw.js'), 'utf8');
+    const listeners = {};
+    const shownCalls = [];
+    const clientMessages = [];
+    let failFirst = false;
+
+    const sandbox = {
+      URL,
+      Date,
+      Number,
+      String,
+      Boolean,
+      caches: { open: async () => ({ addAll: async () => {} }), keys: async () => [] },
+      addEventListener: (type, fn) => {
+        listeners[type] = fn;
+      },
+      skipWaiting: () => {},
+      clients: {
+        claim: () => Promise.resolve(),
+        matchAll: async () => [
+          {
+            postMessage: (msg) => clientMessages.push(msg),
+          },
+        ],
+      },
+      registration: {
+        showNotification: async (title, opts) => {
+          shownCalls.push({ title, opts });
+          if (failFirst) {
+            failFirst = false;
+            throw new TypeError('invalid icon/options');
+          }
+        },
+        getNotifications: async () => shownCalls,
+      },
+    };
+    sandbox.self = sandbox;
+    vm.runInNewContext(swCode, sandbox);
+    assert.equal(typeof listeners.push, 'function');
+
+    let waitPromise = null;
+    listeners.push({
+      data: {
+        json: () => ({ title: '테스트', body: '본문', tag: 'tag-1', url: '/t/abc' }),
+        text: () => '',
+      },
+      waitUntil: (p) => {
+        waitPromise = p;
+      },
+    });
+    await waitPromise;
+    assert.equal(shownCalls.length, 1);
+    assert.equal(shownCalls[0].opts.tag, 'tag-1');
+    assert.ok(clientMessages.some((m) => m.type === 'KTM_PUSH_DIAG' && m.phase === 'received'));
+    const shownMsg = clientMessages.find((m) => m.type === 'KTM_PUSH_DIAG' && m.phase === 'shown');
+    assert.ok(shownMsg);
+    assert.equal(shownMsg.ok, true);
+    assert.equal(shownMsg.fallbackUsed, false);
+    assert.equal(shownMsg.activeCount, 1);
+
+    // Simulate ROM rejecting rich options -> SW retries minimal showNotification
+    failFirst = true;
+    clientMessages.length = 0;
+    listeners.push({
+      data: {
+        json: () => ({ title: '폴백 테스트', body: '최소 옵션', tag: '', url: '/t/abc' }),
+        text: () => '',
+      },
+      waitUntil: (p) => {
+        waitPromise = p;
+      },
+    });
+    await waitPromise;
+    assert.equal(shownCalls.length, 3);
+    const fbDiag = clientMessages.find((m) => m.type === 'KTM_PUSH_DIAG' && m.phase === 'shown');
+    assert.ok(fbDiag);
+    assert.equal(fbDiag.fallbackUsed, true);
   });
 });
 

@@ -125,10 +125,14 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
 ## 6. Home Assistant (HA) 연동 가이드 (선택)
 
 이미 NAS에서 Docker로 Home Assistant를 운영 중이므로, 자녀가 사용을 시작·종료하거나 시간이 초과될 때 집 안 스피커(TTS)나 가족 6개 기기(HA Companion)로 알림을 보낼 수 있습니다.  
-부모 화면 **`⚙️ 설정 · 연동 > 알림·소리 > 가족 · 기기별 알림 · HA 소리 제어`**에서 대상(**`아빠`**, **`엄마`**, **`정지우 핸드폰`**, **`정준우 핸드폰`**, **`아이패드`**, **`안드로이드 패드`**)별로 아래 **3가지**를 각각 켜고 끌 수 있습니다.
+부모 화면 **`⚙️ 설정 · 연동 > 알림·소리 > 가족 · 기기별 알림 · HA 소리 제어`**에서 대상(**`아빠`**, **`엄마`**, **`정지우 핸드폰`**, **`정준우 핸드폰`**, **`아이패드`**, **`안드로이드 패드`**)별로 아래 **3가지**를 완전히 독립적으로 켜고 끌 수 있습니다.
 - **앱 알림**: 이 웹/PWA 앱이 직접 보내는 웹 푸시 알림
-- **HA 알림**: Home Assistant 모바일 앱/기기 알림 수신 여부
-- **HA 소리**: Home Assistant 알림음·음성(TTS) 재생 여부 (끄면 무음 알림으로 전달)
+- **HA 알림**: Home Assistant 모바일 앱 알림 배너 수신 여부
+- **HA 소리**: Home Assistant 알림음·음성(TTS) 재생 여부 (`HA 알림`을 끄고 `HA 소리`만 켜는 것도 가능)
+
+> **💡 iPhone · Android에서 "HA 알림 빼고 소리만(방법 B)" 쓰는 법**
+> - **iPhone / iPad (`지우` · `준우` · `엄마` · `아이패드`)**: iPhone/iPad **설정 > 알림 > Home Assistant**에서 `잠금 화면`·`알림 센터`·`배너` 체크를 끄고 **사운드**(및 `중요 알림`)만 켜 두면, 앱에서 `HA 알림`을 끄고 `HA 소리`만 켜도 화면 배너 없이 복사한 사운드 파일만 재생됩니다.
+> - **Android (`아빠` · `안드로이드 패드`)**: `HA 알림 OFF + HA 소리 ON`일 때는 `sound_only` 채널로 전달됩니다. 앱 알림 채널 `sound_only`의 팝업/잠금화면 표시를 끄거나, YAML의 `message: TTS` 주석을 해제해 배너 없는 음성 안내로 사용할 수 있습니다.
 
 1. Home Assistant **설정 > 자동화 및 장면 > 자동화 만들기** 우측 상단 `⋮` → **YAML로 편집**을 누르고 아래 전체 자동화를 붙여넣습니다.
 2. 부모 앱 **`⚙️ 설정 · 연동 > HA 연동`** 탭의 **Home Assistant Webhook** 항목에 URL을 입력하고 활성화합니다:
@@ -136,10 +140,10 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
    http://NAS_내부_IP:8123/api/webhook/kids_time_alert
    ```
    *(같은 NAS 내부 포트 `8123`을 그대로 호출하거나, 외부 도메인 `https://ha.yourname.synology.me/api/webhook/kids_time_alert` 사용 가능. 원하면 `대상별 개별 Webhook URL`에서 부모 공용/아빠/엄마/지우폰/준우폰/태블릿용 Webhook을 따로 분리할 수도 있습니다.)*
-3. 아래 YAML에서 `notify.mobile_app_galaxy_fold8`, `notify.mobile_app_iphone_16_pro`, `notify.mobile_app_ipad`, `notify.mobile_app_android_pad` 이름과 iPhone HA 앱 사운드 파일명(`default` 부분)만 본인 환경에 맞게 확인하면 **6개 기기별 알림·무음 제어와 기기별 테스트가 모두 정확히 동작합니다**:
+3. 아래 YAML에서 `notify.mobile_app_galaxy_fold8`, `notify.mobile_app_iphone_16_pro`, `notify.mobile_app_ipad`, `notify.mobile_app_android_pad` 이름과 iPhone HA 앱 사운드 파일명(`default` 부분)만 본인 환경에 맞게 확인하면 **6개 기기별 알림·무음·소리만 제어가 모두 정확히 동작합니다**:
    ```yaml
-   alias: 주말 시간 관리 알림 (6개 기기 · HA 알림/소리 분리 제어)
-   description: kids-time-manager 웹훅을 받아 아빠·엄마·지우폰·준우폰·아이패드·안드로이드패드 알림 및 소리/TTS 제어
+   alias: 주말 시간 관리 알림 (6개 기기 · 앱/HA 알림/HA 소리 독립 제어)
+   description: kids-time-manager 웹훅을 받아 아빠·엄마·지우폰·준우폰·아이패드·안드로이드패드 알림 및 소리/TTS 독립 제어
    mode: queued
    max: 10
    triggers:
@@ -169,19 +173,19 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
          sound_android_pad: "{{ payload.sound_android_pad | default(false) }}"
 
      # 1) 아빠 (Android - 갤럭시 폴드8)
-     - if:
-         - condition: template
-           value_template: "{{ notify_dad }}"
-       then:
-         - if:
+     - choose:
+         - conditions:
              - condition: template
-               value_template: "{{ sound_dad }}"
-           then:
+               value_template: "{{ notify_dad and sound_dad }}"
+           sequence:
              - action: notify.mobile_app_galaxy_fold8
                data:
                  title: "{{ title }}"
                  message: "{{ message }}"
-           else:
+         - conditions:
+             - condition: template
+               value_template: "{{ notify_dad and not sound_dad }}"
+           sequence:
              - action: notify.mobile_app_galaxy_fold8
                data:
                  title: "{{ title }}"
@@ -189,27 +193,48 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
                  data:
                    channel: silent
                    importance: low
-
-     # 2) 엄마 (iOS - 아이폰 16 프로)
-     - if:
-         - condition: template
-           value_template: "{{ notify_mom }}"
-       then:
-         - if:
+         - conditions:
              - condition: template
-               value_template: "{{ sound_mom }}"
-           then:
-             - action: notify.mobile_app_iphone_16_pro
+               value_template: "{{ not notify_dad and sound_dad }}"
+           sequence:
+             # 방법 B: Android sound_only 채널(팝업/잠금화면 끄고 알림음만) 또는 아래 TTS 주석 해제
+             - action: notify.mobile_app_galaxy_fold8
                data:
                  title: "{{ title }}"
                  message: "{{ message }}"
                  data:
-                   push:
-                     sound:
-                       name: default
-                       critical: "{{ 1 if is_urgent else 0 }}"
-                       volume: 1.0
-           else:
+                   channel: sound_only
+                   importance: default
+             # 배너 없이 음성 TTS만 듣고 싶다면 위 action 대신 아래를 사용:
+             # - action: notify.mobile_app_galaxy_fold8
+             #   data:
+             #     message: TTS
+             #     data:
+             #       tts_text: "{{ message }}"
+             #       ttl: 0
+             #       priority: high
+
+     # 2) 엄마 (iOS - 아이폰 16 프로)
+     - if:
+         - condition: template
+           value_template: "{{ sound_mom }}"
+       then:
+         # HA 알림+소리(ON/ON) 또는 HA 소리만(OFF/ON, 방법 B: iOS 설정에서 배너 끄고 사운드만 ON)
+         - action: notify.mobile_app_iphone_16_pro
+           data:
+             title: "{{ title }}"
+             message: "{{ message }}"
+             data:
+               push:
+                 sound:
+                   name: default
+                   critical: "{{ 1 if is_urgent else 0 }}"
+                   volume: 1.0
+       else:
+         - if:
+             - condition: template
+               value_template: "{{ notify_mom }}"
+           then:
              - action: notify.mobile_app_iphone_16_pro
                data:
                  title: "{{ title }}"
@@ -221,30 +246,31 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
      # 3) 지우 핸드폰 (iOS - notify.mobile_app_jiu_iphone)
      - if:
          - condition: template
-           value_template: "{{ notify_jiwoo_phone }}"
+           value_template: "{{ sound_jiwoo_phone }}"
        then:
+         # HA 알림+소리(ON/ON) 또는 HA 소리만(OFF/ON, 방법 B: iOS 설정에서 배너 끄고 사운드만 ON)
+         - action: notify.mobile_app_jiu_iphone
+           data:
+             title: "{{ title }}"
+             message: "{{ message }}"
+             data:
+               push:
+                 sound:
+                   name: default # ← HA 앱 '설정 > 도우미 앱 > 알림 > 사운드'에 복사된 파일명으로 변경 (예: alarm.wav)
+                   critical: "{{ 1 if is_urgent else 0 }}"
+                   volume: 1.0
+         # 지우 방 스피커 TTS (사용 시 주석 해제)
+         # - action: tts.speak
+         #   target:
+         #     entity_id: tts.google_translate_ko_kr
+         #   data:
+         #     media_player_entity_id: media_player.jiwoo_room_speaker
+         #     message: "{{ message }}"
+       else:
          - if:
              - condition: template
-               value_template: "{{ sound_jiwoo_phone }}"
+               value_template: "{{ notify_jiwoo_phone }}"
            then:
-             - action: notify.mobile_app_jiu_iphone
-               data:
-                 title: "{{ title }}"
-                 message: "{{ message }}"
-                 data:
-                   push:
-                     sound:
-                       name: default # ← HA 앱 '설정 > 도우미 앱 > 알림 > 사운드'에 복사된 파일명으로 변경 (예: alarm.wav)
-                       critical: "{{ 1 if is_urgent else 0 }}"
-                       volume: 1.0
-             # 지우 방 스피커 TTS (사용 시 주석 해제)
-             # - action: tts.speak
-             #   target:
-             #     entity_id: tts.google_translate_ko_kr
-             #   data:
-             #     media_player_entity_id: media_player.jiwoo_room_speaker
-             #     message: "{{ message }}"
-           else:
              - action: notify.mobile_app_jiu_iphone
                data:
                  title: "{{ title }}"
@@ -256,30 +282,31 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
      # 4) 준우 핸드폰 (iOS - notify.mobile_app_junu_iphone)
      - if:
          - condition: template
-           value_template: "{{ notify_junwoo_phone }}"
+           value_template: "{{ sound_junwoo_phone }}"
        then:
+         # HA 알림+소리(ON/ON) 또는 HA 소리만(OFF/ON, 방법 B: iOS 설정에서 배너 끄고 사운드만 ON)
+         - action: notify.mobile_app_junu_iphone
+           data:
+             title: "{{ title }}"
+             message: "{{ message }}"
+             data:
+               push:
+                 sound:
+                   name: default # ← HA 앱 '설정 > 도우미 앱 > 알림 > 사운드'에 복사된 파일명으로 변경 (예: alarm.wav)
+                   critical: "{{ 1 if is_urgent else 0 }}"
+                   volume: 1.0
+         # 준우 방 스피커 TTS (사용 시 주석 해제)
+         # - action: tts.speak
+         #   target:
+         #     entity_id: tts.google_translate_ko_kr
+         #   data:
+         #     media_player_entity_id: media_player.junwoo_room_speaker
+         #     message: "{{ message }}"
+       else:
          - if:
              - condition: template
-               value_template: "{{ sound_junwoo_phone }}"
+               value_template: "{{ notify_junwoo_phone }}"
            then:
-             - action: notify.mobile_app_junu_iphone
-               data:
-                 title: "{{ title }}"
-                 message: "{{ message }}"
-                 data:
-                   push:
-                     sound:
-                       name: default # ← HA 앱 '설정 > 도우미 앱 > 알림 > 사운드'에 복사된 파일명으로 변경 (예: alarm.wav)
-                       critical: "{{ 1 if is_urgent else 0 }}"
-                       volume: 1.0
-             # 준우 방 스피커 TTS (사용 시 주석 해제)
-             # - action: tts.speak
-             #   target:
-             #     entity_id: tts.google_translate_ko_kr
-             #   data:
-             #     media_player_entity_id: media_player.junwoo_room_speaker
-             #     message: "{{ message }}"
-           else:
              - action: notify.mobile_app_junu_iphone
                data:
                  title: "{{ title }}"
@@ -291,23 +318,23 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
      # 5) 아이패드 (iOS - HA에서 등록된 실제 mobile_app_* 이름으로 변경)
      - if:
          - condition: template
-           value_template: "{{ notify_ipad }}"
+           value_template: "{{ sound_ipad }}"
        then:
+         - action: notify.mobile_app_ipad
+           data:
+             title: "{{ title }}"
+             message: "{{ message }}"
+             data:
+               push:
+                 sound:
+                   name: default
+                   critical: "{{ 1 if is_urgent else 0 }}"
+                   volume: 1.0
+       else:
          - if:
              - condition: template
-               value_template: "{{ sound_ipad }}"
+               value_template: "{{ notify_ipad }}"
            then:
-             - action: notify.mobile_app_ipad
-               data:
-                 title: "{{ title }}"
-                 message: "{{ message }}"
-                 data:
-                   push:
-                     sound:
-                       name: default
-                       critical: "{{ 1 if is_urgent else 0 }}"
-                       volume: 1.0
-           else:
              - action: notify.mobile_app_ipad
                data:
                  title: "{{ title }}"
@@ -317,19 +344,19 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
                      sound: none
 
      # 6) 안드로이드 패드 (Android - HA에서 등록된 실제 mobile_app_* 이름으로 변경)
-     - if:
-         - condition: template
-           value_template: "{{ notify_android_pad }}"
-       then:
-         - if:
+     - choose:
+         - conditions:
              - condition: template
-               value_template: "{{ sound_android_pad }}"
-           then:
+               value_template: "{{ notify_android_pad and sound_android_pad }}"
+           sequence:
              - action: notify.mobile_app_android_pad
                data:
                  title: "{{ title }}"
                  message: "{{ message }}"
-           else:
+         - conditions:
+             - condition: template
+               value_template: "{{ notify_android_pad and not sound_android_pad }}"
+           sequence:
              - action: notify.mobile_app_android_pad
                data:
                  title: "{{ title }}"
@@ -337,6 +364,17 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
                  data:
                    channel: silent
                    importance: low
+         - conditions:
+             - condition: template
+               value_template: "{{ not notify_android_pad and sound_android_pad }}"
+           sequence:
+             - action: notify.mobile_app_android_pad
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   channel: sound_only
+                   importance: default
    ```
 
 ---

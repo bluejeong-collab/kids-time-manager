@@ -1540,7 +1540,7 @@ describe('Per-Member Notification & HA Sound (TTS) Controls (Parent-Only)', () =
 
       // Configure global HA webhook URL + 3-channel isolation:
       // - 엄마: app_notify OFF, ha_notify ON, ha_sound OFF (HA silent banner only, no Web Push)
-      // - 아빠: app_notify ON, ha_notify OFF, ha_sound ON (Web Push only, no HA notify)
+      // - 아빠: app_notify ON, ha_notify OFF, ha_sound ON (Web Push + HA sound-only without HA banner!)
       // - 정지우 폰: app_notify OFF, ha_notify ON, ha_sound OFF (no Web Push to jiwoo phone, HA silent)
       // - 안드로이드 패드: app_notify ON, ha_notify ON, ha_sound ON (both Web Push & HA sound ON!)
       await api('/api/parent/settings', {
@@ -1602,7 +1602,7 @@ describe('Per-Member Notification & HA Sound (TTS) Controls (Parent-Only)', () =
       assert.equal(hookHits.length, 1);
       const hb = hookHits[0].body;
       assert.equal(hb.notify_dad, false);
-      assert.equal(hb.sound_dad, false);
+      assert.equal(hb.sound_dad, true);
       assert.equal(hb.notify_mom, true);
       assert.equal(hb.sound_mom, false);
       assert.equal(hb.notify_jiwoo_phone, true);
@@ -1630,26 +1630,57 @@ describe('Per-Member Notification & HA Sound (TTS) Controls (Parent-Only)', () =
       assert.equal(hookHits[0].body.notify_jiwoo_phone, false);
       assert.equal(hookHits[0].body.notify_dad, false);
 
-      // When ALL relevant app_notify_enabled and ha_notify_enabled are false, nothing is sent
+      // Sound-only check: when app_notify=false AND ha_notify=false, ONLY ha_sound=true still dispatches HA webhook
       await api('/api/parent/parents/dad/settings', {
         method: 'PUT',
         cookie: dadCookie,
-        body: { app_notify_enabled: false, ha_notify_enabled: false },
+        body: { app_notify_enabled: false, ha_notify_enabled: false, ha_sound_enabled: true },
       });
       await api('/api/parent/parents/mom/settings', {
         method: 'PUT',
         cookie: dadCookie,
-        body: { app_notify_enabled: false, ha_notify_enabled: false },
+        body: { app_notify_enabled: false, ha_notify_enabled: false, ha_sound_enabled: false },
       });
       await api(`/api/parent/children/${childJiwoo.id}/settings`, {
         method: 'PUT',
         cookie: dadCookie,
-        body: { app_notify_enabled: false, ha_notify_enabled: false },
+        body: { app_notify_enabled: false, ha_notify_enabled: false, ha_sound_enabled: true },
       });
       await api(`/api/parent/tablets/${androidPad.id}/settings`, {
         method: 'PUT',
         cookie: dadCookie,
-        body: { app_notify_enabled: false, ha_notify_enabled: false },
+        body: { app_notify_enabled: false, ha_notify_enabled: false, ha_sound_enabled: false },
+      });
+
+      pushHits.length = 0;
+      hookHits.length = 0;
+      await pushMod.dispatchEventAlerts({
+        childId: childJiwoo.id,
+        childName: childJiwoo.name,
+        eventType: 'warning_5m',
+        title: '소리만 테스트',
+        body: 'HA 알림 없이 소리만 전달',
+        targetParents: true,
+        targetChild: true,
+        webhookPayload: { planned_minutes: 30 },
+      });
+      assert.equal(pushHits.length, 0);
+      assert.equal(hookHits.length, 1);
+      assert.equal(hookHits[0].body.notify_dad, false);
+      assert.equal(hookHits[0].body.sound_dad, true);
+      assert.equal(hookHits[0].body.notify_jiwoo_phone, false);
+      assert.equal(hookHits[0].body.sound_jiwoo_phone, true);
+
+      // When ALL relevant app_notify_enabled, ha_notify_enabled, and ha_sound_enabled are false, nothing is sent
+      await api('/api/parent/parents/dad/settings', {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { ha_sound_enabled: false },
+      });
+      await api(`/api/parent/children/${childJiwoo.id}/settings`, {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { ha_sound_enabled: false },
       });
 
       pushHits.length = 0;

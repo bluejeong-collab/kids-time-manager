@@ -589,15 +589,17 @@ export function mountParentView(root) {
     const haOn = child.ha_notify_enabled !== false;
     const haSoundOn = child.ha_sound_enabled !== false;
     const alertStateBadge =
-      !appOn && !haOn
+      !appOn && !haOn && !haSoundOn
         ? `<span class="badge badge-warn" style="padding:2px 7px; font-size:11px;">${ICONS.bellOff}<span>알림 꺼짐</span></span>`
-        : !haOn
-          ? `<span class="badge badge-neutral" style="padding:2px 7px; font-size:11px;">${ICONS.bellOff}<span>HA 꺼짐</span></span>`
-          : !haSoundOn
-            ? `<span class="badge badge-neutral" style="padding:2px 7px; font-size:11px;">${ICONS.volumeOff}<span>HA 무음</span></span>`
-            : !appOn
-              ? `<span class="badge badge-neutral" style="padding:2px 7px; font-size:11px;">${ICONS.bellOff}<span>앱 알림 꺼짐</span></span>`
-              : '';
+        : !haOn && haSoundOn
+          ? `<span class="badge badge-neutral" style="padding:2px 7px; font-size:11px;">${ICONS.volume}<span>HA 소리만</span></span>`
+          : !haOn
+            ? `<span class="badge badge-neutral" style="padding:2px 7px; font-size:11px;">${ICONS.bellOff}<span>HA 꺼짐</span></span>`
+            : !haSoundOn
+              ? `<span class="badge badge-neutral" style="padding:2px 7px; font-size:11px;">${ICONS.volumeOff}<span>HA 무음</span></span>`
+              : !appOn
+                ? `<span class="badge badge-neutral" style="padding:2px 7px; font-size:11px;">${ICONS.bellOff}<span>앱 알림 꺼짐</span></span>`
+                : '';
 
     return `
       <article class="card card-clickable ${isOver ? 'card-overtime' : ''}" data-child-card="${cid}" data-action="open-child-records" data-child-id="${cid}" title="${escapeHtml(child.name)} 기록 · 알림 보기">
@@ -1144,14 +1146,13 @@ export function mountParentView(root) {
     const formatStatusNote = (appOn, haOn, haSoundOn) => {
       const notes = [];
       if (!appOn) notes.push('앱 알림 꺼짐');
-      if (!haOn) notes.push('HA 알림 꺼짐');
-      else if (!haSoundOn) notes.push('HA 무음');
+      if (!haOn && !haSoundOn) notes.push('HA 꺼짐');
+      else if (!haOn && haSoundOn) notes.push('HA 소리만');
+      else if (haOn && !haSoundOn) notes.push('HA 무음');
       return notes.length > 0 ? ` · ${notes.join(', ')}` : '';
     };
 
-    const renderThreeSwitches = ({ kind, id, appOn, haOn, haSoundOn }) => {
-      const effectiveHaSound = haOn && haSoundOn;
-      return `
+    const renderThreeSwitches = ({ kind, id, appOn, haOn, haSoundOn }) => `
         <div class="member-alert-toggles">
           <button
             type="button"
@@ -1186,28 +1187,27 @@ export function mountParentView(root) {
           <button
             type="button"
             role="switch"
-            aria-checked="${effectiveHaSound ? 'true' : 'false'}"
-            class="switch-box ${!haOn ? 'is-muted' : ''}"
+            aria-checked="${haSoundOn ? 'true' : 'false'}"
+            class="switch-box"
             data-action="toggle-member-control"
             data-control="ha_sound"
             data-member-kind="${escapeHtml(kind)}"
             data-member-id="${escapeHtml(String(id))}"
             data-next="${haSoundOn ? '0' : '1'}"
-            ${!haOn ? 'disabled title="HA 알림을 켜면 소리 설정이 적용됩니다"' : 'title="Home Assistant 알림음·음성(TTS)"'}
+            title="Home Assistant 알림음·음성 (HA 알림 꺼도 단독 사용 가능)"
           >
-            <span class="switch-box-label">${effectiveHaSound ? ICONS.volume : ICONS.volumeOff}<span>HA 소리</span></span>
+            <span class="switch-box-label">${haSoundOn ? ICONS.volume : ICONS.volumeOff}<span>HA 소리</span></span>
             <span class="switch-pill" aria-hidden="true"></span>
           </button>
         </div>
       `;
-    };
 
     const renderAlertsSection = () => `
       <div class="list-stack" style="gap: 14px;">
         <section class="card">
           <h3 style="margin:0 0 6px; font-size:16px; display:flex; align-items:center; gap:7px;">${ICONS.users}<span>가족 · 기기별 알림 · HA 소리 제어</span></h3>
           <p class="helper-text" style="margin-bottom:12px;">
-            부모 화면에서만 설정할 수 있습니다. <strong>앱 알림</strong>(웹 푸시), <strong>HA 알림</strong>(Home Assistant 수신), <strong>HA 소리</strong>(알림음·음성) 3가지를 기기별로 따로 제어합니다.
+            부모 화면에서만 설정할 수 있습니다. <strong>앱 알림</strong>(웹 푸시), <strong>HA 알림</strong>(Home Assistant 수신), <strong>HA 소리</strong>(알림음·음성) 3가지를 서로 독립적으로 켜고 끌 수 있습니다.
           </p>
           <div class="member-alert-list">
             ${parents
@@ -1423,8 +1423,16 @@ export function mountParentView(root) {
                 <div class="ha-sound-pills">
                   ${memberBadges
                     .map((mb) => {
-                      const cls = !mb.haOn ? 'badge-warn' : !mb.soundOn ? 'badge-neutral' : 'badge-ok';
-                      const label = !mb.haOn ? 'HA 꺼짐' : !mb.soundOn ? 'HA 무음' : '소리 켜짐';
+                      const cls =
+                        !mb.haOn && !mb.soundOn ? 'badge-warn' : !mb.haOn || !mb.soundOn ? 'badge-neutral' : 'badge-ok';
+                      const label =
+                        !mb.haOn && !mb.soundOn
+                          ? 'HA 꺼짐'
+                          : !mb.haOn
+                            ? 'HA 소리만'
+                            : !mb.soundOn
+                              ? 'HA 무음'
+                              : '알림·소리 켜짐';
                       return `<span class="badge ${cls}" style="font-size:11px; padding:2px 8px;">${escapeHtml(mb.name)} · ${label}</span>`;
                     })
                     .join('')}
@@ -1847,9 +1855,9 @@ export function mountParentView(root) {
               </label>
             </div>
             <div class="form-group">
-              <label style="display:flex; align-items:center; gap:8px; font-weight:650; font-size:14px; cursor:pointer; ${!ui.childSettingsDraft.ha_notify_enabled ? 'opacity:0.55;' : ''}">
-                <input type="checkbox" id="cs-ha-sound" ${ui.childSettingsDraft.ha_notify_enabled && ui.childSettingsDraft.ha_sound_enabled ? 'checked' : ''} ${!ui.childSettingsDraft.ha_notify_enabled ? 'disabled' : ''} style="width:18px; height:18px;" />
-                Home Assistant 소리·음성(TTS) 알림 켜기
+              <label style="display:flex; align-items:center; gap:8px; font-weight:650; font-size:14px; cursor:pointer;">
+                <input type="checkbox" id="cs-ha-sound" ${ui.childSettingsDraft.ha_sound_enabled ? 'checked' : ''} style="width:18px; height:18px;" />
+                Home Assistant 소리·음성(TTS) 켜기
               </label>
             </div>
             <button type="button" class="btn btn-lg btn-primary" data-action="submit-child-settings" ${ui.busy ? 'disabled' : ''}>
@@ -1894,7 +1902,8 @@ export function mountParentView(root) {
         pushDevices.filter((d) => d.role === 'child' && d.child_id === snap.child.id).length;
 
       const formatHaHint = (haOn, haSoundOn) => {
-        if (!haOn) return '<span class="test-target-sub is-off">HA 꺼짐</span>';
+        if (!haOn && !haSoundOn) return '<span class="test-target-sub is-off">HA 꺼짐</span>';
+        if (!haOn && haSoundOn) return '<span class="test-target-sub">HA 소리만</span>';
         if (!haSoundOn) return '<span class="test-target-sub is-off">HA 무음</span>';
         return '';
       };
@@ -2101,9 +2110,9 @@ export function mountParentView(root) {
                      </label>
                    </div>
                    <div class="form-group">
-                     <label style="display:flex; align-items:center; gap:8px; font-weight:650; font-size:14px; cursor:pointer; ${!ui.tabletSettingsDraft.ha_notify_enabled ? 'opacity:0.55;' : ''}">
-                       <input type="checkbox" id="ts-ha-sound" ${ui.tabletSettingsDraft.ha_notify_enabled && ui.tabletSettingsDraft.ha_sound_enabled ? 'checked' : ''} ${!ui.tabletSettingsDraft.ha_notify_enabled ? 'disabled' : ''} style="width:18px; height:18px;" />
-                       Home Assistant 소리·음성(TTS) 알림 켜기
+                     <label style="display:flex; align-items:center; gap:8px; font-weight:650; font-size:14px; cursor:pointer;">
+                       <input type="checkbox" id="ts-ha-sound" ${ui.tabletSettingsDraft.ha_sound_enabled ? 'checked' : ''} style="width:18px; height:18px;" />
+                       Home Assistant 소리·음성(TTS) 켜기
                      </label>
                    </div>`
                 : ''
@@ -2371,16 +2380,12 @@ export function mountParentView(root) {
     if (e.target.id === 'cs-apply-week') ui.childSettingsDraft.apply_to_current_week = e.target.checked;
     else if (e.target.id === 'cs-weekday-allowed') ui.childSettingsDraft.weekday_allowed = e.target.checked;
     else if (e.target.id === 'cs-app-notify') ui.childSettingsDraft.app_notify_enabled = e.target.checked;
-    else if (e.target.id === 'cs-ha-notify') {
-      ui.childSettingsDraft.ha_notify_enabled = e.target.checked;
-      render();
-    } else if (e.target.id === 'cs-ha-sound') ui.childSettingsDraft.ha_sound_enabled = e.target.checked;
+    else if (e.target.id === 'cs-ha-notify') ui.childSettingsDraft.ha_notify_enabled = e.target.checked;
+    else if (e.target.id === 'cs-ha-sound') ui.childSettingsDraft.ha_sound_enabled = e.target.checked;
     else if (e.target.id === 'ts-allow-switch') ui.tabletSettingsDraft.allow_switch = e.target.checked;
     else if (e.target.id === 'ts-app-notify') ui.tabletSettingsDraft.app_notify_enabled = e.target.checked;
-    else if (e.target.id === 'ts-ha-notify') {
-      ui.tabletSettingsDraft.ha_notify_enabled = e.target.checked;
-      render();
-    } else if (e.target.id === 'ts-ha-sound') ui.tabletSettingsDraft.ha_sound_enabled = e.target.checked;
+    else if (e.target.id === 'ts-ha-notify') ui.tabletSettingsDraft.ha_notify_enabled = e.target.checked;
+    else if (e.target.id === 'ts-ha-sound') ui.tabletSettingsDraft.ha_sound_enabled = e.target.checked;
   });
 
   root.addEventListener('click', async (e) => {
@@ -2630,7 +2635,7 @@ export function mountParentView(root) {
             weekday_allowed: weekdayAllowed,
             app_notify_enabled: appNotifyEnabled,
             ha_notify_enabled: haNotifyEnabled,
-            ...(haNotifyEnabled ? { ha_sound_enabled: haSoundEnabled } : {}),
+            ha_sound_enabled: haSoundEnabled,
             apply_to_current_week: applyWeek,
           },
         });
@@ -2817,7 +2822,7 @@ export function mountParentView(root) {
               ? {
                   app_notify_enabled: appNotifyEnabled,
                   ha_notify_enabled: haNotifyEnabled,
-                  ...(haNotifyEnabled ? { ha_sound_enabled: haSoundEnabled } : {}),
+                  ha_sound_enabled: haSoundEnabled,
                 }
               : {}),
           },

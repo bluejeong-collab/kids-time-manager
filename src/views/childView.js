@@ -218,7 +218,7 @@ export function mountChildView(root, token) {
   }
 
   function renderPushNotice() {
-    const { supported, permission, subscribed } = ui.pushStatus;
+    const { supported, permission, subscribed, keyMismatch, hasBrowserSub } = ui.pushStatus;
     if (subscribed) return '';
 
     if (isIosDevice() && !isStandalonePwa()) {
@@ -233,10 +233,19 @@ export function mountChildView(root, token) {
     }
 
     if (supported && permission !== 'denied') {
+      const needsReconnect = Boolean(keyMismatch || hasBrowserSub);
+      const titleText = keyMismatch
+        ? '푸시 키 업데이트가 필요해요'
+        : hasBrowserSub
+          ? '이 기기 알림이 서버에 연결되어 있지 않아요'
+          : '시간 알림이 꺼져 있어요';
+      const descText = needsReconnect
+        ? '아래 버튼을 눌러 알림 연결을 새로고침해 주세요.'
+        : '10분·5분 전 및 초과 경고를 받으려면 켜주세요.';
       return `
         <div class="banner banner-info">
-          <div><strong>시간 알림이 꺼져 있어요</strong><br />10분·5분 전 및 초과 경고를 받으려면 켜주세요.</div>
-          <button class="btn btn-sm btn-primary" data-action="enable-push">알림 켜기</button>
+          <div><strong>${titleText}</strong><br />${descText}</div>
+          <button class="btn btn-sm btn-primary" data-action="${needsReconnect ? 'reconnect-push' : 'enable-push'}">${needsReconnect ? '알림 재연결' : '알림 켜기'}</button>
         </div>
       `;
     }
@@ -244,7 +253,7 @@ export function mountChildView(root, token) {
     if (permission === 'denied') {
       return `
         <div class="banner banner-warn">
-          <div>아이폰 설정 &gt; 알림에서 이 앱의 알림을 허용해 주세요.</div>
+          <div>기기 설정 &gt; 알림에서 이 앱의 알림을 허용해 주세요.</div>
         </div>
       `;
     }
@@ -448,6 +457,29 @@ export function mountChildView(root, token) {
                 </button>
               `
               ).join('')}
+            </div>
+          </div>
+
+          <div style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border);">
+            <div class="flex-between" style="gap:8px; flex-wrap:wrap;">
+              <div>
+                <div style="font-size:13px; font-weight:700;">이 기기 웹 푸시 연결</div>
+                <div class="helper-text" style="margin:2px 0 0;">
+                  권한: ${escapeHtml(ui.pushStatus.permission || 'unknown')} · 구독: ${ui.pushStatus.hasBrowserSub ? '있음' : '없음'} · 서버: ${ui.pushStatus.registeredOnServer ? '연결됨' : '미연결'}
+                </div>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                ${
+                  ui.pushStatus.supported
+                    ? `<button type="button" class="btn btn-xs btn-outline" data-action="reconnect-push">알림 재연결</button>`
+                    : ''
+                }
+                ${
+                  ui.pushStatus.subscribed
+                    ? `<button type="button" class="btn btn-xs btn-primary" data-action="test-push">푸시 테스트</button>`
+                    : ''
+                }
+              </div>
             </div>
           </div>
         </div>
@@ -960,14 +992,16 @@ export function mountChildView(root, token) {
       }
       return;
     }
-    if (action === 'enable-push') {
+    if (action === 'enable-push' || action === 'reconnect-push') {
+      const forceResubscribe =
+        action === 'reconnect-push' || Boolean(ui.pushStatus.keyMismatch || ui.pushStatus.hasBrowserSub);
       try {
         await subscribeWebPush(`/api/child/${encodeURIComponent(token)}/push/subscribe`, {
           device_label: detectDeviceType(),
+          forceResubscribe,
         });
-        await refreshPushStatus();
-        showToast('알림이 켜졌습니다!');
-        render();
+        await loadState();
+        showToast(action === 'reconnect-push' ? '이 기기의 알림 연결을 새로고침했습니다!' : '알림이 켜졌습니다!');
       } catch (err) {
         showToast(err.message, true);
       }

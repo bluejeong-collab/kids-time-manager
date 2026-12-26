@@ -132,7 +132,7 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
 
 > **💡 iPhone · Android에서 "HA 알림 빼고 소리만(방법 B)" 쓰는 법**
 > - **iPhone / iPad (`지우` · `준우` · `엄마` · `아이패드`)**: iPhone/iPad **설정 > 알림 > Home Assistant**에서 `잠금 화면`·`알림 센터`·`배너` 체크를 끄고 **사운드**(및 `중요 알림`)만 켜 두면, 앱에서 `HA 알림`을 끄고 `HA 소리`만 켜도 화면 배너 없이 복사한 사운드 파일만 재생됩니다.
-> - **Android (`아빠` · `안드로이드 패드`)**: `HA 알림 OFF + HA 소리 ON`일 때는 `sound_only` 채널로 전달됩니다. 앱 알림 채널 `sound_only`의 팝업/잠금화면 표시를 끄거나, YAML의 `message: TTS` 주석을 해제해 배너 없는 음성 안내로 사용할 수 있습니다.
+> - **Android (`아빠` · `안드로이드 패드`)**: `아빠`는 `HA 알림 OFF + HA 소리 ON`일 때 `sound_only` 채널(앱 알림 채널에서 팝업/잠금화면 표시 끄기 또는 YAML의 `message: TTS` 주석 해제)을 사용하며, 태블릿 알림 음량이 꺼져 있기 쉬운 `안드로이드 패드`는 알람 스트림(`channel: alarm_stream` / `TTS`)으로 울리도록 구성되어 있습니다.
 
 1. Home Assistant **설정 > 자동화 및 장면 > 자동화 만들기** 우측 상단 `⋮` → **YAML로 편집**을 누르고 아래 전체 자동화를 붙여넣습니다.
 2. 부모 앱 **`⚙️ 설정 · 연동 > HA 연동`** 탭의 **Home Assistant Webhook** 항목에 URL을 입력하고 활성화합니다:
@@ -360,6 +360,7 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
                      sound: none
 
      # 6) 안드로이드 패드 (Android - notify.mobile_app_t65_row)
+     # 태블릿 알림 음량이 0이거나 기본 채널이 무음이어도 알람 스트림/TTS로 확실히 소리가 나도록 설정
      - choose:
          - conditions:
              - condition: template
@@ -369,6 +370,19 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
                data:
                  title: "{{ title }}"
                  message: "{{ message }}"
+                 data:
+                   channel: alarm_stream
+                   ttl: 0
+                   priority: high
+             # 만약 alarm_stream 알림 대신(또는 함께) 음성 TTS 안내를 원하면 아래 주석을 해제:
+             # - action: notify.mobile_app_t65_row
+             #   data:
+             #     message: TTS
+             #     data:
+             #       ttl: 0
+             #       priority: high
+             #       media_stream: alarm_stream
+             #       tts_text: "{{ message }}"
          - conditions:
              - condition: template
                value_template: "{{ notify_android_pad and not sound_android_pad }}"
@@ -384,13 +398,15 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
              - condition: template
                value_template: "{{ not notify_android_pad and sound_android_pad }}"
            sequence:
+             # 방법 B: 배너 없이 알람 스트림 음성 TTS만 재생
              - action: notify.mobile_app_t65_row
                data:
-                 title: "{{ title }}"
-                 message: "{{ message }}"
+                 message: TTS
                  data:
-                   channel: sound_only
-                   importance: default
+                   ttl: 0
+                   priority: high
+                   media_stream: alarm_stream
+                   tts_text: "{{ message }}"
    ```
 
 ---

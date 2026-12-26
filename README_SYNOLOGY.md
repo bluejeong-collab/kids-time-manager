@@ -161,7 +161,7 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
          tts_msg: >-
            {% set cname = payload.child_name | default('') %}
            {{ (cname ~ '. ' ~ message) if cname else message }}
-         # test_webhook은 critical: 0으로 테스트 (HA 알림 ON일 때 종료/초과만 critical: 1)
+         # test_webhook 및 일반 이벤트·HA 알림 OFF 시 일반 알림(sound 문자열) 사용, HA 알림 ON + 종료/초과만 critical: 1
          is_urgent: "{{ evt in ['overtime_reached', 'overtime_repeat'] }}"
          ios_sound: >-
            {{ {
@@ -245,17 +245,29 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
          - condition: template
            value_template: "{{ sound_mom }}"
        then:
-         # HA 알림 OFF이거나 test_webhook이면 항상 critical: 0 (iOS 배너 숨김 설정 존중)
-         - action: notify.mobile_app_iphone_16_pro
-           data:
-             title: "{{ title }}"
-             message: "{{ message }}"
-             data:
-               push:
-                 sound:
-                   name: "{{ ios_sound }}"
-                   critical: "{{ 1 if (is_urgent and notify_mom) else 0 }}"
-                   volume: "{{ ios_volume | float }}"
+         # HA 알림 ON + 종료/초과만 critical: 1, 그 외(test_webhook·일반 이벤트·HA 알림 OFF)는 APNs 일반 sound 문자열 사용
+         - if:
+             - condition: template
+               value_template: "{{ is_urgent and notify_mom }}"
+           then:
+             - action: notify.mobile_app_iphone_16_pro
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   push:
+                     sound:
+                       name: "{{ ios_sound }}"
+                       critical: 1
+                       volume: "{{ ios_volume | float }}"
+           else:
+             - action: notify.mobile_app_iphone_16_pro
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   push:
+                     sound: "{{ ios_sound }}"
        else:
          - if:
              - condition: template
@@ -274,16 +286,28 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
          - condition: template
            value_template: "{{ sound_jiwoo_phone }}"
        then:
-         - action: notify.mobile_app_jiu_iphone
-           data:
-             title: "{{ title }}"
-             message: "{{ message }}"
-             data:
-               push:
-                 sound:
-                   name: "{{ ios_sound }}"
-                   critical: "{{ 1 if (is_urgent and notify_jiwoo_phone) else 0 }}"
-                   volume: "{{ ios_volume | float }}"
+         - if:
+             - condition: template
+               value_template: "{{ is_urgent and notify_jiwoo_phone }}"
+           then:
+             - action: notify.mobile_app_jiu_iphone
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   push:
+                     sound:
+                       name: "{{ ios_sound }}"
+                       critical: 1
+                       volume: "{{ ios_volume | float }}"
+           else:
+             - action: notify.mobile_app_jiu_iphone
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   push:
+                     sound: "{{ ios_sound }}"
          # 지우 방 스피커 TTS (사용 시 주석 해제)
          # - action: tts.speak
          #   target:
@@ -309,16 +333,28 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
          - condition: template
            value_template: "{{ sound_junwoo_phone }}"
        then:
-         - action: notify.mobile_app_junu_iphone
-           data:
-             title: "{{ title }}"
-             message: "{{ message }}"
-             data:
-               push:
-                 sound:
-                   name: "{{ ios_sound }}"
-                   critical: "{{ 1 if (is_urgent and notify_junwoo_phone) else 0 }}"
-                   volume: "{{ ios_volume | float }}"
+         - if:
+             - condition: template
+               value_template: "{{ is_urgent and notify_junwoo_phone }}"
+           then:
+             - action: notify.mobile_app_junu_iphone
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   push:
+                     sound:
+                       name: "{{ ios_sound }}"
+                       critical: 1
+                       volume: "{{ ios_volume | float }}"
+           else:
+             - action: notify.mobile_app_junu_iphone
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   push:
+                     sound: "{{ ios_sound }}"
          # 준우 방 스피커 TTS (사용 시 주석 해제)
          # - action: tts.speak
          #   target:
@@ -344,16 +380,28 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
          - condition: template
            value_template: "{{ sound_ipad }}"
        then:
-         - action: notify.mobile_app_jeonghongsigyi_ipad
-           data:
-             title: "{{ title }}"
-             message: "{{ message }}"
-             data:
-               push:
-                 sound:
-                   name: "{{ ios_sound }}"
-                   critical: "{{ 1 if (is_urgent and notify_ipad) else 0 }}"
-                   volume: "{{ ios_volume | float }}"
+         - if:
+             - condition: template
+               value_template: "{{ is_urgent and notify_ipad }}"
+           then:
+             - action: notify.mobile_app_jeonghongsigyi_ipad
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   push:
+                     sound:
+                       name: "{{ ios_sound }}"
+                       critical: 1
+                       volume: "{{ ios_volume | float }}"
+           else:
+             - action: notify.mobile_app_jeonghongsigyi_ipad
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   push:
+                     sound: "{{ ios_sound }}"
        else:
          - if:
              - condition: template

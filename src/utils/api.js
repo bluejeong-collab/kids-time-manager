@@ -25,16 +25,29 @@ export function isStandalonePwa() {
   );
 }
 
+export function isIpadDevice() {
+  const ua = navigator.userAgent || '';
+  return /ipad/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
 export function isIosDevice() {
-  return /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const ua = navigator.userAgent || '';
+  return /iphone|ipad|ipod/i.test(ua) || isIpadDevice();
+}
+
+export function detectDeviceType() {
+  const ua = navigator.userAgent || '';
+  if (/iphone|ipod/i.test(ua)) return 'iPhone';
+  if (isIpadDevice()) return 'iPad';
+  if (/android/i.test(ua)) {
+    const minDim = Math.min(window.screen?.width || 0, window.screen?.height || 0);
+    return !/mobile/i.test(ua) || minDim >= 600 ? 'Android 패드' : 'Android';
+  }
+  return '브라우저';
 }
 
 export function detectDeviceLabel(actor) {
-  const ua = navigator.userAgent;
-  if (/iphone/i.test(ua)) return `${actor} (iPhone)`;
-  if (/ipad/i.test(ua)) return `${actor} (iPad)`;
-  if (/android/i.test(ua)) return `${actor} (Android)`;
-  return `${actor} (브라우저)`;
+  return `${actor} (${detectDeviceType()})`;
 }
 
 function urlBase64ToUint8Array(base64String) {

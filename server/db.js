@@ -126,10 +126,22 @@ export function initSchema() {
       last_overtime_bucket INTEGER NOT NULL DEFAULT 0
     );
 
+    CREATE TABLE IF NOT EXISTS tablets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      device_type TEXT NOT NULL DEFAULT 'tablet' CHECK (device_type IN ('ipad', 'android', 'tablet')),
+      access_token TEXT NOT NULL UNIQUE,
+      default_child_id INTEGER REFERENCES children(id) ON DELETE SET NULL,
+      allow_switch INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS push_subscriptions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      role TEXT NOT NULL CHECK (role IN ('parent', 'child')),
+      role TEXT NOT NULL CHECK (role IN ('parent', 'child', 'tablet')),
       child_id INTEGER REFERENCES children(id) ON DELETE CASCADE,
+      tablet_id INTEGER REFERENCES tablets(id) ON DELETE CASCADE,
       actor_label TEXT NOT NULL DEFAULT '',
       endpoint TEXT NOT NULL UNIQUE,
       p256dh TEXT NOT NULL,
@@ -171,6 +183,53 @@ export function initSchema() {
     db.exec("ALTER TABLE settings ADD COLUMN button_theme TEXT NOT NULL DEFAULT 'cobalt'");
   }
 
+  const sessionCols = db.prepare('PRAGMA table_info(sessions)').all();
+  if (!sessionCols.some((c) => c.name === 'started_tablet_id')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN started_tablet_id INTEGER REFERENCES tablets(id) ON DELETE SET NULL');
+  }
+  if (!sessionCols.some((c) => c.name === 'started_device_label')) {
+    db.exec("ALTER TABLE sessions ADD COLUMN started_device_label TEXT NOT NULL DEFAULT ''");
+  }
+  if (!sessionCols.some((c) => c.name === 'ended_device_label')) {
+    db.exec("ALTER TABLE sessions ADD COLUMN ended_device_label TEXT NOT NULL DEFAULT ''");
+  }
+
+  const pushTableMeta = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'push_subscriptions'")
+    .get();
+  const pushCols = db.prepare('PRAGMA table_info(push_subscriptions)').all();
+  if (!pushCols.some((c) => c.name === 'tablet_id') || !pushTableMeta?.sql?.includes("'tablet'")) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec('BEGIN;');
+    try {
+      db.exec(`
+        CREATE TABLE push_subscriptions_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          role TEXT NOT NULL CHECK (role IN ('parent', 'child', 'tablet')),
+          child_id INTEGER REFERENCES children(id) ON DELETE CASCADE,
+          tablet_id INTEGER REFERENCES tablets(id) ON DELETE CASCADE,
+          actor_label TEXT NOT NULL DEFAULT '',
+          endpoint TEXT NOT NULL UNIQUE,
+          p256dh TEXT NOT NULL,
+          auth TEXT NOT NULL,
+          user_agent TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL,
+          last_used_at INTEGER NOT NULL
+        );
+        INSERT INTO push_subscriptions_new (id, role, child_id, tablet_id, actor_label, endpoint, p256dh, auth, user_agent, created_at, last_used_at)
+        SELECT id, role, child_id, NULL, actor_label, endpoint, p256dh, auth, user_agent, created_at, last_used_at FROM push_subscriptions;
+        DROP TABLE push_subscriptions;
+        ALTER TABLE push_subscriptions_new RENAME TO push_subscriptions;
+      `);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
+
   const now = Date.now();
   const settingsRow = db.prepare('SELECT id FROM settings WHERE id = 1').get();
   if (!settingsRow) {
@@ -189,6 +248,19 @@ export function initSchema() {
     );
     insertChild.run('정지우', generateAccessToken(), 240, '#2563EB', 1, now);
     insertChild.run('정준우', generateAccessToken(), 240, '#0D9488', 2, now);
+  }
+
+  const tabletCount = db.prepare('SELECT COUNT(*) AS cnt FROM tablets').get().cnt;
+  if (tabletCount === 0) {
+    const allKids = db.prepare('SELECT * FROM children ORDER BY sort_order ASC, id ASC').all();
+    const jiwoo = allKids.find((c) => c.name.includes('지우')) || allKids[0] || null;
+    const junwoo = allKids.find((c) => c.name.includes('준우')) || allKids[1] || allKids[0] || null;
+    const insertTablet = db.prepare(
+      `INSERT INTO tablets (name, device_type, access_token, default_child_id, allow_switch, sort_order, created_at)
+       VALUES (?, ?, ?, ?, 0, ?, ?)`
+    );
+    insertTablet.run('아이패드', 'ipad', generateAccessToken(), junwoo?.id ?? null, 1, now);
+    insertTablet.run('안드로이드 패드', 'android', generateAccessToken(), jiwoo?.id ?? null, 2, now);
   }
 
   const currentWeek = getWeekStart(now);
@@ -334,6 +406,8 @@ export function computeChildSnapshot(childId, nowMs = Date.now()) {
       planned_detail: s.planned_detail,
       started_at: s.started_at,
       planned_end_at: s.planned_end_at,
+      started_tablet_id: s.started_tablet_id || null,
+      started_device_label: s.started_device_label || '',
       elapsed_seconds: elapsedSeconds,
       remaining_planned_seconds: remainingPlannedSeconds,
       overtime_seconds: overtimeSeconds,
@@ -437,6 +511,41 @@ export function getAllChildren() {
   return db.prepare('SELECT * FROM children ORDER BY sort_order ASC, id ASC').all();
 }
 
+export function getTabletByToken(token) {
+  if (!token) return null;
+  return db
+    .prepare(
+      `SELECT t.*, c.name AS default_child_name, c.avatar_color AS default_child_avatar_color
+       FROM tablets t
+       LEFT JOIN children c ON c.id = t.default_child_id
+       WHERE t.access_token = ?`
+    )
+    .get(token);
+}
+
+export function getTabletById(id) {
+  if (id == null) return null;
+  return db
+    .prepare(
+      `SELECT t.*, c.name AS default_child_name, c.avatar_color AS default_child_avatar_color
+       FROM tablets t
+       LEFT JOIN children c ON c.id = t.default_child_id
+       WHERE t.id = ?`
+    )
+    .get(id);
+}
+
+export function getAllTablets() {
+  return db
+    .prepare(
+      `SELECT t.*, c.name AS default_child_name, c.avatar_color AS default_child_avatar_color
+       FROM tablets t
+       LEFT JOIN children c ON c.id = t.default_child_id
+       ORDER BY t.sort_order ASC, t.id ASC`
+    )
+    .all();
+}
+
 export function getNotificationsLog(limit = 40) {
   return db
     .prepare(
@@ -449,15 +558,55 @@ export function getNotificationsLog(limit = 40) {
     .all(limit);
 }
 
-export function getPushSubscriptions(role = null, childId = null) {
+export function getPushSubscriptions(role = null, targetId = null) {
   if (role === 'parent') {
     return db.prepare("SELECT * FROM push_subscriptions WHERE role = 'parent' ORDER BY last_used_at DESC").all();
   }
-  if (role === 'child' && childId != null) {
+  if (role === 'child' && targetId != null) {
     return db
       .prepare("SELECT * FROM push_subscriptions WHERE role = 'child' AND child_id = ? ORDER BY last_used_at DESC")
-      .all(childId);
+      .all(targetId);
+  }
+  if (role === 'tablet' && targetId != null) {
+    return db
+      .prepare("SELECT * FROM push_subscriptions WHERE role = 'tablet' AND tablet_id = ? ORDER BY last_used_at DESC")
+      .all(targetId);
   }
   return db.prepare('SELECT * FROM push_subscriptions ORDER BY role ASC, last_used_at DESC').all();
 }
+
+export function getTargetPushSubscriptionsForChildAlert(childId, startedTabletId = null) {
+  const childSubs = db
+    .prepare("SELECT * FROM push_subscriptions WHERE role = 'child' AND child_id = ? ORDER BY last_used_at DESC")
+    .all(childId);
+
+  const tabletSubs = db
+    .prepare(
+      `SELECT p.*, t.access_token AS tablet_token, t.default_child_id AS tablet_default_child_id, t.name AS tablet_name
+       FROM push_subscriptions p
+       JOIN tablets t ON t.id = p.tablet_id
+       WHERE p.role = 'tablet'
+         AND (
+           (? IS NOT NULL AND p.tablet_id = ?)
+           OR (
+             t.default_child_id = ?
+             AND NOT EXISTS (
+               SELECT 1 FROM sessions s
+               WHERE s.status = 'running' AND s.started_tablet_id = t.id AND s.child_id != ?
+             )
+           )
+         )
+       ORDER BY p.last_used_at DESC`
+    )
+    .all(startedTabletId, startedTabletId, childId, childId);
+
+  const byEndpoint = new Map();
+  for (const sub of [...childSubs, ...tabletSubs]) {
+    if (!byEndpoint.has(sub.endpoint)) {
+      byEndpoint.set(sub.endpoint, sub);
+    }
+  }
+  return Array.from(byEndpoint.values());
+}
+
 

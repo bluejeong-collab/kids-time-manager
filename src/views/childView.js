@@ -3,6 +3,7 @@ import {
   ensureServiceWorker,
   getCurrentPushStatus,
   subscribeWebPush,
+  detectDeviceType,
   isIosDevice,
   isStandalonePwa,
 } from '../utils/api.js';
@@ -47,6 +48,7 @@ export function mountChildView(root, token) {
 
   let eventSource = null;
   let tickTimer = null;
+  let fallbackPollTimer = null;
   let lastAlertPhase = null;
 
   function nowServerMs() {
@@ -88,6 +90,12 @@ export function mountChildView(root, token) {
       ui.sseConnected = false;
       updateConnectionDot();
     };
+  }
+
+  function ensureSseConnected() {
+    if (!eventSource || eventSource.readyState === EventSource.CLOSED || !ui.sseConnected) {
+      connectSse();
+    }
   }
 
   function updateConnectionDot() {
@@ -459,6 +467,9 @@ export function mountChildView(root, token) {
         s.category === 'game'
           ? `<span class="badge badge-game">${ICONS.gamepad}<span>게임</span></span>`
           : `<span class="badge badge-media">${ICONS.tv}<span>미디어</span></span>`;
+      const deviceBadge = s.started_device_label
+        ? `<span class="badge badge-neutral">${ICONS.tablet}<span>${escapeHtml(s.started_device_label)}에서 시작</span></span>`
+        : '';
 
       if (isOvertime) {
         activeBlockHtml = `
@@ -466,7 +477,11 @@ export function mountChildView(root, token) {
             <div class="overtime-hero-title" style="display:flex; align-items:center; justify-content:center; gap:6px;">
               ${ICONS.alert}<span>예정 시간 초과 경고!</span>
             </div>
-            <div>${catBadge} <span style="font-size:13px; opacity:0.92;">예정 ${s.planned_minutes}분 종료 (${formatKstTime(s.planned_end_at)})</span></div>
+            <div style="display:flex; align-items:center; justify-content:center; gap:6px; flex-wrap:wrap;">
+              ${catBadge}
+              <span style="font-size:13px; opacity:0.92;">예정 ${s.planned_minutes}분 종료 (${formatKstTime(s.planned_end_at)})</span>
+              ${s.started_device_label ? `<span class="badge" style="background:rgba(255,255,255,0.2); color:#fff;">${escapeHtml(s.started_device_label)}</span>` : ''}
+            </div>
             <div class="overtime-big-clock tabular" data-live="session-overtime">+${formatClock(m.overtimeSec)}</div>
             <div class="overtime-subinfo">
               초과 중 · 총 사용 <strong class="tabular" data-live="session-elapsed">${formatClock(m.activeElapsed)}</strong><br />
@@ -489,10 +504,11 @@ export function mountChildView(root, token) {
         activeBlockHtml = `
           <div class="card" style="margin-bottom: 12px;">
             ${noticeBanner}
-            <div class="flex-between">
-              <div style="display:flex; align-items:center; gap:6px;">
+            <div class="flex-between" style="flex-wrap:wrap; gap:6px;">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                 ${catBadge}
                 <strong style="font-size:14.5px;">${escapeHtml(s.planned_detail)}</strong>
+                ${deviceBadge}
               </div>
               <span class="badge badge-ok">사용 중</span>
             </div>
@@ -530,6 +546,9 @@ export function mountChildView(root, token) {
                     : `<span class="badge badge-media">${ICONS.tv}<span>미디어</span></span>`;
                 const isRun = item.status === 'running';
                 const overtime = !isRun ? Math.max(0, item.duration_seconds - item.planned_minutes * 60) : 0;
+                const devInfo = item.started_device_label
+                  ? ` · ${escapeHtml(item.started_device_label)}${item.ended_device_label && item.ended_device_label !== item.started_device_label && item.ended_by === 'child' ? `→${escapeHtml(item.ended_device_label)}` : ''}`
+                  : '';
                 return `
                   <div class="list-item">
                     <div class="list-item-main">
@@ -539,8 +558,8 @@ export function mountChildView(root, token) {
                       </div>
                       <div class="list-item-meta">
                         ${formatKstDateTime(item.started_at)} ~ ${item.ended_at ? formatKstTime(item.ended_at) : '진행 중'}
-                        · 예정 ${item.planned_minutes}분
-                        ${item.ended_by && item.ended_by !== 'child' ? `· ${escapeHtml(item.ended_by)} 종료` : ''}
+                        · 예정 ${item.planned_minutes}분${devInfo}
+                        ${item.ended_by && item.ended_by !== 'child' ? ` · ${escapeHtml(item.ended_by)} 종료` : ''}
                       </div>
                     </div>
                     <div class="list-item-right">
@@ -865,6 +884,7 @@ export function mountChildView(root, token) {
             category: ui.startDraft.category,
             planned_minutes: minVal,
             planned_detail: detailVal,
+            device_label: detectDeviceType(),
           },
         });
         ui.state = { ...ui.state, ...res.state };
@@ -897,6 +917,7 @@ export function mountChildView(root, token) {
           body: {
             category: ui.endDraft.category,
             detail: detailVal,
+            device_label: detectDeviceType(),
           },
         });
         ui.state = { ...ui.state, ...res.state };
@@ -913,7 +934,9 @@ export function mountChildView(root, token) {
     }
     if (action === 'enable-push') {
       try {
-        await subscribeWebPush(`/api/child/${encodeURIComponent(token)}/push/subscribe`);
+        await subscribeWebPush(`/api/child/${encodeURIComponent(token)}/push/subscribe`, {
+          device_label: detectDeviceType(),
+        });
         await refreshPushStatus();
         showToast('알림이 켜졌습니다!');
         render();
@@ -936,6 +959,12 @@ export function mountChildView(root, token) {
   loadState();
   connectSse();
   tickTimer = setInterval(tickLiveTimers, 1000);
+  fallbackPollTimer = setInterval(() => {
+    if (!ui.sseConnected && document.visibilityState === 'visible') {
+      loadState();
+      ensureSseConnected();
+    }
+  }, 30_000);
 
   const closeSse = () => {
     if (eventSource) {
@@ -943,20 +972,32 @@ export function mountChildView(root, token) {
       eventSource = null;
     }
   };
-  window.addEventListener('beforeunload', closeSse);
-  window.addEventListener('pagehide', closeSse);
-
-  document.addEventListener('visibilitychange', () => {
+  const onWake = () => {
     if (document.visibilityState === 'visible') {
       loadState();
+      ensureSseConnected();
     }
-  });
+  };
+  const onOnline = () => {
+    loadState();
+    ensureSseConnected();
+  };
+
+  window.addEventListener('beforeunload', closeSse);
+  window.addEventListener('pagehide', closeSse);
+  window.addEventListener('focus', onWake);
+  window.addEventListener('online', onOnline);
+  document.addEventListener('visibilitychange', onWake);
 
   return () => {
     clearInterval(tickTimer);
+    clearInterval(fallbackPollTimer);
     closeSse();
     window.removeEventListener('beforeunload', closeSse);
     window.removeEventListener('pagehide', closeSse);
+    window.removeEventListener('focus', onWake);
+    window.removeEventListener('online', onOnline);
+    document.removeEventListener('visibilitychange', onWake);
     document.body.classList.remove('is-overtime-screen', 'is-caution-screen');
   };
 }

@@ -382,6 +382,22 @@ button:disabled {
   max-width: 480px;
 }
 
+.app-shell.tablet-shell {
+  max-width: 560px;
+}
+
+@media (min-width: 680px) {
+  .app-shell.tablet-shell {
+    max-width: 720px;
+  }
+}
+
+@media (min-width: 940px) {
+  .app-shell.tablet-shell {
+    max-width: 980px;
+  }
+}
+
 .boot-loader {
   min-height: 75dvh;
   display: flex;
@@ -1751,6 +1767,153 @@ body.is-overtime-screen .tab-btn.active {
   border-radius: 8px;
   word-break: break-all;
   color: var(--ink);
+  border: 1px solid var(--border);
+}
+
+/* Tablet Layout & Shared Switcher */
+.tablet-main-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+  align-items: start;
+}
+
+@media (min-width: 940px) {
+  .tablet-main-grid {
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    gap: 18px;
+  }
+  .tablet-col-secondary .tabs {
+    margin-top: 0;
+  }
+}
+
+.tablet-switcher-wrap {
+  margin-bottom: 14px;
+}
+
+.tablet-switcher-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.tablet-profile-pill {
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: var(--radius-lg);
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  backdrop-filter: var(--card-backdrop);
+  -webkit-backdrop-filter: var(--card-backdrop);
+  color: var(--ink);
+  box-shadow: var(--card-inset), 0 4px 14px rgba(15, 23, 42, 0.04);
+  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.12s ease, box-shadow 0.16s ease;
+}
+
+.tablet-profile-pill:active {
+  transform: scale(0.985);
+}
+
+.tablet-profile-pill.active {
+  border-color: var(--accent);
+  background: var(--surface-solid);
+  box-shadow: 0 0 0 2px var(--accent-soft), 0 10px 22px rgba(15, 23, 42, 0.08);
+}
+
+.tablet-profile-pill.is-overtime {
+  border-color: var(--danger);
+}
+
+body.is-overtime-screen .tablet-profile-pill {
+  background: rgba(255, 255, 255, 0.94);
+  color: #1c1917;
+  border-color: rgba(255, 255, 255, 0.5);
+}
+
+body.is-overtime-screen .tablet-profile-pill.active {
+  background: #ffffff;
+  border-color: #ffffff;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.tablet-pill-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.tablet-pill-name {
+  font-size: 15.5px;
+  font-weight: 850;
+  letter-spacing: -0.02em;
+}
+
+.tablet-pill-tag {
+  font-size: 10.5px;
+  font-weight: 750;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--ink-secondary);
+}
+
+.tablet-pill-tag.guest {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+}
+
+.tablet-pill-tag.running {
+  background: var(--ok-soft);
+  border-color: transparent;
+  color: var(--ok);
+}
+
+.tablet-pill-sub {
+  margin-top: 4px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.tablet-pill-sub.is-ok {
+  color: var(--ok);
+}
+
+.tablet-pill-sub.is-danger {
+  color: var(--danger);
+}
+
+/* Parent Overview Tablet Quick Switch Bar */
+.tablet-quick-card {
+  margin-top: 14px;
+  padding: 14px 16px;
+}
+
+.tablet-quick-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+@media (min-width: 720px) {
+  .tablet-quick-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+}
+
+.tablet-quick-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
   border: 1px solid var(--border);
 }
 

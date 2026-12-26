@@ -1,7 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DATA_DIR, db, getSettings, getPushSubscriptions, logNotification } from './db.js';
+import {
+  DATA_DIR,
+  db,
+  getSettings,
+  getPushSubscriptions,
+  getTargetPushSubscriptionsForChildAlert,
+  logNotification,
+} from './db.js';
 
 const VAPID_PATH = path.join(DATA_DIR, 'vapid.json');
 
@@ -172,6 +179,7 @@ export async function triggerHomeAssistantWebhook(payload) {
 export async function dispatchEventAlerts({
   childId = null,
   childName = '',
+  startedTabletId = null,
   eventType,
   title,
   body,
@@ -208,22 +216,33 @@ export async function dispatchEventAlerts({
   }
 
   if (targetChild && childId != null) {
-    const childSubs = getPushSubscriptions('child', childId);
-    if (childSubs.length > 0) {
+    const targetSubs = getTargetPushSubscriptionsForChildAlert(childId, startedTabletId);
+    if (targetSubs.length > 0) {
       const childUrl = childToken ? `/c/${childToken}` : '/';
       tasks.push(
-        notifySubscriptions(childSubs, {
-          title,
-          body,
-          tag: `${tag}-child-${childId}`,
-          url: childUrl,
-          icon: '/icons/child-192.png',
-          badge: '/icons/child-192.png',
-          timestamp: eventTimestampMs,
-          requireInteraction: eventType === 'overtime_reached' || eventType === 'overtime_repeat',
-          eventType,
-          childId,
-        })
+        Promise.allSettled(
+          targetSubs.map((sub) => {
+            const isTablet = sub.role === 'tablet' && sub.tablet_token;
+            const targetUrl = isTablet
+              ? sub.tablet_default_child_id === childId
+                ? `/t/${sub.tablet_token}`
+                : `/t/${sub.tablet_token}?child=${childId}`
+              : childUrl;
+            const targetTag = isTablet ? `${tag}-tablet-${sub.tablet_id}-c${childId}` : `${tag}-child-${childId}`;
+            return sendWebPush(sub, {
+              title,
+              body,
+              tag: targetTag,
+              url: targetUrl,
+              icon: '/icons/child-192.png',
+              badge: '/icons/child-192.png',
+              timestamp: eventTimestampMs,
+              requireInteraction: eventType === 'overtime_reached' || eventType === 'overtime_repeat',
+              eventType,
+              childId,
+            });
+          })
+        )
       );
     }
   }

@@ -14,6 +14,9 @@ import {
   getPreviousWeekSummary,
   getChildByToken,
   getAllChildren,
+  getTabletByToken,
+  getTabletById,
+  getAllTablets,
   getNotificationsLog,
   getPushSubscriptions,
 } from './db.js';
@@ -66,7 +69,12 @@ const sseClients = new Set();
 export function broadcastUpdate(targetChildId = null) {
   const payload = JSON.stringify({ ts: Date.now(), child_id: targetChildId });
   for (const client of sseClients) {
-    if (client.role === 'parent' || targetChildId === null || client.childId === targetChildId) {
+    if (
+      client.role === 'parent' ||
+      client.role === 'tablet' ||
+      targetChildId === null ||
+      client.childId === targetChildId
+    ) {
       try {
         client.res.write(`event: update\ndata: ${payload}\n\n`);
       } catch {
@@ -134,15 +142,25 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function detectDeviceLabelFromUa(userAgent = '') {
+  const ua = String(userAgent || '');
+  if (!ua) return '';
+  if (/ipad/i.test(ua)) return 'iPad';
+  if (/iphone/i.test(ua)) return 'iPhone';
+  if (/android/i.test(ua)) return /mobile/i.test(ua) ? 'Android' : 'Android 패드';
+  if (/macintosh|windows|linux/i.test(ua)) return 'PC 브라우저';
+  return '';
+}
+
 function renderIndexHtml({ title, manifestHref, appleIconHref, appleAppTitle, bootData }) {
   const templatePath = path.join(PUBLIC_DIR, 'index.html');
   let html = fs.readFileSync(templatePath, 'utf8');
   html = html
-    .replace('__PAGE_TITLE__', escapeHtml(title))
-    .replace('__MANIFEST_HREF__', escapeHtml(manifestHref))
-    .replace('__APPLE_ICON_HREF__', escapeHtml(appleIconHref))
-    .replace('__APPLE_APP_TITLE__', escapeHtml(appleAppTitle))
-    .replace('__BOOT_SCRIPT__', `<script>window.__APP_BOOT__ = ${JSON.stringify(bootData)};</script>`);
+    .replaceAll('__PAGE_TITLE__', escapeHtml(title))
+    .replaceAll('__MANIFEST_HREF__', escapeHtml(manifestHref))
+    .replaceAll('__APPLE_ICON_HREF__', escapeHtml(appleIconHref))
+    .replaceAll('__APPLE_APP_TITLE__', escapeHtml(appleAppTitle))
+    .replaceAll('__BOOT_SCRIPT__', `<script>window.__APP_BOOT__ = ${JSON.stringify(bootData)};</script>`);
   return html;
 }
 
@@ -150,6 +168,10 @@ function buildParentOverview(nowMs = Date.now()) {
   const settings = getSettings();
   const children = getAllChildren();
   const snapshots = children.map((c) => computeChildSnapshot(c.id, nowMs));
+  const tablets = getAllTablets().map((t) => ({
+    ...t,
+    allow_switch: Boolean(t.allow_switch),
+  }));
   const previousWeeks = children.map((c) => ({
     child_id: c.id,
     child_name: c.name,
@@ -160,9 +182,10 @@ function buildParentOverview(nowMs = Date.now()) {
     .all();
   const pushDevices = db
     .prepare(
-      `SELECT p.id, p.role, p.child_id, c.name AS child_name, p.actor_label, p.created_at, p.last_used_at
+      `SELECT p.id, p.role, p.child_id, c.name AS child_name, p.tablet_id, t.name AS tablet_name, p.actor_label, p.created_at, p.last_used_at
        FROM push_subscriptions p
        LEFT JOIN children c ON c.id = p.child_id
+       LEFT JOIN tablets t ON t.id = p.tablet_id
        ORDER BY p.role ASC, p.last_used_at DESC`
     )
     .all();
@@ -178,6 +201,7 @@ function buildParentOverview(nowMs = Date.now()) {
       ha_webhook_enabled: Boolean(settings.ha_webhook_enabled),
     },
     children: snapshots,
+    tablets,
     previous_weeks: previousWeeks,
     passkeys,
     push_devices: pushDevices,
@@ -194,17 +218,18 @@ function requireParent(req, res) {
   return session;
 }
 
-function savePushSubscription({ role, childId, actorLabel, subscription, userAgent }) {
+function savePushSubscription({ role, childId = null, tabletId = null, actorLabel, subscription, userAgent }) {
   if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
     throw new Error('올바르지 않은 푸시 구독 정보입니다.');
   }
   const now = Date.now();
   db.prepare(
-    `INSERT INTO push_subscriptions (role, child_id, actor_label, endpoint, p256dh, auth, user_agent, created_at, last_used_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO push_subscriptions (role, child_id, tablet_id, actor_label, endpoint, p256dh, auth, user_agent, created_at, last_used_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(endpoint) DO UPDATE SET
        role = excluded.role,
        child_id = excluded.child_id,
+       tablet_id = excluded.tablet_id,
        actor_label = excluded.actor_label,
        p256dh = excluded.p256dh,
        auth = excluded.auth,
@@ -213,6 +238,7 @@ function savePushSubscription({ role, childId, actorLabel, subscription, userAge
   ).run(
     role,
     childId ?? null,
+    tabletId ?? null,
     actorLabel || '',
     subscription.endpoint,
     subscription.keys.p256dh,
@@ -221,7 +247,9 @@ function savePushSubscription({ role, childId, actorLabel, subscription, userAge
     now,
     now
   );
-  return db.prepare('SELECT id, role, child_id, actor_label FROM push_subscriptions WHERE endpoint = ?').get(subscription.endpoint);
+  return db
+    .prepare('SELECT id, role, child_id, tablet_id, actor_label FROM push_subscriptions WHERE endpoint = ?')
+    .get(subscription.endpoint);
 }
 
 const server = http.createServer(async (req, res) => {
@@ -292,6 +320,213 @@ const server = http.createServer(async (req, res) => {
       );
     }
 
+    const tabletManifestMatch = pathname.match(/^\/t\/([^/]+)\/manifest\.webmanifest$/);
+    if (method === 'GET' && tabletManifestMatch) {
+      const tablet = getTabletByToken(decodeURIComponent(tabletManifestMatch[1]));
+      if (!tablet) return sendError(res, 404, '유효하지 않은 태블릿 링크입니다.');
+      const shortName = tablet.default_child_name ? `${tablet.default_child_name} 패드` : tablet.name;
+      return sendJson(
+        res,
+        200,
+        {
+          id: `/t/${tablet.access_token}`,
+          name: `${tablet.name} · 시간 관리`,
+          short_name: shortName,
+          description: `${tablet.name} 주말 미디어·게임 시간 타이머 (기본: ${tablet.default_child_name || '공용'})`,
+          start_url: `/t/${tablet.access_token}`,
+          scope: `/t/${tablet.access_token}`,
+          display: 'standalone',
+          orientation: 'any',
+          background_color: '#F6F5F1',
+          theme_color: tablet.default_child_avatar_color || '#2563EB',
+          icons: [
+            { src: '/icons/child-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
+            { src: '/icons/child-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+          ],
+        },
+        { 'Content-Type': 'application/manifest+json; charset=utf-8' }
+      );
+    }
+
+    async function startChildSession({ child, category, plannedMinutes, plannedDetail, tablet = null, deviceLabel = '' }) {
+      if (!['media', 'game'].includes(category)) {
+        return { error: { status: 400, message: '미디어 또는 게임 항목을 선택해 주세요.' } };
+      }
+      if (!Number.isInteger(plannedMinutes) || plannedMinutes < 1) {
+        return { error: { status: 400, message: '예정 사용 시간은 1분 이상의 정수여야 합니다.' } };
+      }
+      if (!plannedDetail) {
+        return { error: { status: 400, message: '자세한 사용 내용을 입력해 주세요.' } };
+      }
+
+      const now = Date.now();
+      const snap = computeChildSnapshot(child.id, now);
+      if (snap.active_session) {
+        return { error: { status: 409, message: '이미 진행 중인 타이머가 있습니다.' } };
+      }
+      if (!snap.availability.can_start) {
+        return { error: { status: 403, message: snap.availability.block_reason || '현재 사용할 수 없는 시간입니다.' } };
+      }
+
+      const maxAllowedMinutes = Math.max(1, Math.floor(snap.week.remaining_seconds / 60));
+      if (snap.week.remaining_seconds <= 0) {
+        return { error: { status: 403, message: '남은 사용 시간이 없습니다.' } };
+      }
+      if (plannedMinutes > maxAllowedMinutes) {
+        return {
+          error: {
+            status: 400,
+            message: `현재 남은 시간(${formatMinutesKo(maxAllowedMinutes)}) 이하로만 입력할 수 있습니다.`,
+          },
+        };
+      }
+
+      const weekStart = getWeekStart(now);
+      const plannedEndAt = now + plannedMinutes * 60_000;
+      const warn10Init = plannedMinutes <= 10 ? 1 : 0;
+      const warn5Init = plannedMinutes <= 5 ? 1 : 0;
+      const startedTabletId = tablet?.id ?? null;
+      const startedDeviceLabel = String(tablet ? tablet.name : deviceLabel || '').trim();
+
+      const info = db
+        .prepare(
+          `INSERT INTO sessions
+           (child_id, week_start, category, planned_minutes, planned_detail, started_at, planned_end_at, status, notified_start, notified_warn_10, notified_warn_5, started_tablet_id, started_device_label)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 1, ?, ?, ?, ?)`
+        )
+        .run(
+          child.id,
+          weekStart,
+          category,
+          plannedMinutes,
+          plannedDetail,
+          now,
+          plannedEndAt,
+          warn10Init,
+          warn5Init,
+          startedTabletId,
+          startedDeviceLabel
+        );
+
+      const catLabel = category === 'game' ? '게임' : '미디어';
+      const endKst = getKstParts(plannedEndAt);
+      const deviceNote = startedDeviceLabel ? ` · ${startedDeviceLabel}` : '';
+
+      await dispatchEventAlerts({
+        childId: child.id,
+        childName: child.name,
+        childToken: child.access_token,
+        startedTabletId,
+        eventType: 'session_started',
+        title: `▶️ ${child.name} [${catLabel}] 사용 시작${deviceNote}`,
+        body: `예정 ${plannedMinutes}분 (종료 예정 ${endKst.hhmm}) · "${plannedDetail}"`,
+        targetParents: true,
+        targetChild: false,
+        tag: `session-start-${info.lastInsertRowid}`,
+        webhookPayload: {
+          category,
+          planned_minutes: plannedMinutes,
+          planned_detail: plannedDetail,
+          planned_end_time_kst: endKst.hhmm,
+          weekly_remaining_minutes: snap.week.remaining_minutes_rounded,
+          started_device: startedDeviceLabel || undefined,
+        },
+      });
+
+      broadcastUpdate(child.id);
+      return { state: computeChildSnapshot(child.id, Date.now()) };
+    }
+
+    async function endChildSession({ child, session, finalCategory, finalDetail, tablet = null, deviceLabel = '' }) {
+      if (!['media', 'game'].includes(finalCategory)) {
+        return { error: { status: 400, message: '항목(미디어/게임)을 선택해 주세요.' } };
+      }
+      if (!finalDetail) {
+        return { error: { status: 400, message: '자세한 내용을 입력해 주세요.' } };
+      }
+
+      const now = Date.now();
+      const durationSeconds = Math.max(1, Math.floor((now - session.started_at) / 1000));
+      const overtimeSeconds = Math.max(0, durationSeconds - session.planned_minutes * 60);
+      const endedDeviceLabel = String(tablet ? tablet.name : deviceLabel || '').trim();
+
+      db.prepare(
+        `UPDATE sessions
+         SET final_category = ?, final_detail = ?, ended_at = ?, duration_seconds = ?, status = 'completed', ended_by = 'child', ended_device_label = ?
+         WHERE id = ?`
+      ).run(finalCategory, finalDetail, now, durationSeconds, endedDeviceLabel, session.id);
+
+      const updatedSnap = computeChildSnapshot(child.id, now);
+      const catLabel = finalCategory === 'game' ? '게임' : '미디어';
+      const overPart = overtimeSeconds > 0 ? ` · ⚠️ 초과 ${formatDurationKo(overtimeSeconds)}` : '';
+      const devicePart = endedDeviceLabel ? ` · ${endedDeviceLabel}` : '';
+
+      await dispatchEventAlerts({
+        childId: child.id,
+        childName: child.name,
+        childToken: child.access_token,
+        startedTabletId: session.started_tablet_id || null,
+        eventType: 'session_ended',
+        title: `⏹️ ${child.name} [${catLabel}] 사용 종료${devicePart}`,
+        body: `${formatDurationKo(durationSeconds)} 사용${overPart} · "${finalDetail}" (남은 시간 ${formatDurationKo(updatedSnap.week.remaining_seconds)})`,
+        targetParents: true,
+        targetChild: false,
+        tag: `session-end-${session.id}`,
+        webhookPayload: {
+          category: finalCategory,
+          detail: finalDetail,
+          planned_minutes: session.planned_minutes,
+          duration_seconds: durationSeconds,
+          overtime_seconds: overtimeSeconds,
+          weekly_remaining_seconds: updatedSnap.week.remaining_seconds,
+          started_device: session.started_device_label || undefined,
+          ended_device: endedDeviceLabel || undefined,
+        },
+      });
+
+      broadcastUpdate(child.id);
+      return { state: updatedSnap };
+    }
+
+    function buildTabletState(tablet, nowMs = Date.now()) {
+      const settings = getSettings();
+      const allChildren = getAllChildren();
+      const ordered = [...allChildren].sort((a, b) => {
+        if (a.id === tablet.default_child_id) return -1;
+        if (b.id === tablet.default_child_id) return 1;
+        return a.sort_order - b.sort_order || a.id - b.id;
+      });
+      const allSnapshots = ordered.map((c) => computeChildSnapshot(c.id, nowMs));
+      const activeOnThisTablet = allSnapshots.find((s) => s.active_session?.started_tablet_id === tablet.id);
+      const snapshots =
+        !tablet.allow_switch && tablet.default_child_id
+          ? allSnapshots.filter(
+              (s) =>
+                s.child.id === tablet.default_child_id ||
+                (activeOnThisTablet && s.child.id === activeOnThisTablet.child.id)
+            )
+          : allSnapshots;
+
+      return {
+        server_now_ms: nowMs,
+        tablet: {
+          id: tablet.id,
+          name: tablet.name,
+          device_type: tablet.device_type,
+          access_token: tablet.access_token,
+          default_child_id: tablet.default_child_id,
+          default_child_name: tablet.default_child_name || null,
+          allow_switch: Boolean(tablet.allow_switch),
+        },
+        settings: {
+          overtime_interval_minutes: settings.overtime_interval_minutes,
+          button_theme: settings.button_theme || 'cobalt',
+        },
+        active_on_this_tablet_child_id: activeOnThisTablet ? activeOnThisTablet.child.id : null,
+        children: snapshots,
+      };
+    }
+
     // -------------------- Child Public API (/api/child/:token/...) --------------------
     const childApiMatch = pathname.match(/^\/api\/child\/([^/]+)(\/.*)$/);
     if (childApiMatch) {
@@ -334,75 +569,17 @@ const server = http.createServer(async (req, res) => {
         const category = body.category;
         const plannedMinutes = Number(body.planned_minutes);
         const plannedDetail = String(body.planned_detail || '').trim();
+        const deviceLabel = String(body.device_label || detectDeviceLabelFromUa(req.headers['user-agent']) || '').trim();
 
-        if (!['media', 'game'].includes(category)) {
-          return sendError(res, 400, '미디어 또는 게임 항목을 선택해 주세요.');
-        }
-        if (!Number.isInteger(plannedMinutes) || plannedMinutes < 1) {
-          return sendError(res, 400, '예정 사용 시간은 1분 이상의 정수여야 합니다.');
-        }
-        if (!plannedDetail) {
-          return sendError(res, 400, '자세한 사용 내용을 입력해 주세요.');
-        }
-
-        const now = Date.now();
-        const snap = computeChildSnapshot(child.id, now);
-        if (snap.active_session) {
-          return sendError(res, 409, '이미 진행 중인 타이머가 있습니다.');
-        }
-        if (!snap.availability.can_start) {
-          return sendError(res, 403, snap.availability.block_reason || '현재 사용할 수 없는 시간입니다.');
-        }
-
-        const maxAllowedMinutes = Math.max(1, Math.floor(snap.week.remaining_seconds / 60));
-        if (snap.week.remaining_seconds <= 0) {
-          return sendError(res, 403, '남은 사용 시간이 없습니다.');
-        }
-        if (plannedMinutes > maxAllowedMinutes) {
-          return sendError(
-            res,
-            400,
-            `현재 남은 시간(${formatMinutesKo(maxAllowedMinutes)}) 이하로만 입력할 수 있습니다.`
-          );
-        }
-
-        const weekStart = getWeekStart(now);
-        const plannedEndAt = now + plannedMinutes * 60_000;
-        const warn10Init = plannedMinutes <= 10 ? 1 : 0;
-        const warn5Init = plannedMinutes <= 5 ? 1 : 0;
-
-        const info = db
-          .prepare(
-            `INSERT INTO sessions
-             (child_id, week_start, category, planned_minutes, planned_detail, started_at, planned_end_at, status, notified_start, notified_warn_10, notified_warn_5)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'running', 1, ?, ?)`
-          )
-          .run(child.id, weekStart, category, plannedMinutes, plannedDetail, now, plannedEndAt, warn10Init, warn5Init);
-
-        const catLabel = category === 'game' ? '게임' : '미디어';
-        const endKst = getKstParts(plannedEndAt);
-
-        await dispatchEventAlerts({
-          childId: child.id,
-          childName: child.name,
-          childToken: child.access_token,
-          eventType: 'session_started',
-          title: `▶️ ${child.name} [${catLabel}] 사용 시작`,
-          body: `예정 ${plannedMinutes}분 (종료 예정 ${endKst.hhmm}) · "${plannedDetail}"`,
-          targetParents: true,
-          targetChild: false,
-          tag: `session-start-${info.lastInsertRowid}`,
-          webhookPayload: {
-            category,
-            planned_minutes: plannedMinutes,
-            planned_detail: plannedDetail,
-            planned_end_time_kst: endKst.hhmm,
-            weekly_remaining_minutes: snap.week.remaining_minutes_rounded,
-          },
+        const result = await startChildSession({
+          child,
+          category,
+          plannedMinutes,
+          plannedDetail,
+          deviceLabel,
         });
-
-        broadcastUpdate(child.id);
-        return sendJson(res, 201, { ok: true, state: computeChildSnapshot(child.id, Date.now()) });
+        if (result.error) return sendError(res, result.error.status, result.error.message);
+        return sendJson(res, 201, { ok: true, state: result.state });
       }
 
       const endMatch = subPath.match(/^\/sessions\/(\d+)\/end$/);
@@ -418,60 +595,30 @@ const server = http.createServer(async (req, res) => {
 
         const finalCategory = body.category || session.category;
         const finalDetail = String(body.detail ?? session.planned_detail).trim();
+        const deviceLabel = String(body.device_label || detectDeviceLabelFromUa(req.headers['user-agent']) || '').trim();
 
-        if (!['media', 'game'].includes(finalCategory)) {
-          return sendError(res, 400, '항목(미디어/게임)을 선택해 주세요.');
-        }
-        if (!finalDetail) {
-          return sendError(res, 400, '자세한 내용을 입력해 주세요.');
-        }
-
-        const now = Date.now();
-        const durationSeconds = Math.max(1, Math.floor((now - session.started_at) / 1000));
-        const overtimeSeconds = Math.max(0, durationSeconds - session.planned_minutes * 60);
-
-        db.prepare(
-          `UPDATE sessions
-           SET final_category = ?, final_detail = ?, ended_at = ?, duration_seconds = ?, status = 'completed', ended_by = 'child'
-           WHERE id = ?`
-        ).run(finalCategory, finalDetail, now, durationSeconds, session.id);
-
-        const updatedSnap = computeChildSnapshot(child.id, now);
-        const catLabel = finalCategory === 'game' ? '게임' : '미디어';
-        const overPart = overtimeSeconds > 0 ? ` · ⚠️ 초과 ${formatDurationKo(overtimeSeconds)}` : '';
-
-        await dispatchEventAlerts({
-          childId: child.id,
-          childName: child.name,
-          childToken: child.access_token,
-          eventType: 'session_ended',
-          title: `⏹️ ${child.name} [${catLabel}] 사용 종료`,
-          body: `${formatDurationKo(durationSeconds)} 사용${overPart} · "${finalDetail}" (남은 시간 ${formatDurationKo(updatedSnap.week.remaining_seconds)})`,
-          targetParents: true,
-          targetChild: false,
-          tag: `session-end-${session.id}`,
-          webhookPayload: {
-            category: finalCategory,
-            detail: finalDetail,
-            planned_minutes: session.planned_minutes,
-            duration_seconds: durationSeconds,
-            overtime_seconds: overtimeSeconds,
-            weekly_remaining_seconds: updatedSnap.week.remaining_seconds,
-          },
+        const result = await endChildSession({
+          child,
+          session,
+          finalCategory,
+          finalDetail,
+          deviceLabel,
         });
-
-        broadcastUpdate(child.id);
-        return sendJson(res, 200, { ok: true, state: updatedSnap });
+        if (result.error) return sendError(res, result.error.status, result.error.message);
+        return sendJson(res, 200, { ok: true, state: result.state });
       }
 
       if (method === 'POST' && subPath === '/push/subscribe') {
         const body = await readJsonBody(req);
+        const ua = req.headers['user-agent'] || '';
+        const devLabel = String(body.device_label || detectDeviceLabelFromUa(ua) || '').trim();
+        const actorLabel = devLabel ? `${child.name} (${devLabel})` : `${child.name} 기기`;
         const saved = savePushSubscription({
           role: 'child',
           childId: child.id,
-          actorLabel: `${child.name} 기기`,
+          actorLabel,
           subscription: body.subscription,
-          userAgent: req.headers['user-agent'] || '',
+          userAgent: ua,
         });
         broadcastUpdate(null);
         return sendJson(res, 200, { ok: true, device: saved });
@@ -491,6 +638,135 @@ const server = http.createServer(async (req, res) => {
               url: `/c/${child.access_token}`,
               icon: '/icons/child-192.png',
               badge: '/icons/child-192.png',
+              timestamp: Date.now(),
+            })
+          )
+        );
+        return sendJson(res, 200, { ok: true, results });
+      }
+
+      return sendError(res, 404, '존재하지 않는 요청입니다.');
+    }
+
+    // -------------------- Tablet Public API (/api/tablet/:token/...) --------------------
+    const tabletApiMatch = pathname.match(/^\/api\/tablet\/([^/]+)(\/.*)$/);
+    if (tabletApiMatch) {
+      const token = decodeURIComponent(tabletApiMatch[1]);
+      const subPath = tabletApiMatch[2];
+      const tablet = getTabletByToken(token);
+      if (!tablet) return sendError(res, 404, '유효하지 않은 태블릿 접속 주소입니다.');
+
+      if (method === 'GET' && subPath === '/state') {
+        return sendJson(res, 200, buildTabletState(tablet, Date.now()));
+      }
+
+      if (method === 'GET' && subPath === '/events') {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        });
+        const client = { role: 'tablet', tabletId: tablet.id, childId: null, res };
+        sseClients.add(client);
+        res.write(`event: ready\ndata: ${JSON.stringify({ tablet_id: tablet.id })}\n\n`);
+        req.on('close', () => sseClients.delete(client));
+        return;
+      }
+
+      if (method === 'POST' && subPath === '/sessions/start') {
+        const body = await readJsonBody(req);
+        const targetChildId = body.child_id != null ? Number(body.child_id) : tablet.default_child_id;
+        if (!targetChildId) return sendError(res, 400, '사용할 자녀를 선택해 주세요.');
+        if (!tablet.allow_switch && tablet.default_child_id && targetChildId !== tablet.default_child_id) {
+          return sendError(res, 403, '이 태블릿은 지정된 자녀만 사용할 수 있습니다.');
+        }
+
+        const child = db.prepare('SELECT * FROM children WHERE id = ?').get(targetChildId);
+        if (!child) return sendError(res, 404, '자녀 정보를 찾을 수 없습니다.');
+
+        const result = await startChildSession({
+          child,
+          category: body.category,
+          plannedMinutes: Number(body.planned_minutes),
+          plannedDetail: String(body.planned_detail || '').trim(),
+          tablet,
+        });
+        if (result.error) return sendError(res, result.error.status, result.error.message);
+        return sendJson(res, 201, {
+          ok: true,
+          child_id: child.id,
+          state: result.state,
+          tablet_state: buildTabletState(tablet, Date.now()),
+        });
+      }
+
+      const tabletEndMatch = subPath.match(/^\/sessions\/(\d+)\/end$/);
+      if (method === 'POST' && tabletEndMatch) {
+        const sessionId = Number(tabletEndMatch[1]);
+        const body = await readJsonBody(req);
+        const session = db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId);
+        if (!session) return sendError(res, 404, '세션을 찾을 수 없습니다.');
+        if (
+          !tablet.allow_switch &&
+          tablet.default_child_id &&
+          session.child_id !== tablet.default_child_id &&
+          session.started_tablet_id !== tablet.id
+        ) {
+          return sendError(res, 403, '이 태블릿에서는 해당 자녀의 세션을 종료할 수 없습니다.');
+        }
+        if (session.status !== 'running') return sendError(res, 409, '이미 종료된 기록입니다.');
+
+        const child = db.prepare('SELECT * FROM children WHERE id = ?').get(session.child_id);
+        if (!child) return sendError(res, 404, '자녀 정보를 찾을 수 없습니다.');
+
+        const result = await endChildSession({
+          child,
+          session,
+          finalCategory: body.category || session.category,
+          finalDetail: String(body.detail ?? session.planned_detail).trim(),
+          tablet,
+        });
+        if (result.error) return sendError(res, result.error.status, result.error.message);
+        return sendJson(res, 200, {
+          ok: true,
+          child_id: child.id,
+          state: result.state,
+          tablet_state: buildTabletState(tablet, Date.now()),
+        });
+      }
+
+      if (method === 'POST' && subPath === '/push/subscribe') {
+        const body = await readJsonBody(req);
+        const ua = req.headers['user-agent'] || '';
+        const defaultNote = tablet.default_child_name ? `기본: ${tablet.default_child_name}` : '공용';
+        const saved = savePushSubscription({
+          role: 'tablet',
+          childId: tablet.default_child_id ?? null,
+          tabletId: tablet.id,
+          actorLabel: `${tablet.name} (${defaultNote})`,
+          subscription: body.subscription,
+          userAgent: ua,
+        });
+        broadcastUpdate(null);
+        return sendJson(res, 200, { ok: true, device: saved });
+      }
+
+      if (method === 'POST' && subPath === '/push/test') {
+        const subs = getPushSubscriptions('tablet', tablet.id);
+        if (subs.length === 0) {
+          return sendError(res, 400, '먼저 이 태블릿에서 알림 허용을 켜주세요.');
+        }
+        const results = await Promise.all(
+          subs.map((sub) =>
+            sendWebPush(sub, {
+              title: `🔔 ${tablet.name} 테스트 알림`,
+              body: `기본(${tablet.default_child_name || '공용'}) 및 공용 사용 시 시간 경고가 이 태블릿으로 울립니다!`,
+              tag: `test-tablet-${tablet.id}`,
+              url: `/t/${tablet.access_token}`,
+              icon: '/icons/child-192.png',
+              badge: '/icons/child-192.png',
+              timestamp: Date.now(),
             })
           )
         );
@@ -729,6 +1005,95 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true, access_token: newToken, overview: buildParentOverview(Date.now()) });
       }
 
+      // Tablet Management (Create, Update, Rotate Token, Delete)
+      if (method === 'POST' && pathname === '/api/parent/tablets') {
+        const body = await readJsonBody(req);
+        const name = String(body.name || '').trim();
+        const deviceType = ['ipad', 'android', 'tablet'].includes(body.device_type) ? body.device_type : 'tablet';
+        const defaultChildId = body.default_child_id != null && body.default_child_id !== '' ? Number(body.default_child_id) : null;
+        const allowSwitch = body.allow_switch === true ? 1 : 0;
+
+        if (!name) return sendError(res, 400, '태블릿 이름을 입력해 주세요.');
+        if (defaultChildId != null) {
+          const ch = db.prepare('SELECT id FROM children WHERE id = ?').get(defaultChildId);
+          if (!ch) return sendError(res, 404, '지정한 기본 자녀 정보를 찾을 수 없습니다.');
+        }
+
+        const maxSort = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM tablets').get().m || 0;
+        const info = db
+          .prepare(
+            `INSERT INTO tablets (name, device_type, access_token, default_child_id, allow_switch, sort_order, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(name, deviceType, generateAccessToken(), defaultChildId, allowSwitch, maxSort + 1, Date.now());
+
+        broadcastUpdate(null);
+        return sendJson(res, 201, {
+          ok: true,
+          tablet: getTabletById(info.lastInsertRowid),
+          overview: buildParentOverview(Date.now()),
+        });
+      }
+
+      const tabletSettingsMatch = pathname.match(/^\/api\/parent\/tablets\/(\d+)$/);
+      if (method === 'PUT' && tabletSettingsMatch) {
+        const tabletId = Number(tabletSettingsMatch[1]);
+        const tablet = getTabletById(tabletId);
+        if (!tablet) return sendError(res, 404, '태블릿 정보를 찾을 수 없습니다.');
+
+        const body = await readJsonBody(req);
+        const name = body.name != null ? String(body.name).trim() : tablet.name;
+        const deviceType =
+          body.device_type != null && ['ipad', 'android', 'tablet'].includes(body.device_type)
+            ? body.device_type
+            : tablet.device_type;
+        const defaultChildId =
+          body.default_child_id !== undefined
+            ? body.default_child_id === null || body.default_child_id === ''
+              ? null
+              : Number(body.default_child_id)
+            : tablet.default_child_id;
+        const allowSwitch = body.allow_switch != null ? (body.allow_switch ? 1 : 0) : tablet.allow_switch;
+
+        if (!name) return sendError(res, 400, '태블릿 이름을 입력해 주세요.');
+        if (defaultChildId != null) {
+          const ch = db.prepare('SELECT id FROM children WHERE id = ?').get(defaultChildId);
+          if (!ch) return sendError(res, 404, '지정한 기본 자녀 정보를 찾을 수 없습니다.');
+        }
+
+        db.prepare(
+          'UPDATE tablets SET name = ?, device_type = ?, default_child_id = ?, allow_switch = ? WHERE id = ?'
+        ).run(name, deviceType, defaultChildId, allowSwitch, tabletId);
+
+        db.prepare("UPDATE push_subscriptions SET child_id = ? WHERE role = 'tablet' AND tablet_id = ?").run(
+          defaultChildId,
+          tabletId
+        );
+
+        broadcastUpdate(null);
+        return sendJson(res, 200, { ok: true, overview: buildParentOverview(Date.now()) });
+      }
+
+      if (method === 'DELETE' && tabletSettingsMatch) {
+        const tabletId = Number(tabletSettingsMatch[1]);
+        const tablet = getTabletById(tabletId);
+        if (!tablet) return sendError(res, 404, '태블릿 정보를 찾을 수 없습니다.');
+        db.prepare('DELETE FROM tablets WHERE id = ?').run(tabletId);
+        broadcastUpdate(null);
+        return sendJson(res, 200, { ok: true, overview: buildParentOverview(Date.now()) });
+      }
+
+      const tabletRotateMatch = pathname.match(/^\/api\/parent\/tablets\/(\d+)\/rotate-token$/);
+      if (method === 'POST' && tabletRotateMatch) {
+        const tabletId = Number(tabletRotateMatch[1]);
+        const tablet = getTabletById(tabletId);
+        if (!tablet) return sendError(res, 404, '태블릿 정보를 찾을 수 없습니다.');
+        const newToken = generateAccessToken();
+        db.prepare('UPDATE tablets SET access_token = ? WHERE id = ?').run(newToken, tabletId);
+        broadcastUpdate(null);
+        return sendJson(res, 200, { ok: true, access_token: newToken, overview: buildParentOverview(Date.now()) });
+      }
+
       // Remote Force-End Session
       const forceEndMatch = pathname.match(/^\/api\/parent\/sessions\/(\d+)\/force-end$/);
       if (method === 'POST' && forceEndMatch) {
@@ -743,18 +1108,21 @@ const server = http.createServer(async (req, res) => {
         const durationSeconds = Math.max(1, Math.floor((now - s.started_at) / 1000));
         const finalCategory = body.category || s.category;
         const finalDetail = String(body.detail ?? (s.planned_detail || '')).trim() || '(부모 원격 종료)';
+        const devSuffix = detectDeviceLabelFromUa(req.headers['user-agent']);
+        const endedDeviceLabel = devSuffix ? `${session.actor} (${devSuffix})` : session.actor;
 
         db.prepare(
           `UPDATE sessions
-           SET final_category = ?, final_detail = ?, ended_at = ?, duration_seconds = ?, status = 'force_ended', ended_by = ?
+           SET final_category = ?, final_detail = ?, ended_at = ?, duration_seconds = ?, status = 'force_ended', ended_by = ?, ended_device_label = ?
            WHERE id = ?`
-        ).run(finalCategory, finalDetail, now, durationSeconds, session.actor, s.id);
+        ).run(finalCategory, finalDetail, now, durationSeconds, session.actor, endedDeviceLabel, s.id);
 
         const updatedSnap = computeChildSnapshot(s.child_id, now);
         await dispatchEventAlerts({
           childId: s.child_id,
           childName: child.name,
           childToken: child.access_token,
+          startedTabletId: s.started_tablet_id || null,
           eventType: 'session_force_ended',
           title: `🛑 ${child.name} 사용 원격 종료 (${session.actor})`,
           body: `${formatDurationKo(durationSeconds)} 사용 처리됨 · 남은 시간 ${formatDurationKo(updatedSnap.week.remaining_seconds)}`,
@@ -1145,6 +1513,39 @@ const server = http.createServer(async (req, res) => {
         appleIconHref: '/icons/child-180.png',
         appleAppTitle: `${child.name} 시간`,
         bootData: { mode: 'child', childToken: child.access_token, childName: child.name },
+      });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(html);
+    }
+
+    const tabletPageMatch = pathname.match(/^\/t\/([^/]+)\/?$/);
+    if (method === 'GET' && tabletPageMatch) {
+      const token = decodeURIComponent(tabletPageMatch[1]);
+      const tablet = getTabletByToken(token);
+      if (!tablet) {
+        const html = renderIndexHtml({
+          title: '잘못된 태블릿 링크',
+          manifestHref: '/manifest-parent.webmanifest',
+          appleIconHref: '/icons/child-180.png',
+          appleAppTitle: '시간관리',
+          bootData: { mode: 'invalid_child' },
+        });
+        res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        return res.end(html);
+      }
+
+      const appleTitle = tablet.default_child_name ? `${tablet.default_child_name} 패드` : tablet.name;
+      const html = renderIndexHtml({
+        title: `${tablet.name} · 시간 관리`,
+        manifestHref: `/t/${tablet.access_token}/manifest.webmanifest`,
+        appleIconHref: '/icons/child-180.png',
+        appleAppTitle: appleTitle,
+        bootData: {
+          mode: 'tablet',
+          tabletToken: tablet.access_token,
+          tabletName: tablet.name,
+          defaultChildId: tablet.default_child_id,
+        },
       });
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
       return res.end(html);

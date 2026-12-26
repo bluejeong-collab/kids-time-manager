@@ -53,16 +53,18 @@ export function mountParentView(root) {
     recordsChildFilter: 'all', // 'all' | childId
     recordsTypeFilter: 'all', // 'all' | 'session' | 'adjust'
     recordsViewMode: 'table', // 'table' | 'grouped'
-    modal: null, // null | { type: 'adjust', childId } | { type: 'holiday', childId } | { type: 'child_settings', childId } | { type: 'sound_test', childId: null }
+    modal: null, // null | { type: 'adjust', childId } | { type: 'holiday', childId } | { type: 'child_settings', childId } | { type: 'sound_test', childId: null } | { type: 'tablet_settings', tabletId }
     adjustDraft: { delta_minutes: 30, sign: 1, reason: '' },
     holidayDraft: { child_ids: [], holiday_date: getTodayKstDateStr(), title: '', bonus_minutes: 60 },
     childSettingsDraft: { name: '', default_weekly_minutes: 240, weekday_allowed: false, apply_to_current_week: true },
+    tabletSettingsDraft: { name: '', device_type: 'tablet', default_child_id: '', allow_switch: false },
     pushStatus: { supported: true, permission: 'default', subscribed: false },
     busy: false,
   };
 
   let eventSource = null;
   let tickTimer = null;
+  let fallbackPollTimer = null;
   let lastPhaseMap = {};
 
   function nowServerMs() {
@@ -184,6 +186,13 @@ export function mountParentView(root) {
       const dot = root.querySelector('[data-conn-dot]');
       if (dot) dot.className = 'live-dot offline';
     };
+  }
+
+  function ensureSseConnected() {
+    if (!ui.auth?.authenticated) return;
+    if (!eventSource || eventSource.readyState === EventSource.CLOSED || !ui.sseConnected) {
+      connectSse();
+    }
   }
 
   function computeSnapLive(snap) {
@@ -454,14 +463,18 @@ export function mountParentView(root) {
         s.category === 'game'
           ? `<span class="badge badge-game">${ICONS.gamepad}<span>게임</span></span>`
           : `<span class="badge badge-media">${ICONS.tv}<span>미디어</span></span>`;
+      const devBadge = s.started_device_label
+        ? `<span class="badge badge-neutral" style="padding:2px 7px; font-size:11px;">${ICONS.tablet}<span>${escapeHtml(s.started_device_label)}</span></span>`
+        : '';
 
       if (isOver) {
         runningBox = `
           <div style="background:var(--danger-soft); border:1.5px solid var(--danger-border); border-radius:14px; padding:12px; margin-bottom:12px;">
-            <div class="flex-between">
-              <div style="display:flex; align-items:center; gap:6px;">
+            <div class="flex-between" style="flex-wrap:wrap; gap:6px;">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                 ${catBadge}
                 <strong style="color:var(--danger); font-size:14px;">${escapeHtml(s.planned_detail)}</strong>
+                ${devBadge}
               </div>
               <button type="button" class="btn btn-xs btn-danger" data-action="force-end" data-session-id="${s.id}" data-child-name="${escapeHtml(child.name)}">
                 원격 종료
@@ -481,10 +494,11 @@ export function mountParentView(root) {
       } else {
         runningBox = `
           <div class="running-panel ${isWarn5 ? 'is-caution' : ''}" style="margin-top:0; margin-bottom:12px;">
-            <div class="flex-between">
-              <div style="display:flex; align-items:center; gap:6px;">
+            <div class="flex-between" style="flex-wrap:wrap; gap:6px;">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                 ${catBadge}
                 <strong style="font-size:13.5px;">${escapeHtml(s.planned_detail)}</strong>
+                ${devBadge}
               </div>
               <button type="button" class="btn btn-xs btn-outline" data-action="force-end" data-session-id="${s.id}" data-child-name="${escapeHtml(child.name)}">
                 원격 종료
@@ -678,6 +692,9 @@ export function mountParentView(root) {
         const isGame = cat === 'game';
         const statusText = sess.status === 'running' ? '진행 중' : over > 0 ? `+${formatSecondsSummary(over)} 초과` : '정상 종료';
         const tone = sess.status === 'running' ? 'accent' : over > 0 ? 'danger' : 'ok';
+        const devStr = sess.started_device_label
+          ? ` · ${sess.started_device_label}${sess.ended_device_label && sess.ended_device_label !== sess.started_device_label && sess.ended_by === 'child' ? `→${sess.ended_device_label}` : ''}`
+          : '';
         allItems.push({
           ts: sess.started_at,
           dayKey: formatKstDateKey(sess.started_at),
@@ -692,7 +709,7 @@ export function mountParentView(root) {
           iconBg: isGame ? 'var(--game-soft)' : 'var(--media-soft)',
           iconFg: isGame ? 'var(--game)' : 'var(--media)',
           detail,
-          subMeta: `예정 ${sess.planned_minutes}분${sess.ended_by && sess.ended_by !== 'child' ? ` · ${sess.ended_by} 종료` : ''}`,
+          subMeta: `예정 ${sess.planned_minutes}분${devStr}${sess.ended_by && sess.ended_by !== 'child' ? ` · ${sess.ended_by} 종료` : ''}`,
           deltaText: sess.status === 'running' ? '사용 중' : `-${formatSecondsSummary(sess.duration_seconds)}`,
           deltaPositive: false,
           usedSeconds: sess.duration_seconds || 0,
@@ -1064,7 +1081,7 @@ export function mountParentView(root) {
         </section>
 
         <section class="card">
-          <h3 style="margin:0 0 6px; font-size:16px; display:flex; align-items:center; gap:7px;">${ICONS.link}<span>자녀 전용 접속 링크 (아이폰 12 미니 설치용)</span></h3>
+          <h3 style="margin:0 0 6px; font-size:16px; display:flex; align-items:center; gap:7px;">${ICONS.link}<span>자녀 폰 전용 접속 링크 (아이폰 12 미니 설치용)</span></h3>
           <p class="helper-text" style="margin-bottom:12px;">
             각 자녀의 아이폰 사파리에서 해당 전용 주소를 열고 <strong>공유 → 홈 화면에 추가</strong>해 주세요.<br />
             스크린 타임 <em>웹 콘텐츠 &gt; 허용된 웹사이트만</em>에는 <strong>${escapeHtml(origin)}</strong>만 등록하면 됩니다.
@@ -1081,6 +1098,47 @@ export function mountParentView(root) {
                         <button type="button" class="btn btn-xs btn-primary" data-action="copy-url" data-url="${escapeHtml(url)}">복사</button>
                         <a href="${escapeHtml(url)}" target="_blank" rel="noopener" class="btn btn-xs btn-outline" style="text-decoration:none;">열기</a>
                         <button type="button" class="btn btn-xs btn-ghost" data-action="rotate-token" data-child-id="${s.child.id}">재발급</button>
+                      </div>
+                    </div>
+                    <div class="mono-link">${escapeHtml(url)}</div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="flex-between" style="margin-bottom:6px; flex-wrap:wrap; gap:8px;">
+            <h3 style="margin:0; font-size:16px; display:flex; align-items:center; gap:7px;">${ICONS.tablet}<span>태블릿 접속 링크 (아이패드 · 안드로이드 패드)</span></h3>
+            <button type="button" class="btn btn-xs btn-outline" data-action="open-tablet-add">+ 태블릿 추가</button>
+          </div>
+          <p class="helper-text" style="margin-bottom:12px;">
+            태블릿은 평소 지정된 자녀 전용으로 동작하며, 필요할 때만 부모가 <strong>공용 전환</strong>을 켜서 함께 쓸 수 있습니다.
+          </p>
+          <div class="list-stack">
+            ${(ui.overview.tablets || [])
+              .map((t) => {
+                const url = `${origin}/t/${t.access_token}`;
+                const typeText = t.device_type === 'ipad' ? 'iPad' : t.device_type === 'android' ? 'Android' : '태블릿';
+                const ownerText = t.default_child_name ? `기본: ${t.default_child_name}` : '미지정';
+                return `
+                  <div style="border:1px solid var(--border); border-radius:12px; padding:12px;">
+                    <div class="flex-between" style="margin-bottom:6px; flex-wrap:wrap; gap:6px;">
+                      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                        <strong>${escapeHtml(t.name)}</strong>
+                        <span class="badge badge-neutral" style="padding:2px 7px; font-size:11px;">${escapeHtml(typeText)}</span>
+                        <span class="badge badge-media" style="padding:2px 7px; font-size:11px;">${escapeHtml(ownerText)}</span>
+                        <span class="badge ${t.allow_switch ? 'badge-ok' : 'badge-neutral'}" style="padding:2px 7px; font-size:11px;">${t.allow_switch ? '공용 켜짐' : '공용 꺼짐'}</span>
+                      </div>
+                      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                        <button type="button" class="btn btn-xs ${t.allow_switch ? 'btn-primary' : 'btn-outline'}" data-action="toggle-tablet-switch" data-tablet-id="${t.id}">
+                          ${t.allow_switch ? '공용 끄기' : '공용 켜기'}
+                        </button>
+                        <button type="button" class="btn btn-xs btn-primary" data-action="copy-url" data-url="${escapeHtml(url)}">복사</button>
+                        <a href="${escapeHtml(url)}" target="_blank" rel="noopener" class="btn btn-xs btn-outline" style="text-decoration:none;">열기</a>
+                        <button type="button" class="btn btn-xs btn-outline" data-action="open-tablet-settings" data-tablet-id="${t.id}">설정</button>
+                        <button type="button" class="btn btn-xs btn-ghost" data-action="rotate-tablet-token" data-tablet-id="${t.id}">재발급</button>
                       </div>
                     </div>
                     <div class="mono-link">${escapeHtml(url)}</div>
@@ -1168,20 +1226,24 @@ export function mountParentView(root) {
               ? '<div class="empty-state">아직 알림을 켠 기기가 없습니다.</div>'
               : `<div class="list-stack">
                   ${push_devices
-                    .map(
-                      (d) => `
+                    .map((d) => {
+                      const roleBadgeCls =
+                        d.role === 'parent' ? 'badge-media' : d.role === 'tablet' ? 'badge-accent' : 'badge-game';
+                      const roleBadgeText =
+                        d.role === 'parent' ? '부모' : d.role === 'tablet' ? '태블릿' : d.child_name || '자녀';
+                      return `
                     <div class="list-item" style="padding:9px 12px; align-items:center;">
                       <div>
                         <div class="list-item-title">
-                          <span class="badge ${d.role === 'parent' ? 'badge-media' : 'badge-game'}">${d.role === 'parent' ? '부모' : escapeHtml(d.child_name || '자녀')}</span>
+                          <span class="badge ${roleBadgeCls}">${escapeHtml(roleBadgeText)}</span>
                           <span>${escapeHtml(d.actor_label || '기기')}</span>
                         </div>
                         <div class="list-item-meta">연결 ${formatKstDateTime(d.last_used_at)}</div>
                       </div>
                       <button type="button" class="btn btn-xs btn-ghost" data-action="delete-push" data-id="${d.id}">해제</button>
                     </div>
-                  `
-                    )
+                  `;
+                    })
                     .join('')}
                 </div>`
           }
@@ -1425,7 +1487,109 @@ export function mountParentView(root) {
       `;
     }
 
+    if (type === 'tablet_settings') {
+      const isEdit = ui.modal?.tabletId != null;
+      const childrenList = ui.overview?.children || [];
+      return `
+        <div class="modal-backdrop" data-action="close-modal-backdrop">
+          <div class="modal-card">
+            <div class="modal-header">
+              <h2 class="modal-title">${isEdit ? '태블릿 설정' : '새 태블릿 추가'}</h2>
+              <button type="button" class="btn btn-xs btn-ghost" data-action="close-modal">닫기</button>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="ts-name-input">태블릿 이름</label>
+              <input type="text" id="ts-name-input" class="input" placeholder="예: 아이패드, 안드로이드 패드" value="${escapeHtml(ui.tabletSettingsDraft.name)}" maxlength="30" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">기기 종류</label>
+              <div class="choice-grid-3">
+                <button type="button" class="choice-card ${ui.tabletSettingsDraft.device_type === 'ipad' ? 'selected-primary' : ''}" data-action="pick-ts-type" data-val="ipad">iPad</button>
+                <button type="button" class="choice-card ${ui.tabletSettingsDraft.device_type === 'android' ? 'selected-primary' : ''}" data-action="pick-ts-type" data-val="android">Android</button>
+                <button type="button" class="choice-card ${ui.tabletSettingsDraft.device_type === 'tablet' ? 'selected-primary' : ''}" data-action="pick-ts-type" data-val="tablet">기타 패드</button>
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label">기본 사용자</label>
+              <div class="choice-grid-3">
+                ${childrenList
+                  .map(
+                    (s) => `
+                  <button type="button" class="choice-card ${String(ui.tabletSettingsDraft.default_child_id) === String(s.child.id) ? 'selected-primary' : ''}" data-action="pick-ts-child" data-val="${s.child.id}">
+                    ${escapeHtml(s.child.name)}
+                  </button>
+                `
+                  )
+                  .join('')}
+                <button type="button" class="choice-card ${!ui.tabletSettingsDraft.default_child_id ? 'selected-primary' : ''}" data-action="pick-ts-child" data-val="">
+                  미지정
+                </button>
+              </div>
+            </div>
+            <div class="form-group">
+              <label style="display:flex; align-items:center; gap:8px; font-weight:650; font-size:14px; cursor:pointer;">
+                <input type="checkbox" id="ts-allow-switch" ${ui.tabletSettingsDraft.allow_switch ? 'checked' : ''} style="width:18px; height:18px;" />
+                공용 전환 허용 (꺼두면 기본 사용자만 사용 가능)
+              </label>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button type="button" class="btn btn-lg btn-primary" data-action="submit-tablet-settings" ${ui.busy ? 'disabled' : ''}>
+                ${isEdit ? '설정 저장하기' : '태블릿 등록하기'}
+              </button>
+              ${
+                isEdit
+                  ? `<button type="button" class="btn btn-lg btn-outline" style="width:auto; padding:0 16px; color:var(--danger); border-color:var(--danger-border);" data-action="delete-tablet" data-tablet-id="${ui.modal.tabletId}">삭제</button>`
+                  : ''
+              }
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     return '';
+  }
+
+  function renderTabletQuickSwitchBar() {
+    const tablets = ui.overview?.tablets || [];
+    if (tablets.length === 0) return '';
+    return `
+      <section class="card tablet-quick-card" aria-label="태블릿 공용 모드 제어">
+        <div class="flex-between" style="margin-bottom: 10px; flex-wrap:wrap; gap:6px;">
+          <div style="display:flex; align-items:center; gap:7px;">
+            ${ICONS.tablet}
+            <strong style="font-size:14.5px;">태블릿 공용 사용</strong>
+          </div>
+          <span class="helper-text" style="margin:0;">평소엔 기본 자녀 전용 · 필요할 때만 켜세요</span>
+        </div>
+        <div class="tablet-quick-grid">
+          ${tablets
+            .map((t) => {
+              const ownerLabel = t.default_child_name ? `기본: ${t.default_child_name}` : '공용 전용';
+              const isOn = Boolean(t.allow_switch);
+              return `
+                <div class="tablet-quick-item">
+                  <div style="min-width:0;">
+                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                      <strong style="font-size:13.5px;">${escapeHtml(t.name)}</strong>
+                      <span class="badge badge-neutral" style="padding:2px 7px; font-size:11px;">${escapeHtml(ownerLabel)}</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn btn-xs ${isOn ? 'btn-primary' : 'btn-outline'}"
+                    data-action="toggle-tablet-switch"
+                    data-tablet-id="${t.id}"
+                  >
+                    ${ICONS.users}<span>${isOn ? '공용 켜짐' : '공용 꺼짐'}</span>
+                  </button>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </section>
+    `;
   }
 
   function render() {
@@ -1529,6 +1693,7 @@ export function mountParentView(root) {
                   : ui.overview.previous_weeks.map(renderChildCardPrevious).join('')
               }
             </div>
+            ${ui.weekMode === 'current' ? renderTabletQuickSwitchBar() : ''}
           `
           : ui.activeTab === 'records'
             ? renderRecordsTab()
@@ -1610,6 +1775,7 @@ export function mountParentView(root) {
         c.classList.toggle('active', parsed >= 1 && Number(c.dataset.val) === parsed);
       });
     } else if (id === 'cs-name-input') ui.childSettingsDraft.name = e.target.value;
+    else if (id === 'ts-name-input') ui.tabletSettingsDraft.name = e.target.value;
     else if (id === 'cs-min-input') {
       const raw = String(e.target.value || '').trim();
       const parsed = raw === '' ? -1 : Math.max(0, Math.floor(Number(raw) || 0));
@@ -1628,6 +1794,7 @@ export function mountParentView(root) {
   root.addEventListener('change', (e) => {
     if (e.target.id === 'cs-apply-week') ui.childSettingsDraft.apply_to_current_week = e.target.checked;
     else if (e.target.id === 'cs-weekday-allowed') ui.childSettingsDraft.weekday_allowed = e.target.checked;
+    else if (e.target.id === 'ts-allow-switch') ui.tabletSettingsDraft.allow_switch = e.target.checked;
   });
 
   root.addEventListener('click', async (e) => {
@@ -1945,6 +2112,130 @@ export function mountParentView(root) {
       return;
     }
 
+    if (action === 'toggle-tablet-switch') {
+      const tid = Number(btn.dataset.tabletId);
+      const t = ui.overview?.tablets?.find((x) => x.id === tid);
+      if (!t) return;
+      try {
+        const res = await apiFetch(`/api/parent/tablets/${tid}`, {
+          method: 'PUT',
+          body: { allow_switch: !t.allow_switch },
+        });
+        ui.overview = res.overview;
+        showToast(
+          !t.allow_switch
+            ? `${t.name} 공용 모드를 켰습니다. 이제 다른 자녀도 선택해 사용할 수 있어요.`
+            : `${t.name} 공용 모드를 껐습니다. 기본 자녀 전용으로 잠겼습니다.`
+        );
+        render();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    if (action === 'open-tablet-settings') {
+      const tid = Number(btn.dataset.tabletId);
+      const t = ui.overview?.tablets?.find((x) => x.id === tid);
+      if (!t) return;
+      ui.tabletSettingsDraft = {
+        name: t.name,
+        device_type: t.device_type || 'tablet',
+        default_child_id: t.default_child_id ? String(t.default_child_id) : '',
+        allow_switch: Boolean(t.allow_switch),
+      };
+      ui.modal = { type: 'tablet_settings', tabletId: tid };
+      render();
+      return;
+    }
+
+    if (action === 'open-tablet-add') {
+      ui.tabletSettingsDraft = {
+        name: '',
+        device_type: 'tablet',
+        default_child_id: ui.overview?.children?.[0]?.child?.id ? String(ui.overview.children[0].child.id) : '',
+        allow_switch: false,
+      };
+      ui.modal = { type: 'tablet_settings', tabletId: null };
+      render();
+      return;
+    }
+
+    if (action === 'pick-ts-type') {
+      ui.tabletSettingsDraft.device_type = btn.dataset.val;
+      render();
+      return;
+    }
+
+    if (action === 'pick-ts-child') {
+      ui.tabletSettingsDraft.default_child_id = btn.dataset.val;
+      render();
+      return;
+    }
+
+    if (action === 'submit-tablet-settings') {
+      const name = String(root.querySelector('#ts-name-input')?.value ?? ui.tabletSettingsDraft.name).trim();
+      const allowSwitch = Boolean(root.querySelector('#ts-allow-switch')?.checked);
+      const defChild = ui.tabletSettingsDraft.default_child_id ? Number(ui.tabletSettingsDraft.default_child_id) : null;
+      if (!name) return showToast('태블릿 이름을 입력해 주세요.', true);
+
+      ui.busy = true;
+      render();
+      try {
+        const isEdit = ui.modal?.tabletId != null;
+        const res = await apiFetch(isEdit ? `/api/parent/tablets/${ui.modal.tabletId}` : '/api/parent/tablets', {
+          method: isEdit ? 'PUT' : 'POST',
+          body: {
+            name,
+            device_type: ui.tabletSettingsDraft.device_type,
+            default_child_id: defChild,
+            allow_switch: allowSwitch,
+          },
+        });
+        ui.overview = res.overview;
+        ui.modal = null;
+        showToast(isEdit ? '태블릿 설정을 저장했습니다.' : '새 태블릿을 추가했습니다.');
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        ui.busy = false;
+        render();
+      }
+      return;
+    }
+
+    if (action === 'delete-tablet') {
+      const tid = Number(btn.dataset.tabletId);
+      const t = ui.overview?.tablets?.find((x) => x.id === tid);
+      if (!t || !confirm(`'${t.name}' 태블릿 등록을 삭제할까요? 해당 접속 링크는 즉시 무효화됩니다.`)) return;
+      try {
+        const res = await apiFetch(`/api/parent/tablets/${tid}`, { method: 'DELETE' });
+        ui.overview = res.overview;
+        ui.modal = null;
+        showToast('태블릿을 삭제했습니다.');
+        render();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    if (action === 'rotate-tablet-token') {
+      if (!confirm('기존 태블릿 접속 링크는 즉시 무효화됩니다. 새 링크를 발급할까요?')) return;
+      try {
+        const res = await apiFetch(`/api/parent/tablets/${btn.dataset.tabletId}/rotate-token`, {
+          method: 'POST',
+          body: {},
+        });
+        ui.overview = res.overview;
+        showToast('새 태블릿 링크가 발급되었습니다.');
+        render();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
     if (action === 'pick-overtime-interval') {
       const inp = root.querySelector('#overtime-interval-input');
       if (inp) inp.value = btn.dataset.val;
@@ -2144,6 +2435,12 @@ export function mountParentView(root) {
   ensureServiceWorker();
   refreshAuthAndData();
   tickTimer = setInterval(tickLiveTimers, 1000);
+  fallbackPollTimer = setInterval(() => {
+    if (ui.auth?.authenticated && !ui.sseConnected && document.visibilityState === 'visible') {
+      loadOverview();
+      ensureSseConnected();
+    }
+  }, 30_000);
 
   const closeSse = () => {
     if (eventSource) {
@@ -2151,19 +2448,33 @@ export function mountParentView(root) {
       eventSource = null;
     }
   };
-  window.addEventListener('beforeunload', closeSse);
-  window.addEventListener('pagehide', closeSse);
-
-  document.addEventListener('visibilitychange', () => {
+  const onWake = () => {
     if (document.visibilityState === 'visible' && ui.auth?.authenticated) {
       loadOverview();
+      ensureSseConnected();
     }
-  });
+  };
+  const onOnline = () => {
+    if (ui.auth?.authenticated) {
+      loadOverview();
+      ensureSseConnected();
+    }
+  };
+
+  window.addEventListener('beforeunload', closeSse);
+  window.addEventListener('pagehide', closeSse);
+  window.addEventListener('focus', onWake);
+  window.addEventListener('online', onOnline);
+  document.addEventListener('visibilitychange', onWake);
 
   return () => {
     clearInterval(tickTimer);
+    clearInterval(fallbackPollTimer);
     closeSse();
     window.removeEventListener('beforeunload', closeSse);
     window.removeEventListener('pagehide', closeSse);
+    window.removeEventListener('focus', onWake);
+    window.removeEventListener('online', onOnline);
+    document.removeEventListener('visibilitychange', onWake);
   };
 }

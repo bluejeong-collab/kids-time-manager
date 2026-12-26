@@ -1,5 +1,6 @@
 import { mountChildView } from './views/childView.js';
 import { mountParentView } from './views/parentView.js';
+import { mountTabletView } from './views/tabletView.js';
 import { ensureServiceWorker } from './utils/api.js';
 import { initTheme } from './utils/theme.js';
 
@@ -13,6 +14,8 @@ if (boot.mode === 'parent') {
   mountParentView(root);
 } else if (boot.mode === 'child' && boot.childToken) {
   mountChildView(root, boot.childToken);
+} else if (boot.mode === 'tablet' && boot.tabletToken) {
+  mountTabletView(root, boot.tabletToken);
 } else if (boot.mode === 'invalid_child') {
   root.className = 'app-shell child-shell';
   root.innerHTML = `

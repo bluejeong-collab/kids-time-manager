@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ktm-test-'));
 process.env.DATA_DIR = tmpDir;
@@ -733,3 +735,348 @@ describe('HTTP Authorization, Session Lifecycle, Pre-warnings, Overtime, & Carry
     }
   });
 });
+
+describe('Tablet Mode, Shared Switching Toggle, Cross-Device Sync & Push Routing', () => {
+  let parentCookie = '';
+  let childJiwoo = null;
+  let childJunwoo = null;
+  let ipad = null;
+  let androidPad = null;
+
+  before(async () => {
+    const login = await api('/api/parent/auth/login-pin', {
+      method: 'POST',
+      body: { pin: '1234', actor_name: '아빠' },
+    });
+    assert.equal(login.status, 200);
+    parentCookie = login.headers.get('set-cookie').split(';')[0];
+
+    const overview = await api('/api/parent/overview', { cookie: parentCookie });
+    assert.equal(overview.status, 200);
+
+    childJiwoo = overview.json.children.find((s) => s.child.name === '정지우').child;
+    childJunwoo = overview.json.children.find((s) => s.child.name === '정준우').child;
+    ipad = overview.json.tablets.find((t) => t.device_type === 'ipad');
+    androidPad = overview.json.tablets.find((t) => t.device_type === 'android');
+
+    // Ensure both children can start sessions regardless of day of week during tests
+    await api(`/api/parent/children/${childJiwoo.id}/settings`, {
+      method: 'PUT',
+      cookie: parentCookie,
+      body: { weekday_allowed: true },
+    });
+    await api(`/api/parent/children/${childJunwoo.id}/settings`, {
+      method: 'PUT',
+      cookie: parentCookie,
+      body: { weekday_allowed: true },
+    });
+  });
+
+  test('seeds iPad for 정준우 and Android Pad for 정지우 with shared mode OFF by default', async () => {
+    assert.ok(ipad, '아이패드 should be seeded');
+    assert.ok(androidPad, '안드로이드 패드 should be seeded');
+    assert.equal(ipad.default_child_id, childJunwoo.id);
+    assert.equal(ipad.allow_switch, false);
+    assert.equal(androidPad.default_child_id, childJiwoo.id);
+    assert.equal(androidPad.allow_switch, false);
+
+    const htmlRes = await fetch(`${baseUrl}/t/${ipad.access_token}`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.ok(html.includes('"mode":"tablet"'));
+    assert.ok(!html.includes('__APPLE_ICON_HREF__'));
+
+    const manifestRes = await api(`/t/${ipad.access_token}/manifest.webmanifest`);
+    assert.equal(manifestRes.status, 200);
+    assert.equal(manifestRes.json.orientation, 'any');
+    assert.equal(manifestRes.json.scope, `/t/${ipad.access_token}`);
+  });
+
+  test('locked tablet restricts to default owner & syncs start on tablet -> end on phone', async () => {
+    const ipadState = await api(`/api/tablet/${ipad.access_token}/state`);
+    assert.equal(ipadState.status, 200);
+    assert.equal(ipadState.json.tablet.allow_switch, false);
+    assert.equal(ipadState.json.children.length, 1);
+    assert.equal(ipadState.json.children[0].child.id, childJunwoo.id);
+
+    // Other child cannot start while shared switch is OFF
+    const forbidden = await api(`/api/tablet/${ipad.access_token}/sessions/start`, {
+      method: 'POST',
+      body: {
+        child_id: childJiwoo.id,
+        category: 'game',
+        planned_minutes: 20,
+        planned_detail: '몰래 게임',
+      },
+    });
+    assert.equal(forbidden.status, 403);
+
+    // Default owner (정준우) starts on iPad
+    const started = await api(`/api/tablet/${ipad.access_token}/sessions/start`, {
+      method: 'POST',
+      body: {
+        child_id: childJunwoo.id,
+        category: 'media',
+        planned_minutes: 25,
+        planned_detail: '아이패드 유튜브',
+      },
+    });
+    assert.equal(started.status, 201);
+    const active = started.json.state.active_session;
+    assert.equal(active.started_tablet_id, ipad.id);
+    assert.equal(active.started_device_label, '아이패드');
+
+    // Phone endpoint immediately sees the iPad-started active session
+    const phoneState = await api(`/api/child/${childJunwoo.access_token}/state`);
+    assert.equal(phoneState.status, 200);
+    assert.equal(phoneState.json.active_session.id, active.id);
+    assert.equal(phoneState.json.active_session.started_device_label, '아이패드');
+
+    // Child stops the session from their phone (iPhone)
+    const phoneEnded = await api(`/api/child/${childJunwoo.access_token}/sessions/${active.id}/end`, {
+      method: 'POST',
+      body: {
+        category: 'media',
+        detail: '아이패드 유튜브 시청 완료',
+        device_label: 'iPhone',
+      },
+    });
+    assert.equal(phoneEnded.status, 200);
+    assert.equal(phoneEnded.json.state.active_session, null);
+    const endedRecord = phoneEnded.json.state.sessions.find((s) => s.id === active.id);
+    assert.equal(endedRecord.started_device_label, '아이패드');
+    assert.equal(endedRecord.ended_device_label, 'iPhone');
+
+    // iPad reflects session ended
+    const ipadAfter = await api(`/api/tablet/${ipad.access_token}/state`);
+    assert.equal(ipadAfter.json.children[0].active_session, null);
+  });
+
+  test('parent toggles shared mode ON, guest uses tablet with push routing, & mid-session lock-back works', async () => {
+    // Enable shared switching on iPad
+    const enableSwitch = await api(`/api/parent/tablets/${ipad.id}`, {
+      method: 'PUT',
+      cookie: parentCookie,
+      body: { allow_switch: true },
+    });
+    assert.equal(enableSwitch.status, 200);
+
+    const ipadShared = await api(`/api/tablet/${ipad.access_token}/state`);
+    assert.equal(ipadShared.json.tablet.allow_switch, true);
+    assert.equal(ipadShared.json.children.length, 2);
+    assert.equal(ipadShared.json.children[0].child.id, childJunwoo.id); // default child first
+
+    // Register push subscriptions: iPad (tablet), Jiwoo phone (child), Junwoo phone (child)
+    const makeFakeSub = (slug) => ({
+      endpoint: `https://push.example.test/${slug}`,
+      keys: {
+        p256dh: crypto.randomBytes(65).toString('base64url'),
+        auth: crypto.randomBytes(16).toString('base64url'),
+      },
+    });
+
+    const ipadPush = await api(`/api/tablet/${ipad.access_token}/push/subscribe`, {
+      method: 'POST',
+      body: { subscription: makeFakeSub('ipad-tablet') },
+    });
+    assert.equal(ipadPush.status, 200);
+    assert.equal(ipadPush.json.device.role, 'tablet');
+
+    const jiwooPhonePush = await api(`/api/child/${childJiwoo.access_token}/push/subscribe`, {
+      method: 'POST',
+      body: { subscription: makeFakeSub('jiwoo-iphone'), device_label: 'iPhone' },
+    });
+    assert.equal(jiwooPhonePush.status, 200);
+    assert.equal(jiwooPhonePush.json.device.actor_label, '정지우 (iPhone)');
+
+    const junwooPhonePush = await api(`/api/child/${childJunwoo.access_token}/push/subscribe`, {
+      method: 'POST',
+      body: { subscription: makeFakeSub('junwoo-iphone'), device_label: 'iPhone' },
+    });
+    assert.equal(junwooPhonePush.status, 200);
+
+    // Guest (정지우) starts a session on iPad
+    const guestStart = await api(`/api/tablet/${ipad.access_token}/sessions/start`, {
+      method: 'POST',
+      body: {
+        child_id: childJiwoo.id,
+        category: 'game',
+        planned_minutes: 15,
+        planned_detail: '아이패드 공용 게임',
+      },
+    });
+    assert.equal(guestStart.status, 201);
+    const guestSessionId = guestStart.json.state.active_session.id;
+
+    // Alert routing for Jiwoo's iPad session should hit Jiwoo's iPhone + iPad, NOT Junwoo's iPhone
+    const targetsForJiwooOnIpad = dbMod.getTargetPushSubscriptionsForChildAlert(childJiwoo.id, ipad.id);
+    const targetEndpoints = targetsForJiwooOnIpad.map((s) => s.endpoint);
+    assert.ok(targetEndpoints.includes('https://push.example.test/jiwoo-iphone'));
+    assert.ok(targetEndpoints.includes('https://push.example.test/ipad-tablet'));
+    assert.ok(!targetEndpoints.includes('https://push.example.test/junwoo-iphone'));
+
+    // Alert routing for Junwoo (say an adjustment or phone session) must NOT disturb iPad while Jiwoo is actively using iPad
+    const targetsForJunwoo = dbMod.getTargetPushSubscriptionsForChildAlert(childJunwoo.id, null);
+    const junwooEndpoints = targetsForJunwoo.map((s) => s.endpoint);
+    assert.ok(junwooEndpoints.includes('https://push.example.test/junwoo-iphone'));
+    assert.ok(!junwooEndpoints.includes('https://push.example.test/ipad-tablet'));
+
+    // Parent turns shared mode OFF mid-session
+    const disableSwitch = await api(`/api/parent/tablets/${ipad.id}`, {
+      method: 'PUT',
+      cookie: parentCookie,
+      body: { allow_switch: false },
+    });
+    assert.equal(disableSwitch.status, 200);
+
+    // In-progress session on iPad stays visible and endable from iPad
+    const midState = await api(`/api/tablet/${ipad.access_token}/state`);
+    assert.equal(midState.json.active_on_this_tablet_child_id, childJiwoo.id);
+    assert.equal(midState.json.children.length, 2);
+
+    const guestEnd = await api(`/api/tablet/${ipad.access_token}/sessions/${guestSessionId}/end`, {
+      method: 'POST',
+      body: { category: 'game', detail: '아이패드 공용 종료' },
+    });
+    assert.equal(guestEnd.status, 200);
+
+    // Once ended, iPad locks back to 정준우 only
+    const lockedAfter = await api(`/api/tablet/${ipad.access_token}/state`);
+    assert.equal(lockedAfter.json.children.length, 1);
+    assert.equal(lockedAfter.json.children[0].child.id, childJunwoo.id);
+
+    // Clean up push rows added in this test
+    dbMod.db.prepare('DELETE FROM push_subscriptions').run();
+  });
+
+  test('parent can create, rotate token, and delete extra tablet & legacy DB migrates cleanly', async () => {
+    const created = await api('/api/parent/tablets', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        name: '거실 공용 패드',
+        device_type: 'tablet',
+        default_child_id: childJiwoo.id,
+      },
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.json.tablet.allow_switch, 0);
+    const extraId = created.json.tablet.id;
+    const oldToken = created.json.tablet.access_token;
+
+    const rotated = await api(`/api/parent/tablets/${extraId}/rotate-token`, {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {},
+    });
+    assert.equal(rotated.status, 200);
+    const newToken = rotated.json.access_token;
+    assert.notEqual(newToken, oldToken);
+
+    const oldCheck = await api(`/api/tablet/${oldToken}/state`);
+    assert.equal(oldCheck.status, 404);
+    const newCheck = await api(`/api/tablet/${newToken}/state`);
+    assert.equal(newCheck.status, 200);
+
+    const deleted = await api(`/api/parent/tablets/${extraId}`, {
+      method: 'DELETE',
+      cookie: parentCookie,
+    });
+    assert.equal(deleted.status, 200);
+
+    // Simulate legacy NAS SQLite DB (without tablets table or tablet push role) & verify safe migration
+    const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ktm-legacy-'));
+    try {
+      const legacyDb = new DatabaseSync(path.join(legacyDir, 'app.db'));
+      legacyDb.exec(`
+        CREATE TABLE settings (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          parent_pin_hash TEXT NOT NULL,
+          pin_is_default INTEGER NOT NULL DEFAULT 1,
+          overtime_interval_minutes INTEGER NOT NULL DEFAULT 5,
+          ha_webhook_url TEXT NOT NULL DEFAULT '',
+          ha_webhook_enabled INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL
+        );
+        INSERT INTO settings VALUES (1, 'salt:hash', 0, 5, '', 0, 1000);
+        CREATE TABLE children (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          access_token TEXT NOT NULL UNIQUE,
+          default_weekly_minutes INTEGER NOT NULL DEFAULT 240,
+          weekday_allowed INTEGER NOT NULL DEFAULT 0,
+          avatar_color TEXT NOT NULL DEFAULT '#2563EB',
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL
+        );
+        INSERT INTO children (name, access_token, created_at) VALUES ('정지우', 'tok1', 1000), ('정준우', 'tok2', 1000);
+        CREATE TABLE sessions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          child_id INTEGER NOT NULL,
+          week_start TEXT NOT NULL,
+          category TEXT NOT NULL,
+          planned_minutes INTEGER NOT NULL,
+          planned_detail TEXT NOT NULL DEFAULT '',
+          final_category TEXT,
+          final_detail TEXT,
+          started_at INTEGER NOT NULL,
+          planned_end_at INTEGER NOT NULL,
+          ended_at INTEGER,
+          duration_seconds INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'running',
+          ended_by TEXT,
+          notified_start INTEGER NOT NULL DEFAULT 0,
+          notified_warn_10 INTEGER NOT NULL DEFAULT 0,
+          notified_warn_5 INTEGER NOT NULL DEFAULT 0,
+          notified_due INTEGER NOT NULL DEFAULT 0,
+          last_overtime_bucket INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE push_subscriptions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          role TEXT NOT NULL CHECK (role IN ('parent', 'child')),
+          child_id INTEGER REFERENCES children(id) ON DELETE CASCADE,
+          actor_label TEXT NOT NULL DEFAULT '',
+          endpoint TEXT NOT NULL UNIQUE,
+          p256dh TEXT NOT NULL,
+          auth TEXT NOT NULL,
+          user_agent TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL,
+          last_used_at INTEGER NOT NULL
+        );
+        INSERT INTO push_subscriptions (role, child_id, actor_label, endpoint, p256dh, auth, user_agent, created_at, last_used_at)
+        VALUES ('parent', NULL, '아빠 (Android)', 'https://push.legacy.test/1', 'p', 'a', 'ua', 1000, 1000);
+      `);
+      legacyDb.close();
+
+      const out = execFileSync(
+        process.execPath,
+        [
+          '--no-warnings',
+          '--input-type=module',
+          '-e',
+          `import * as dbMod from './server/db.js';
+           dbMod.initSchema();
+           const subs = dbMod.getPushSubscriptions();
+           const tabs = dbMod.getAllTablets();
+           console.log(JSON.stringify({ subsCount: subs.length, actor: subs[0]?.actor_label, tablets: tabs.map(t => ({ name: t.name, owner: t.default_child_name, allow: t.allow_switch })) }));
+           dbMod.db.close();`,
+        ],
+        {
+          cwd: path.resolve(process.cwd()),
+          env: { ...process.env, DATA_DIR: legacyDir, NODE_ENV: 'test' },
+          encoding: 'utf8',
+        }
+      );
+
+      const migrated = JSON.parse(out.trim());
+      assert.equal(migrated.subsCount, 1);
+      assert.equal(migrated.actor, '아빠 (Android)');
+      assert.equal(migrated.tablets.length, 2);
+      assert.deepEqual(migrated.tablets[0], { name: '아이패드', owner: '정준우', allow: 0 });
+      assert.deepEqual(migrated.tablets[1], { name: '안드로이드 패드', owner: '정지우', allow: 0 });
+    } finally {
+      fs.rmSync(legacyDir, { recursive: true, force: true });
+    }
+  });
+});
+

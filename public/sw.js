@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ktm-assets-v5';
+const CACHE_NAME = 'ktm-assets-v6';
 const STATIC_ASSETS = [
   '/src/styles/app.css',
   '/icons/parent-180.png',
@@ -91,14 +91,17 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const targetUrl = event.notification.data?.url || '/';
+  const targetObj = new URL(targetUrl, self.location.origin);
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clientList) => {
       for (const client of clientList) {
         if ('focus' in client) {
-          const clientPath = new URL(client.url).pathname;
-          if (clientPath === targetUrl || targetUrl === '/') {
-            return client.focus();
+          const clientObj = new URL(client.url);
+          if (clientObj.pathname === targetObj.pathname || targetObj.pathname === '/') {
+            await client.focus();
+            client.postMessage({ type: 'KTM_OPEN_URL', url: targetUrl });
+            return client;
           }
         }
       }

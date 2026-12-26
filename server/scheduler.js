@@ -178,6 +178,7 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
           childId: s.child_id,
           childName: s.child_name,
           childToken: s.child_token,
+          startedTabletId: s.started_tablet_id || null,
           eventType: 'overtime_reached',
           title: `⚠️ ${s.child_name} · 시간 종료 경고 (${endKst.hhmm})`,
           body: `${catLabel}(${s.planned_minutes}분) 예정 시간이 끝났습니다. (${overLabel}) 지금 사용을 종료하세요.`,
@@ -192,6 +193,7 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
             elapsed_seconds: elapsedSeconds,
             overtime_seconds: overtimeSeconds,
             weekly_remaining_minutes: weeklyRemainingMin,
+            started_device: s.started_device_label || undefined,
           },
         });
       } else if (bucket >= 1 && bucket > (s.last_overtime_bucket || 0)) {
@@ -204,6 +206,7 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
           childId: s.child_id,
           childName: s.child_name,
           childToken: s.child_token,
+          startedTabletId: s.started_tablet_id || null,
           eventType: 'overtime_repeat',
           title: `🚨 ${s.child_name} · 초과 ${overMinutes}분 (${endKst.hhmm} 종료)`,
           body: `예정 시간(${s.planned_minutes}분, ${endKst.hhmm} 종료)보다 ${formatMinutesKo(overMinutes)} 초과했습니다. 총 ${totalMinutes}분 경과.`,
@@ -219,6 +222,7 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
             overtime_seconds: overtimeSeconds,
             overtime_minutes: overMinutes,
             weekly_remaining_minutes: weeklyRemainingMin,
+            started_device: s.started_device_label || undefined,
           },
         });
       }
@@ -235,6 +239,7 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
         childId: s.child_id,
         childName: s.child_name,
         childToken: s.child_token,
+        startedTabletId: s.started_tablet_id || null,
         eventType: 'warning_5m',
         title: `⏰ ${s.child_name} · 약 ${leftMin}분 전 (${endKst.hhmm} 종료)`,
         body: `${catLabel}(${s.planned_minutes}분) 종료 약 ${leftMin}분 전입니다. ${endKst.hhmm}에 종료 예정이니 마무리하세요.`,
@@ -248,6 +253,7 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
           sent_time_kst: sentKst.hhmm,
           remaining_planned_seconds: remainingPlannedSeconds,
           weekly_remaining_minutes: weeklyRemainingMin,
+          started_device: s.started_device_label || undefined,
         },
       });
       continue;
@@ -263,6 +269,7 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
         childId: s.child_id,
         childName: s.child_name,
         childToken: s.child_token,
+        startedTabletId: s.started_tablet_id || null,
         eventType: 'warning_10m',
         title: `🔔 ${s.child_name} · 약 ${leftMin}분 전 (${endKst.hhmm} 종료)`,
         body: `${catLabel}(${s.planned_minutes}분) 종료 약 ${leftMin}분 전입니다. ${endKst.hhmm}에 종료 예정입니다.`,
@@ -276,6 +283,7 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
           sent_time_kst: sentKst.hhmm,
           remaining_planned_seconds: remainingPlannedSeconds,
           weekly_remaining_minutes: weeklyRemainingMin,
+          started_device: s.started_device_label || undefined,
         },
       });
     }

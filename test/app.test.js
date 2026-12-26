@@ -2163,6 +2163,50 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.ok(fbDiag);
     assert.equal(fbDiag.fallbackUsed, true);
   });
-});
 
+  test('supports 4 distinct design styles, legacy migration, and SVG dot-matrix clocks', async () => {
+    const themeJs = await import('../src/utils/theme.js');
+    const dotJs = await import('../src/utils/dotMatrix.js');
+
+    assert.deepEqual(
+      themeJs.DESIGN_STYLES.map((s) => s.id),
+      ['liquid', 'puck', 'pop', 'dot']
+    );
+    assert.equal(themeJs.normalizeDesignStyle('linear'), 'puck');
+    assert.equal(themeJs.normalizeDesignStyle('fintech'), 'pop');
+    assert.equal(themeJs.normalizeDesignStyle('liquid'), 'liquid');
+    assert.equal(themeJs.normalizeDesignStyle('dot'), 'dot');
+    assert.equal(themeJs.normalizeDesignStyle('unknown-style'), 'liquid');
+
+    assert.equal(themeJs.getThemeColorMetaValue('puck', 'light'), '#e4e7ec');
+    assert.equal(themeJs.getThemeColorMetaValue('pop', 'light'), '#fffbeb');
+    assert.equal(themeJs.getThemeColorMetaValue('dot', 'light'), '#faf2e0');
+    assert.equal(themeJs.getThemeColorMetaValue('dot', 'dark'), '#171412');
+
+    const pickerHtml = themeJs.renderDesignStylePicker('dot');
+    assert.ok(pickerHtml.includes('data-val="liquid"'));
+    assert.ok(pickerHtml.includes('data-val="puck"'));
+    assert.ok(pickerHtml.includes('data-val="pop"'));
+    assert.ok(pickerHtml.includes('style-option-card is-preview-dot active'));
+
+    // Safe sanitization + crisp SVG circle matrix
+    assert.equal(dotJs.sanitizeDotClockText('42:15'), '42:15');
+    assert.equal(dotJs.sanitizeDotClockText('<script>12'), '::::::::12');
+    const svgHtml = dotJs.renderDotClockMarkup('42:15', {
+      size: 'lg',
+      liveAttr: 'data-live-dot="weekly-remaining-clock"',
+    });
+    assert.ok(svgHtml.includes('data-live-dot="weekly-remaining-clock"'));
+    assert.ok(svgHtml.includes('data-dot-val="42:15"'));
+    assert.ok(svgHtml.includes('dot-clock-svg dot-clock-lg'));
+    assert.ok(svgHtml.includes('dot-px-on'));
+    assert.ok(svgHtml.includes('dot-px-accent'));
+    assert.ok(svgHtml.includes('dot-px-off'));
+
+    const indexHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
+    const swCode = fs.readFileSync(path.join(process.cwd(), 'public', 'sw.js'), 'utf8');
+    assert.ok(indexHtml.includes('/src/styles/app.css?v=17'));
+    assert.ok(swCode.includes("ktm-assets-v17"));
+  });
+});
 

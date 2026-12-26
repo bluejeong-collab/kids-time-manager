@@ -36,11 +36,13 @@ import {
   getColorModePreference,
   getResolvedColorScheme,
   toggleQuickDarkLight,
+  renderDesignStylePicker,
 } from '../utils/theme.js';
+import { renderDotClockMarkup, updateDotClockBoard } from '../utils/dotMatrix.js';
 import { ICONS } from '../utils/icons.js';
 
 export function mountParentView(root) {
-  root.className = 'app-shell';
+  root.className = 'app-shell parent-shell';
 
   const ui = {
     auth: null, // { authenticated, actor, pin_is_default, passkey_count }
@@ -293,12 +295,30 @@ export function mountParentView(root) {
       };
 
       setEl('weekly-remaining', formatSecondsSummary(m.remainingWeeklySec));
+      setEl('weekly-remaining-clock', formatClock(m.remainingWeeklySec));
       setEl('weekly-used', formatSecondsSummary(m.totalUsedSec));
       setEl('session-elapsed', formatClock(m.activeElapsed));
       setEl('session-planned-left', formatClock(Math.max(0, m.remainingPlanned)));
       setEl('session-grace-left', formatClock(m.graceRemainingSec));
       setEl('session-overtime', `+${formatClock(m.overtimeSec)}`);
       setEl('banner-overtime', `+${formatClock(m.overtimeSec)}`);
+
+      updateDotClockBoard(
+        root.querySelector(`[data-parent-live-dot="${cid}-weekly-remaining-clock"]`),
+        formatClock(m.remainingWeeklySec)
+      );
+      updateDotClockBoard(
+        root.querySelector(`[data-parent-live-dot="${cid}-session-planned-left"]`),
+        formatClock(Math.max(0, m.remainingPlanned))
+      );
+      updateDotClockBoard(
+        root.querySelector(`[data-parent-live-dot="${cid}-session-grace-left"]`),
+        formatClock(m.graceRemainingSec)
+      );
+      updateDotClockBoard(
+        root.querySelector(`[data-parent-live-dot="${cid}-session-overtime"]`),
+        `+${formatClock(m.overtimeSec)}`
+      );
 
       const bar = root.querySelector(`[data-parent-live="${cid}-progress"]`);
       if (bar && m.totalAllowedSec > 0) {
@@ -543,8 +563,12 @@ export function mountParentView(root) {
             </div>
             <div class="flex-between" style="margin-top:8px;">
               <span style="font-size:12.5px; color:var(--danger);">예정 ${s.planned_minutes}분 (${formatKstTime(s.planned_end_at)} 종료 예정)</span>
-              <span class="tabular" style="font-size:20px; font-weight:850; color:var(--danger);" data-parent-live="${cid}-session-overtime">
-                +${formatClock(m.overtimeSec)}
+              <span class="dot-clock-pair">
+                <span class="tabular dot-clock-text" style="font-size:20px; font-weight:850; color:var(--danger);" data-parent-live="${cid}-session-overtime">+${formatClock(m.overtimeSec)}</span>
+                ${renderDotClockMarkup(`+${formatClock(m.overtimeSec)}`, {
+                  size: 'sm',
+                  liveAttr: `data-parent-live-dot="${cid}-session-overtime"`,
+                })}
               </span>
             </div>
             <div class="helper-text" style="color:var(--danger); margin-top:2px;">
@@ -567,8 +591,13 @@ export function mountParentView(root) {
             </div>
             <div class="flex-between" style="margin-top:8px;">
               <span class="helper-text" style="margin:0; color:var(--warn-ink);">예정 ${s.planned_minutes}분 종료 · 1분 내 종료 시 정상</span>
-              <span class="tabular" style="font-size:18px; font-weight:800; color:var(--warn);">
-                유예 <span data-parent-live="${cid}-session-grace-left">${formatClock(m.graceRemainingSec)}</span>
+              <span class="tabular dot-clock-pair" style="font-size:18px; font-weight:800; color:var(--warn);">
+                <span class="dot-clock-prefix">유예</span>
+                <span class="dot-clock-text" data-parent-live="${cid}-session-grace-left">${formatClock(m.graceRemainingSec)}</span>
+                ${renderDotClockMarkup(formatClock(m.graceRemainingSec), {
+                  size: 'sm',
+                  liveAttr: `data-parent-live-dot="${cid}-session-grace-left"`,
+                })}
               </span>
             </div>
             <div class="helper-text" style="margin-top:2px;">
@@ -591,8 +620,13 @@ export function mountParentView(root) {
             </div>
             <div class="flex-between" style="margin-top:8px;">
               <span class="helper-text" style="margin:0;">목표 ${s.planned_minutes}분 (종료 ${formatKstTime(s.planned_end_at)})</span>
-              <span class="tabular" style="font-size:18px; font-weight:800;">
-                남은 <span data-parent-live="${cid}-session-planned-left">${formatClock(Math.max(0, m.remainingPlanned))}</span>
+              <span class="tabular dot-clock-pair" style="font-size:18px; font-weight:800;">
+                <span class="dot-clock-prefix">남은</span>
+                <span class="dot-clock-text" data-parent-live="${cid}-session-planned-left">${formatClock(Math.max(0, m.remainingPlanned))}</span>
+                ${renderDotClockMarkup(formatClock(Math.max(0, m.remainingPlanned)), {
+                  size: 'sm',
+                  liveAttr: `data-parent-live-dot="${cid}-session-planned-left"`,
+                })}
               </span>
             </div>
             <div class="helper-text" style="margin-top:2px;">
@@ -643,12 +677,18 @@ export function mountParentView(root) {
 
         ${runningBox}
 
-        <div class="hero-top-flex" style="margin-bottom: 10px;">
-          <div>
+        <div class="hero-top-flex hero-display-well" style="margin-bottom: 10px;">
+          <div style="min-width:0;">
             <div class="helper-text" style="margin:0 0 2px;">이번 주 남은 시간</div>
-            <strong class="tabular" style="font-size:27px; font-weight:850; letter-spacing:-0.03em; color:${m.remainingWeeklySec <= 0 ? 'var(--danger)' : 'var(--ink)'};" data-parent-live="${cid}-weekly-remaining">
+            <strong class="tabular hero-summary-strong" style="font-size:27px; font-weight:850; letter-spacing:-0.03em; color:${m.remainingWeeklySec <= 0 ? 'var(--danger)' : 'var(--ink)'};" data-parent-live="${cid}-weekly-remaining">
               ${formatSecondsSummary(m.remainingWeeklySec)}
             </strong>
+            <div class="dot-clock-board-slot">
+              ${renderDotClockMarkup(formatClock(m.remainingWeeklySec), {
+                size: 'md',
+                liveAttr: `data-parent-live-dot="${cid}-weekly-remaining-clock"`,
+              })}
+            </div>
           </div>
           <svg class="ring-gauge" viewBox="0 0 64 64" aria-hidden="true">
             <circle class="ring-track" cx="32" cy="32" r="26" />
@@ -1644,18 +1684,8 @@ export function mountParentView(root) {
             선택한 스타일, 밝기, 버튼 색상은 <strong>현재 기기</strong>에만 저장되며 다른 가족 기기에는 영향을 주지 않습니다.
           </p>
           <div class="form-group">
-            <label class="form-label">2026 디자인 스타일 (A / B / C)</label>
-            <div class="style-picker-grid">
-              ${DESIGN_STYLES.map(
-                (st) => `
-                <button type="button" class="style-option-card ${curStyle === st.id ? 'active' : ''}" data-action="set-design-style" data-val="${st.id}">
-                  <span class="style-option-badge">${escapeHtml(st.badge)}</span>
-                  <div class="style-option-title">${escapeHtml(st.label)}</div>
-                  <div class="style-option-desc">${escapeHtml(st.desc)}</div>
-                </button>
-              `
-              ).join('')}
-            </div>
+            <label class="form-label">디자인 스타일 (4가지 중 선택)</label>
+            ${renderDesignStylePicker(curStyle)}
           </div>
           <div class="form-group">
             <label class="form-label">화면 밝기</label>
@@ -2122,10 +2152,13 @@ export function mountParentView(root) {
   function render() {
     if (!ui.auth) return;
     if (!ui.auth.authenticated) {
+      document.body.classList.remove('has-parent-dock');
       root.innerHTML = renderLogin();
       return;
     }
     if (!ui.overview) return;
+
+    document.body.classList.add('has-parent-dock');
 
     const overtimeChildren = ui.overview.children.filter((s) => {
       const m = computeSnapLive(s);
@@ -2192,13 +2225,6 @@ export function mountParentView(root) {
 
       ${renderSundayCarryoverSection()}
 
-      <div class="tabs" role="tablist" style="--tab-count: 3;">
-        <div class="nav-slider" style="transform: translateX(${nextTabIdx * 100}%);"></div>
-        <button type="button" class="tab-btn ${ui.activeTab === 'overview' ? 'active' : ''}" data-action="switch-tab" data-tab="overview">현황 관리</button>
-        <button type="button" class="tab-btn ${ui.activeTab === 'records' ? 'active' : ''}" data-action="switch-tab" data-tab="records">기록 · 알림</button>
-        <button type="button" class="tab-btn ${ui.activeTab === 'settings' ? 'active' : ''}" data-action="switch-tab" data-tab="settings">설정 · 연동</button>
-      </div>
-
       ${
         ui.activeTab === 'overview'
           ? `
@@ -2227,16 +2253,36 @@ export function mountParentView(root) {
             : renderSettingsTab()
       }
 
+      <nav class="parent-dock" role="tablist" aria-label="부모 주요 메뉴" style="--dock-count: 3;">
+        <div class="dock-slider" style="transform: translateX(${nextTabIdx * 100}%);"></div>
+        <button type="button" role="tab" aria-selected="${ui.activeTab === 'overview' ? 'true' : 'false'}" class="dock-btn ${ui.activeTab === 'overview' ? 'active' : ''}" data-action="switch-tab" data-tab="overview">
+          <span class="dock-ico">${ICONS.sliders}</span>
+          <span class="dock-label">현황 관리</span>
+          <span class="dock-indicator" aria-hidden="true"></span>
+        </button>
+        <button type="button" role="tab" aria-selected="${ui.activeTab === 'records' ? 'true' : 'false'}" class="dock-btn ${ui.activeTab === 'records' ? 'active' : ''}" data-action="switch-tab" data-tab="records">
+          <span class="dock-ico">${ICONS.calendar}</span>
+          <span class="dock-label">기록 · 알림</span>
+          <span class="dock-indicator" aria-hidden="true"></span>
+        </button>
+        <button type="button" role="tab" aria-selected="${ui.activeTab === 'settings' ? 'true' : 'false'}" class="dock-btn ${ui.activeTab === 'settings' ? 'active' : ''}" data-action="switch-tab" data-tab="settings">
+          <span class="dock-ico">${ICONS.cog}</span>
+          <span class="dock-label">설정 · 연동</span>
+          ${ui.overview.settings.pin_is_default ? '<span class="dock-warn-dot" title="초기 PIN 변경 필요"></span>' : ''}
+          <span class="dock-indicator" aria-hidden="true"></span>
+        </button>
+      </nav>
+
       ${renderModals()}
     `;
 
-    const slider = root.querySelector('.nav-slider');
-    if (slider && ui.prevTabIdx !== nextTabIdx) {
-      slider.style.transition = 'none';
-      slider.style.transform = `translateX(${ui.prevTabIdx * 100}%)`;
-      void slider.offsetWidth;
-      slider.style.transition = '';
-      slider.style.transform = `translateX(${nextTabIdx * 100}%)`;
+    const dockSlider = root.querySelector('.dock-slider');
+    if (dockSlider && ui.prevTabIdx !== nextTabIdx) {
+      dockSlider.style.transition = 'none';
+      dockSlider.style.transform = `translateX(${ui.prevTabIdx * 100}%)`;
+      void dockSlider.offsetWidth;
+      dockSlider.style.transition = '';
+      dockSlider.style.transform = `translateX(${nextTabIdx * 100}%)`;
     }
     ui.prevTabIdx = nextTabIdx;
 
@@ -3235,6 +3281,7 @@ export function mountParentView(root) {
   document.addEventListener('visibilitychange', onWake);
 
   return () => {
+    document.body.classList.remove('has-parent-dock');
     clearInterval(tickTimer);
     clearInterval(fallbackPollTimer);
     closeSse();

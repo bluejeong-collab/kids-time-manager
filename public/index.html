@@ -13,12 +13,14 @@
   <link rel="manifest" href="__MANIFEST_HREF__" />
   <link rel="apple-touch-icon" href="__APPLE_ICON_HREF__" />
   <link rel="icon" type="image/png" href="__APPLE_ICON_HREF__" />
-  <link rel="stylesheet" href="/src/styles/app.css?v=16" />
+  <link rel="stylesheet" href="/src/styles/app.css?v=17" />
   <script>
     (function(){
       try {
-        var st = localStorage.getItem('ktm_design_style') || 'liquid';
-        if (st !== 'liquid' && st !== 'linear' && st !== 'fintech') st = 'liquid';
+        var raw = localStorage.getItem('ktm_design_style') || 'liquid';
+        var legacy = { linear: 'puck', fintech: 'pop' };
+        var st = legacy[raw] || raw;
+        if (st !== 'liquid' && st !== 'puck' && st !== 'pop' && st !== 'dot') st = 'liquid';
         document.documentElement.dataset.style = st;
         var m = localStorage.getItem('ktm_color_mode') || 'system';
         var dark = m === 'dark' || (m !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
@@ -29,8 +31,9 @@
         if (mt) {
           var bgMap = {
             liquid: dark ? '#090d16' : '#eef3fb',
-            linear: dark ? '#09090b' : '#fafafa',
-            fintech: dark ? '#101317' : '#f2f4f6'
+            puck: dark ? '#1c1f26' : '#e4e7ec',
+            pop: dark ? '#151821' : '#fffbeb',
+            dot: dark ? '#171412' : '#faf2e0'
           };
           mt.setAttribute('content', bgMap[st]);
         }
@@ -46,6 +49,6 @@
       <p>불러오는 중...</p>
     </div>
   </div>
-  <script type="module" src="/src/main.js?v=16"></script>
+  <script type="module" src="/src/main.js?v=17"></script>
 </body>
 </html>

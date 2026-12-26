@@ -1,7 +1,8 @@
 export const DESIGN_STYLES = [
-  { id: 'liquid', badge: 'A안', label: '리퀴드 글래스', desc: 'iOS 26 반투명 유리' },
-  { id: 'linear', badge: 'B안', label: '리니어 벤토', desc: '1px 보더 · 글로우' },
-  { id: 'fintech', badge: 'C안', label: '네오 핀테크', desc: '여백 · 면 분할' },
+  { id: 'liquid', badge: 'A안', label: '리퀴드 글래스', desc: '반투명 유리 · 오로라' },
+  { id: 'puck', badge: 'B안', label: '소프트 퍽', desc: '쿨그레이 입체 보더 · 음양각' },
+  { id: 'pop', badge: 'C안', label: '네오 팝 블록', desc: '굵은 테두리 · 3D 아케이드' },
+  { id: 'dot', badge: 'D안', label: '도트 매트릭스', desc: '크림 페이퍼 · LED 도트' },
 ];
 
 export const BUTTON_THEMES = [
@@ -12,28 +13,42 @@ export const BUTTON_THEMES = [
   { id: 'rose', label: '로즈 핑크', color: '#E11D48' },
 ];
 
-const STYLE_KEY = 'ktm_design_style'; // 'liquid' | 'linear' | 'fintech'
+const STYLE_KEY = 'ktm_design_style'; // 'liquid' | 'puck' | 'pop' | 'dot'
 const MODE_KEY = 'ktm_color_mode'; // 'system' | 'light' | 'dark'
 const ACCENT_KEY = 'ktm_button_theme';
 
-function getThemeColorMetaValue(styleId, resolvedTheme) {
+const LEGACY_STYLE_MAP = {
+  linear: 'puck',
+  fintech: 'pop',
+};
+
+export function normalizeDesignStyle(val) {
+  if (!val) return 'liquid';
+  const mapped = LEGACY_STYLE_MAP[val] || val;
+  return DESIGN_STYLES.some((s) => s.id === mapped) ? mapped : 'liquid';
+}
+
+export function getThemeColorMetaValue(styleId, resolvedTheme) {
+  const normalized = normalizeDesignStyle(styleId);
   if (resolvedTheme === 'dark') {
-    if (styleId === 'linear') return '#09090b';
-    if (styleId === 'fintech') return '#101317';
+    if (normalized === 'puck') return '#1c1f26';
+    if (normalized === 'pop') return '#151821';
+    if (normalized === 'dot') return '#171412';
     return '#090d16';
   }
-  if (styleId === 'linear') return '#fafafa';
-  if (styleId === 'fintech') return '#f2f4f6';
+  if (normalized === 'puck') return '#e4e7ec';
+  if (normalized === 'pop') return '#fffbeb';
+  if (normalized === 'dot') return '#faf2e0';
   return '#eef3fb';
 }
 
 export function getDesignStylePreference() {
-  const val = localStorage.getItem(STYLE_KEY);
-  return DESIGN_STYLES.some((s) => s.id === val) ? val : 'liquid';
+  const raw = localStorage.getItem(STYLE_KEY);
+  return normalizeDesignStyle(raw);
 }
 
 export function applyDesignStyle(styleId = getDesignStylePreference()) {
-  const valid = DESIGN_STYLES.some((s) => s.id === styleId) ? styleId : 'liquid';
+  const valid = normalizeDesignStyle(styleId);
   localStorage.setItem(STYLE_KEY, valid);
   document.documentElement.dataset.style = valid;
   const meta = document.querySelector('meta[name="theme-color"]');
@@ -41,6 +56,31 @@ export function applyDesignStyle(styleId = getDesignStylePreference()) {
     meta.setAttribute('content', getThemeColorMetaValue(valid, getResolvedColorScheme()));
   }
   return valid;
+}
+
+export function renderDesignStylePicker(curStyle) {
+  const activeStyle = normalizeDesignStyle(curStyle);
+  return `
+    <div class="style-picker-grid">
+      ${DESIGN_STYLES.map(
+        (st) => `
+          <button type="button" class="style-option-card is-preview-${st.id} ${activeStyle === st.id ? 'active' : ''}" data-action="set-design-style" data-val="${st.id}">
+            <div class="style-option-head">
+              <span class="style-option-badge">${st.badge}</span>
+              <span class="style-option-mini is-${st.id}" aria-hidden="true">
+                <span class="mini-card">
+                  <span class="mini-dot"></span>
+                  <span class="mini-bar"></span>
+                </span>
+              </span>
+            </div>
+            <div class="style-option-title">${st.label}</div>
+            <div class="style-option-desc">${st.desc}</div>
+          </button>
+        `
+      ).join('')}
+    </div>
+  `;
 }
 
 export function getColorModePreference() {

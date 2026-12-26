@@ -31,7 +31,9 @@ import {
   getColorModePreference,
   getResolvedColorScheme,
   toggleQuickDarkLight,
+  renderDesignStylePicker,
 } from '../utils/theme.js';
+import { renderDotClockMarkup, updateDotClockBoard } from '../utils/dotMatrix.js';
 import { ICONS } from '../utils/icons.js';
 
 export function mountTabletView(root, token) {
@@ -273,6 +275,19 @@ export function mountTabletView(root, token) {
     setEl('[data-live="session-overtime"]', `+${formatClock(m.overtimeSec)}`);
     setEl('[data-live="session-overtime-summary"]', formatSecondsSummary(m.overtimeSec));
 
+    updateDotClockBoard(
+      root.querySelector('[data-live-dot="weekly-remaining-clock"]'),
+      formatClock(m.remainingWeeklySec)
+    );
+    updateDotClockBoard(
+      root.querySelector('[data-live-dot="session-planned-left"]'),
+      formatClock(Math.max(0, m.remainingPlanned))
+    );
+    updateDotClockBoard(
+      root.querySelector('[data-live-dot="session-grace-left"]'),
+      formatClock(m.graceRemainingSec)
+    );
+
     const bar = root.querySelector('[data-live="progress-bar"]');
     if (bar && m.totalAllowedSec > 0) {
       const pct = Math.min(100, Math.max(0, (m.totalUsedSec / m.totalAllowedSec) * 100));
@@ -495,17 +510,7 @@ export function mountTabletView(root, token) {
 
           <div class="form-group">
             <label class="form-label">디자인 스타일</label>
-            <div class="style-picker-grid">
-              ${DESIGN_STYLES.map(
-                (st) => `
-                <button type="button" class="style-option-card ${curStyle === st.id ? 'active' : ''}" data-action="set-design-style" data-val="${st.id}">
-                  <span class="style-option-badge">${escapeHtml(st.badge)}</span>
-                  <div class="style-option-title">${escapeHtml(st.label)}</div>
-                  <div class="style-option-desc">${escapeHtml(st.desc)}</div>
-                </button>
-              `
-              ).join('')}
-            </div>
+            ${renderDesignStylePicker(curStyle)}
           </div>
 
           <div class="form-group">
@@ -729,8 +734,20 @@ export function mountTabletView(root, token) {
                 <span style="font-size:13px; color:var(--ink-secondary); font-weight:650;">${isGrace ? '정상 종료 유예' : '남은 예정 시간'}</span>
                 ${
                   isGrace
-                    ? `<span class="running-clock-big tabular" data-live="session-grace-left">${formatClock(m.graceRemainingSec)}</span>`
-                    : `<span class="running-clock-big tabular" data-live="session-planned-left">${formatClock(Math.max(0, m.remainingPlanned))}</span>`
+                    ? `<span class="dot-clock-pair">
+                         <span class="running-clock-big tabular dot-clock-text" data-live="session-grace-left">${formatClock(m.graceRemainingSec)}</span>
+                         ${renderDotClockMarkup(formatClock(m.graceRemainingSec), {
+                           size: 'md',
+                           liveAttr: 'data-live-dot="session-grace-left"',
+                         })}
+                       </span>`
+                    : `<span class="dot-clock-pair">
+                         <span class="running-clock-big tabular dot-clock-text" data-live="session-planned-left">${formatClock(Math.max(0, m.remainingPlanned))}</span>
+                         ${renderDotClockMarkup(formatClock(Math.max(0, m.remainingPlanned)), {
+                           size: 'md',
+                           liveAttr: 'data-live-dot="session-planned-left"',
+                         })}
+                       </span>`
                 }
               </div>
             </div>
@@ -886,14 +903,20 @@ export function mountTabletView(root, token) {
           <section class="card card-hero" aria-label="주간 시간 요약">
             <div class="aurora-orb ${orbClass}"></div>
             <div class="hero-remaining">
-              <div class="hero-top-flex">
-                <div>
+              <div class="hero-top-flex hero-display-well">
+                <div style="min-width:0;">
                   <div class="hero-label">${escapeHtml(child.name)} · 이번 주 남은 사용 시간</div>
                   <div class="hero-time tabular ${m.remainingWeeklySec <= 0 ? 'is-negative' : ''}" data-live="weekly-remaining">
                     ${formatSecondsSummary(m.remainingWeeklySec)}
                   </div>
-                  <div class="helper-text tabular" data-live="weekly-remaining-clock" style="margin-top:2px;">
-                    ${formatClock(m.remainingWeeklySec)}
+                  <div class="dot-clock-pair" style="margin-top:4px;">
+                    <div class="helper-text tabular dot-clock-text" data-live="weekly-remaining-clock" style="margin:0;">
+                      ${formatClock(m.remainingWeeklySec)}
+                    </div>
+                    ${renderDotClockMarkup(formatClock(m.remainingWeeklySec), {
+                      size: 'lg',
+                      liveAttr: 'data-live-dot="weekly-remaining-clock"',
+                    })}
                   </div>
                 </div>
                 <svg class="ring-gauge lg" viewBox="0 0 64 64" aria-hidden="true">

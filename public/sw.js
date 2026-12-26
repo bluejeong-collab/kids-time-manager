@@ -1,6 +1,7 @@
-const CACHE_NAME = 'ktm-assets-v16';
+const CACHE_NAME = 'ktm-assets-v17';
 const STATIC_ASSETS = [
   '/src/styles/app.css',
+  '/src/utils/dotMatrix.js',
   '/icons/parent-180.png',
   '/icons/parent-192.png',
   '/icons/child-180.png',

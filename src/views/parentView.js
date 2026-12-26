@@ -58,6 +58,16 @@ export function mountParentView(root) {
       }
     })(),
     prevTabIdx: 0,
+    prevSubIdx: (() => {
+      try {
+        const saved = sessionStorage.getItem('ktm_settings_subtab');
+        const idx = ['alerts', 'ha', 'devices', 'security', 'display'].indexOf(saved);
+        return idx >= 0 ? idx : 0;
+      } catch {
+        return 0;
+      }
+    })(),
+    animateSection: true,
     weekMode: 'current', // 'current' | 'previous'
     prevWeekData: {}, // { [childId]: weekResp }
     recordsChildFilter: 'all', // 'all' | childId
@@ -1102,15 +1112,28 @@ export function mountParentView(root) {
     `;
   }
 
+  function buildAlertRowSubHtml({ baseText, appOn, haOn, haSoundOn }) {
+    const tags = [];
+    if (!appOn) tags.push('<span class="alert-state-tag is-warn">앱 알림 꺼짐</span>');
+    if (!haOn && !haSoundOn) tags.push('<span class="alert-state-tag is-warn">HA 꺼짐</span>');
+    else if (!haOn && haSoundOn) tags.push('<span class="alert-state-tag is-soundonly">HA 소리만</span>');
+    else if (haOn && !haSoundOn) tags.push('<span class="alert-state-tag is-warn">HA 무음</span>');
+    const baseSpan = baseText ? `<span>${escapeHtml(baseText)}</span>` : '';
+    if (tags.length === 0) return baseSpan || '<span>모두 켜짐</span>';
+    return `${baseSpan}${baseSpan ? '<span aria-hidden="true">·</span>' : ''}${tags.join('<span aria-hidden="true">·</span>')}`;
+  }
+
   function renderSettingsTab() {
     const { settings, parents = [], children, tablets = [], passkeys, push_devices } = ui.overview;
     const origin = window.location.origin;
     const curStyle = getDesignStylePreference();
     const colorPref = getColorModePreference();
     const curBtnTheme = getButtonThemePreference();
-    const activeSub = ['alerts', 'ha', 'devices', 'security', 'display'].includes(ui.settingsSubTab)
-      ? ui.settingsSubTab
-      : 'alerts';
+    const subOrder = ['alerts', 'ha', 'devices', 'security', 'display'];
+    const activeSub = subOrder.includes(ui.settingsSubTab) ? ui.settingsSubTab : 'alerts';
+    const activeSubIdx = subOrder.indexOf(activeSub);
+    const animWrapCls = ui.animateSection ? 'rb-panel-enter' : '';
+    const staggerCls = ui.animateSection ? 'rb-stagger' : '';
 
     const subTabs = [
       { id: 'alerts', label: '알림·소리', icon: ICONS.bell },
@@ -1122,6 +1145,7 @@ export function mountParentView(root) {
 
     const subNavHtml = `
       <div class="settings-subtabs" role="tablist" aria-label="설정 하위 메뉴">
+        <div class="settings-subnav-slider" style="transform: translateX(${activeSubIdx * 100}%);"></div>
         ${subTabs
           .map(
             (st) => `
@@ -1143,246 +1167,234 @@ export function mountParentView(root) {
       </div>
     `;
 
-    const formatStatusNote = (appOn, haOn, haSoundOn) => {
-      const notes = [];
-      if (!appOn) notes.push('앱 알림 꺼짐');
-      if (!haOn && !haSoundOn) notes.push('HA 꺼짐');
-      else if (!haOn && haSoundOn) notes.push('HA 소리만');
-      else if (haOn && !haSoundOn) notes.push('HA 무음');
-      return notes.length > 0 ? ` · ${notes.join(', ')}` : '';
-    };
-
-    const renderThreeSwitches = ({ kind, id, appOn, haOn, haSoundOn }) => `
-        <div class="member-alert-toggles">
+    let rowIdx = 0;
+    const renderMatrixRow = ({ kind, id, name, dotColor = '', baseText, hasDedicatedHa, appOn, haOn, haSoundOn }) => `
+      <div class="alert-row rb-row" style="--i:${rowIdx++};" data-alert-row="${escapeHtml(kind)}-${escapeHtml(String(id))}">
+        <div class="alert-row-meta">
+          <div class="alert-row-name">
+            ${dotColor ? `<span class="child-dot" style="width:8px; height:8px; background:${escapeHtml(dotColor)};"></span>` : ''}
+            <span>${escapeHtml(name)}</span>
+            ${hasDedicatedHa ? '<span class="badge badge-neutral" style="padding:1px 6px; font-size:10px;">전용 URL</span>' : ''}
+          </div>
+          <div class="alert-row-sub">${buildAlertRowSubHtml({ baseText, appOn, haOn, haSoundOn })}</div>
+        </div>
+        <div class="alert-row-switches">
           <button
             type="button"
             role="switch"
             aria-checked="${appOn ? 'true' : 'false'}"
-            class="switch-box"
+            aria-label="${escapeHtml(name)} 앱 알림"
+            class="rb-switch"
             data-action="toggle-member-control"
             data-control="app_notify"
             data-member-kind="${escapeHtml(kind)}"
             data-member-id="${escapeHtml(String(id))}"
             data-next="${appOn ? '0' : '1'}"
-            title="브라우저·PWA 웹 푸시 알림"
-          >
-            <span class="switch-box-label">${appOn ? ICONS.bell : ICONS.bellOff}<span>앱 알림</span></span>
-            <span class="switch-pill" aria-hidden="true"></span>
-          </button>
+            title="앱 알림 (웹 푸시)"
+          ></button>
           <button
             type="button"
             role="switch"
             aria-checked="${haOn ? 'true' : 'false'}"
-            class="switch-box"
+            aria-label="${escapeHtml(name)} HA 알림"
+            class="rb-switch"
             data-action="toggle-member-control"
             data-control="ha_notify"
             data-member-kind="${escapeHtml(kind)}"
             data-member-id="${escapeHtml(String(id))}"
             data-next="${haOn ? '0' : '1'}"
-            title="Home Assistant 알림 수신"
-          >
-            <span class="switch-box-label">${haOn ? ICONS.home : ICONS.bellOff}<span>HA 알림</span></span>
-            <span class="switch-pill" aria-hidden="true"></span>
-          </button>
+            title="HA 알림 (Home Assistant 배너)"
+          ></button>
           <button
             type="button"
             role="switch"
             aria-checked="${haSoundOn ? 'true' : 'false'}"
-            class="switch-box"
+            aria-label="${escapeHtml(name)} HA 소리"
+            class="rb-switch"
             data-action="toggle-member-control"
             data-control="ha_sound"
             data-member-kind="${escapeHtml(kind)}"
             data-member-id="${escapeHtml(String(id))}"
             data-next="${haSoundOn ? '0' : '1'}"
-            title="Home Assistant 알림음·음성 (HA 알림 꺼도 단독 사용 가능)"
-          >
-            <span class="switch-box-label">${haSoundOn ? ICONS.volume : ICONS.volumeOff}<span>HA 소리</span></span>
-            <span class="switch-pill" aria-hidden="true"></span>
-          </button>
+            title="HA 소리·음성 (HA 알림 꺼도 단독 사용 가능)"
+          ></button>
         </div>
-      `;
+      </div>
+    `;
 
     const renderAlertsSection = () => `
-      <div class="list-stack" style="gap: 14px;">
-        <section class="card">
-          <h3 style="margin:0 0 6px; font-size:16px; display:flex; align-items:center; gap:7px;">${ICONS.users}<span>가족 · 기기별 알림 · HA 소리 제어</span></h3>
-          <p class="helper-text" style="margin-bottom:12px;">
-            부모 화면에서만 설정할 수 있습니다. <strong>앱 알림</strong>(웹 푸시), <strong>HA 알림</strong>(Home Assistant 수신), <strong>HA 소리</strong>(알림음·음성) 3가지를 서로 독립적으로 켜고 끌 수 있습니다.
-          </p>
-          <div class="member-alert-list">
-            ${parents
-              .map((p) => {
-                const appOn = p.app_notify_enabled !== false;
-                const haOn = p.ha_notify_enabled !== false;
-                const haSoundOn = p.ha_sound_enabled !== false;
-                const memberDevs = push_devices.filter((d) => d.role === 'parent' && d.actor_name === p.name);
-                const devText =
-                  memberDevs.length > 0
-                    ? memberDevs.map((d) => d.actor_label || '기기').join(', ')
-                    : '연결된 푸시 기기 없음';
-                const statusNote = formatStatusNote(appOn, haOn, haSoundOn);
-                return `
-                  <div class="member-alert-row">
-                    <div class="member-alert-info">
-                      <div class="member-alert-title">
-                        <span class="badge badge-media">부모</span>
-                        <span>${escapeHtml(p.name)}</span>
-                        ${p.ha_webhook_url ? '<span class="badge badge-neutral" style="padding:2px 7px; font-size:10.5px;">전용 HA URL</span>' : ''}
-                      </div>
-                      <div class="member-alert-devices">${escapeHtml(devText)}${escapeHtml(statusNote)}</div>
-                    </div>
-                    ${renderThreeSwitches({ kind: 'parent', id: p.actor_key, appOn, haOn, haSoundOn })}
-                  </div>
-                `;
-              })
-              .join('')}
-            ${children
-              .map((s) => {
-                const c = s.child;
-                const appOn = c.app_notify_enabled !== false;
-                const haOn = c.ha_notify_enabled !== false;
-                const haSoundOn = c.ha_sound_enabled !== false;
-                const childPush = push_devices
-                  .filter((d) => d.role === 'child' && d.child_id === c.id)
-                  .map((d) => d.actor_label || `${c.name} 핸드폰`);
-                const devText = childPush.length > 0 ? childPush.join(', ') : '웹 푸시 미연결 (HA 앱 사용 가능)';
-                const statusNote = formatStatusNote(appOn, haOn, haSoundOn);
-                return `
-                  <div class="member-alert-row">
-                    <div class="member-alert-info">
-                      <div class="member-alert-title">
-                        <span class="child-dot" style="background:${escapeHtml(c.avatar_color)}; box-shadow: 0 0 6px ${escapeHtml(c.avatar_color)};"></span>
-                        <span class="badge badge-game">자녀폰</span>
-                        <span>${escapeHtml(c.name)} 핸드폰</span>
-                        ${c.ha_webhook_url ? '<span class="badge badge-neutral" style="padding:2px 7px; font-size:10.5px;">전용 HA URL</span>' : ''}
-                      </div>
-                      <div class="member-alert-devices">${escapeHtml(devText)}${escapeHtml(statusNote)}</div>
-                    </div>
-                    ${renderThreeSwitches({ kind: 'child', id: c.id, appOn, haOn, haSoundOn })}
-                  </div>
-                `;
-              })
-              .join('')}
-            ${tablets
-              .map((t) => {
-                const appOn = t.app_notify_enabled !== false;
-                const haOn = t.ha_notify_enabled !== false;
-                const haSoundOn = t.ha_sound_enabled !== false;
-                const tabPush = push_devices
-                  .filter((d) => d.role === 'tablet' && d.tablet_id === t.id)
-                  .map((d) => d.actor_label || t.name);
-                const ownerText = t.default_child_name ? `기본: ${t.default_child_name}` : '공용';
-                const devText = tabPush.length > 0 ? `${ownerText} · ${tabPush.join(', ')}` : `${ownerText} · 웹 푸시 미연결`;
-                const statusNote = formatStatusNote(appOn, haOn, haSoundOn);
-                return `
-                  <div class="member-alert-row">
-                    <div class="member-alert-info">
-                      <div class="member-alert-title">
-                        <span class="badge badge-accent">태블릿</span>
-                        <span>${escapeHtml(t.name)}</span>
-                        ${t.ha_webhook_url ? '<span class="badge badge-neutral" style="padding:2px 7px; font-size:10.5px;">전용 HA URL</span>' : ''}
-                      </div>
-                      <div class="member-alert-devices">${escapeHtml(devText)}${escapeHtml(statusNote)}</div>
-                    </div>
-                    ${renderThreeSwitches({ kind: 'tablet', id: t.id, appOn, haOn, haSoundOn })}
-                  </div>
-                `;
-              })
-              .join('')}
+      <div class="list-stack ${animWrapCls}" style="gap: 14px;">
+        <section class="card refero-card ${staggerCls}">
+          <div class="refero-card-head is-stacked">
+            <div class="refero-card-head-top">
+              <h3 class="refero-card-title">${ICONS.bell}<span>알림 · 소리 제어</span></h3>
+              <div style="display:flex; gap:6px; flex-shrink:0;">
+                ${!ui.pushStatus.subscribed ? `<button type="button" class="btn btn-xs btn-primary" data-action="enable-push">이 기기 켜기</button>` : ''}
+                <button type="button" class="btn btn-xs btn-outline" data-action="open-sound-test">${ICONS.volume}<span>테스트</span></button>
+              </div>
+            </div>
+            <p class="refero-card-sub">앱 푸시 · HA 알림 · HA 소리를 기기별로 따로 켜고 끕니다.</p>
           </div>
+
+          <div class="alert-matrix-head">
+            <span>구성원 · 기기</span>
+            <div class="alert-matrix-cols">
+              <span>앱 알림</span>
+              <span>HA 알림</span>
+              <span>HA 소리</span>
+            </div>
+          </div>
+
+          <div class="alert-group-band">부모</div>
+          ${parents
+            .map((p) => {
+              const memberDevs = push_devices.filter((d) => d.role === 'parent' && d.actor_name === p.name);
+              const baseText =
+                memberDevs.length > 0
+                  ? memberDevs.map((d) => d.actor_label || '기기').join(', ')
+                  : '푸시 미연결';
+              return renderMatrixRow({
+                kind: 'parent',
+                id: p.actor_key,
+                name: p.name,
+                baseText,
+                hasDedicatedHa: Boolean(p.ha_webhook_url),
+                appOn: p.app_notify_enabled !== false,
+                haOn: p.ha_notify_enabled !== false,
+                haSoundOn: p.ha_sound_enabled !== false,
+              });
+            })
+            .join('')}
+
+          <div class="alert-group-band">자녀 핸드폰</div>
+          ${children
+            .map((s) => {
+              const c = s.child;
+              const childPush = push_devices
+                .filter((d) => d.role === 'child' && d.child_id === c.id)
+                .map((d) => d.actor_label || `${c.name} 핸드폰`);
+              const baseText = childPush.length > 0 ? childPush.join(', ') : '푸시 미연결';
+              return renderMatrixRow({
+                kind: 'child',
+                id: c.id,
+                name: `${c.name} 핸드폰`,
+                dotColor: c.avatar_color,
+                baseText,
+                hasDedicatedHa: Boolean(c.ha_webhook_url),
+                appOn: c.app_notify_enabled !== false,
+                haOn: c.ha_notify_enabled !== false,
+                haSoundOn: c.ha_sound_enabled !== false,
+              });
+            })
+            .join('')}
+
+          <div class="alert-group-band">태블릿</div>
+          ${tablets
+            .map((t) => {
+              const tabPush = push_devices
+                .filter((d) => d.role === 'tablet' && d.tablet_id === t.id)
+                .map((d) => d.actor_label || t.name);
+              const ownerText = t.default_child_name ? `기본: ${t.default_child_name}` : '공용';
+              const baseText = tabPush.length > 0 ? `${ownerText} · ${tabPush.join(', ')}` : `${ownerText} · 미연결`;
+              return renderMatrixRow({
+                kind: 'tablet',
+                id: t.id,
+                name: t.name,
+                baseText,
+                hasDedicatedHa: Boolean(t.ha_webhook_url),
+                appOn: t.app_notify_enabled !== false,
+                haOn: t.ha_notify_enabled !== false,
+                haSoundOn: t.ha_sound_enabled !== false,
+              });
+            })
+            .join('')}
         </section>
 
-        <section class="card">
-          <div class="flex-between" style="margin-bottom:8px; flex-wrap:wrap; gap:8px;">
-            <h3 style="margin:0; font-size:15.5px; white-space:nowrap; display:flex; align-items:center; gap:7px;">${ICONS.bell}<span>연결된 알림 기기 (${push_devices.length})</span></h3>
-            <div style="display:flex; gap:6px; flex-shrink:0;">
-              ${!ui.pushStatus.subscribed ? `<button type="button" class="btn btn-xs btn-primary" data-action="enable-push">이 기기 켜기</button>` : ''}
-              <button type="button" class="btn btn-xs btn-outline" data-action="test-parent-push">테스트 알림</button>
+        <section class="card refero-card">
+          <div class="settings-kv-stack" style="border-top:none;">
+            <div class="flex-between" style="margin-bottom:8px; gap:8px;">
+              <strong style="font-size:14px; display:flex; align-items:center; gap:6px;">${ICONS.clock}<span>초과 반복 경고 간격</span></strong>
+              <button type="button" class="btn btn-xs btn-primary" data-action="save-overtime-interval">저장</button>
             </div>
+            <div class="chip-row" style="margin-bottom:8px;">
+              ${[1, 3, 5, 10, 15]
+                .map(
+                  (v) => `
+                <button type="button" class="chip ${settings.overtime_interval_minutes === v ? 'active' : ''}" data-action="pick-overtime-interval" data-val="${v}">
+                  ${v}분${v === 5 ? ' (기본)' : ''}
+                </button>
+              `
+                )
+                .join('')}
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <input type="number" id="overtime-interval-input" class="input tabular" min="1" max="60" value="${settings.overtime_interval_minutes}" style="max-width:100px;" />
+              <span class="helper-text" style="margin:0;">분마다 초과 반복 경고 전송</span>
+            </div>
+          </div>
+
+          <div class="settings-kv-row" style="background:var(--surface-subtle);">
+            <strong style="font-size:13.5px; display:flex; align-items:center; gap:6px;">
+              <span>연결된 웹 푸시 브라우저 (${push_devices.length}대)</span>
+            </strong>
+            ${
+              push_devices.length > 0
+                ? '<button type="button" class="btn btn-xs btn-outline" data-action="test-parent-push">부모 테스트</button>'
+                : !ui.pushStatus.subscribed
+                  ? '<button type="button" class="btn btn-xs btn-outline" data-action="enable-push">이 기기 연결</button>'
+                  : ''
+            }
           </div>
           ${
             push_devices.length === 0
-              ? '<div class="empty-state">아직 알림을 켠 기기가 없습니다.</div>'
-              : `<div class="list-stack">
-                  ${push_devices
-                    .map((d) => {
-                      const roleBadgeCls =
-                        d.role === 'parent' ? 'badge-media' : d.role === 'tablet' ? 'badge-accent' : 'badge-game';
-                      const roleBadgeText =
-                        d.role === 'parent'
-                          ? d.actor_name || '부모'
-                          : d.role === 'tablet'
-                            ? '태블릿'
-                            : d.child_name || '자녀';
-                      const ownerMuted =
-                        d.role === 'parent'
-                          ? d.actor_name
-                            ? parents.find((p) => p.name === d.actor_name)?.app_notify_enabled === false
-                            : parents.every((p) => p.app_notify_enabled === false)
-                          : d.role === 'tablet'
-                            ? tablets.find((t) => t.id === d.tablet_id)?.app_notify_enabled === false
-                            : d.child_id
-                              ? children.find((s) => s.child.id === d.child_id)?.child?.app_notify_enabled === false
-                              : false;
-                      return `
-                    <div class="list-item" style="padding:9px 12px; align-items:center;">
-                      <div>
-                        <div class="list-item-title">
-                          <span class="badge ${roleBadgeCls}">${escapeHtml(roleBadgeText)}</span>
-                          <span>${escapeHtml(d.actor_label || '기기')}</span>
-                          ${ownerMuted ? `<span class="badge badge-warn" style="padding:2px 7px; font-size:10.5px;">앱 알림 꺼짐</span>` : ''}
+              ? '<div class="settings-kv-row compact"><span class="helper-text" style="margin:0;">아직 웹 푸시 알림을 켠 기기가 없습니다.</span></div>'
+              : push_devices
+                  .map((d) => {
+                    const roleBadgeCls =
+                      d.role === 'parent' ? 'badge-media' : d.role === 'tablet' ? 'badge-accent' : 'badge-game';
+                    const roleBadgeText =
+                      d.role === 'parent'
+                        ? d.actor_name || '부모'
+                        : d.role === 'tablet'
+                          ? '태블릿'
+                          : d.child_name || '자녀';
+                    return `
+                      <div class="settings-kv-row compact">
+                        <div style="min-width:0;">
+                          <div class="list-item-title" style="font-size:13px;">
+                            <span class="badge ${roleBadgeCls}" style="padding:2px 7px; font-size:11px;">${escapeHtml(roleBadgeText)}</span>
+                            <span>${escapeHtml(d.actor_label || '기기')}</span>
+                          </div>
+                          <div class="list-item-meta">연결 ${formatKstDateTime(d.last_used_at)}</div>
                         </div>
-                        <div class="list-item-meta">연결 ${formatKstDateTime(d.last_used_at)}</div>
+                        <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap; justify-content:flex-end;">
+                          ${
+                            d.role === 'parent'
+                              ? parents
+                                  .map(
+                                    (pm) => `
+                                  <button
+                                    type="button"
+                                    class="btn btn-xs ${d.actor_name === pm.name ? 'btn-primary' : 'btn-outline'}"
+                                    data-action="assign-push-actor"
+                                    data-id="${d.id}"
+                                    data-actor-name="${escapeHtml(pm.name)}"
+                                    title="이 기기를 ${escapeHtml(pm.name)} 기기로 지정"
+                                  >
+                                    ${escapeHtml(pm.name)}
+                                  </button>
+                                `
+                                  )
+                                  .join('')
+                              : ''
+                          }
+                          <button type="button" class="btn btn-xs btn-ghost" data-action="delete-push" data-id="${d.id}">해제</button>
+                        </div>
                       </div>
-                      <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; justify-content:flex-end;">
-                        ${
-                          d.role === 'parent'
-                            ? parents
-                                .map(
-                                  (pm) => `
-                                <button
-                                  type="button"
-                                  class="btn btn-xs ${d.actor_name === pm.name ? 'btn-primary' : 'btn-outline'}"
-                                  data-action="assign-push-actor"
-                                  data-id="${d.id}"
-                                  data-actor-name="${escapeHtml(pm.name)}"
-                                  title="이 기기를 ${escapeHtml(pm.name)} 기기로 지정"
-                                >
-                                  ${escapeHtml(pm.name)}
-                                </button>
-                              `
-                                )
-                                .join('')
-                            : ''
-                        }
-                        <button type="button" class="btn btn-xs btn-ghost" data-action="delete-push" data-id="${d.id}">해제</button>
-                      </div>
-                    </div>
-                  `;
-                    })
-                    .join('')}
-                </div>`
+                    `;
+                  })
+                  .join('')
           }
-        </section>
-
-        <section class="card">
-          <h3 style="margin:0 0 10px; font-size:16px; display:flex; align-items:center; gap:7px;">${ICONS.clock}<span>초과 시간 반복 경고 간격</span></h3>
-          <div class="chip-row">
-            ${[1, 3, 5, 10, 15]
-              .map(
-                (v) => `
-              <button type="button" class="chip ${settings.overtime_interval_minutes === v ? 'active' : ''}" data-action="pick-overtime-interval" data-val="${v}">
-                ${v}분마다${v === 5 ? ' (기본)' : ''}
-              </button>
-            `
-              )
-              .join('')}
-          </div>
-          <div style="display:flex; gap:8px; align-items:center;">
-            <input type="number" id="overtime-interval-input" class="input tabular" min="1" max="60" value="${settings.overtime_interval_minutes}" style="max-width:120px;" />
-            <span class="helper-text" style="margin:0;">분마다 반복 경고 발송</span>
-            <button type="button" class="btn btn-sm btn-primary" data-action="save-overtime-interval" style="margin-left:auto;">저장</button>
-          </div>
         </section>
       </div>
     `;
@@ -1393,134 +1405,106 @@ export function mountParentView(root) {
         parents.some((p) => Boolean(p.ha_webhook_url)) ||
         ui.overview.children.some((s) => Boolean(s.child?.ha_webhook_url)) ||
         tablets.some((t) => Boolean(t.ha_webhook_url));
-      const memberBadges = [
-        ...parents.map((p) => ({
-          name: p.name,
-          haOn: p.ha_notify_enabled !== false,
-          soundOn: p.ha_sound_enabled !== false,
-        })),
-        ...children.map((s) => ({
-          name: `${s.child.name} 폰`,
-          haOn: s.child.ha_notify_enabled !== false,
-          soundOn: s.child.ha_sound_enabled !== false,
-        })),
-        ...tablets.map((t) => ({
-          name: t.name,
-          haOn: t.ha_notify_enabled !== false,
-          soundOn: t.ha_sound_enabled !== false,
-        })),
-      ];
       return `
-        <div class="list-stack" style="gap: 14px;">
-          <section class="card">
-            <h3 style="margin:0 0 6px; font-size:16px; display:flex; align-items:center; gap:7px;">${ICONS.home}<span>Home Assistant Webhook 연동 (선택)</span></h3>
-            <p class="helper-text" style="margin-bottom:12px;">
-              시작, 10분/5분 전, 종료·초과 경고 발생 시 같은 NAS의 Home Assistant로 JSON 이벤트를 전송합니다.
-            </p>
-            <div class="ha-sound-summary">
+        <div class="list-stack ${animWrapCls}" style="gap: 14px;">
+          <section class="card refero-card">
+            <div class="refero-card-head">
               <div>
-                <div style="font-size:12px; font-weight:750; margin-bottom:5px; color:var(--ink-secondary);">현재 기기별 HA 알림 · 소리 상태</div>
-                <div class="ha-sound-pills">
-                  ${memberBadges
-                    .map((mb) => {
-                      const cls =
-                        !mb.haOn && !mb.soundOn ? 'badge-warn' : !mb.haOn || !mb.soundOn ? 'badge-neutral' : 'badge-ok';
-                      const label =
-                        !mb.haOn && !mb.soundOn
-                          ? 'HA 꺼짐'
-                          : !mb.haOn
-                            ? 'HA 소리만'
-                            : !mb.soundOn
-                              ? 'HA 무음'
-                              : '알림·소리 켜짐';
-                      return `<span class="badge ${cls}" style="font-size:11px; padding:2px 8px;">${escapeHtml(mb.name)} · ${label}</span>`;
-                    })
-                    .join('')}
-                </div>
+                <h3 class="refero-card-title">${ICONS.home}<span>Home Assistant 연동</span></h3>
+                <p class="refero-card-sub">이벤트별 JSON 웹훅을 전송합니다. 수신·소리는 알림·소리 탭에서 제어하세요.</p>
               </div>
-              <button type="button" class="btn btn-xs btn-outline" data-action="switch-settings-subtab" data-subtab="alerts">알림·소리에서 변경</button>
+              <button type="button" class="btn btn-xs btn-ghost" data-action="switch-settings-subtab" data-subtab="alerts">알림·소리 ›</button>
             </div>
-            <div class="form-group" style="margin-bottom:10px;">
-              <label style="display:flex; align-items:center; gap:8px; font-weight:650; font-size:14px; cursor:pointer;">
+
+            <div class="settings-kv-row">
+              <label style="display:flex; align-items:center; gap:9px; font-weight:700; font-size:14px; cursor:pointer; width:100%;">
                 <input type="checkbox" id="ha-enabled-chk" ${settings.ha_webhook_enabled ? 'checked' : ''} style="width:18px; height:18px;" />
-                Webhook 연동 활성화
+                <span>Webhook 연동 활성화</span>
               </label>
             </div>
-            <div class="form-group" style="margin-bottom:10px;">
+
+            <div class="settings-kv-stack">
               <label class="form-label" for="ha-url-input" style="font-size:12.5px;">기본 / 전체 Webhook URL (HA 단일 자동화용)</label>
               <input type="url" id="ha-url-input" class="input" placeholder="http://192.168.0.x:8123/api/webhook/kids_time_alert" value="${escapeHtml(settings.ha_webhook_url || '')}" />
               <p class="helper-text" style="margin-top:5px;">
-                1개 URL만 등록하면 HA 자동화에 6개 기기별 <code>notify_*</code>·<code>sound_*</code> 값을 모두 함께 전달합니다.
+                1개 URL만 등록하면 6개 기기별 <code>notify_*</code>·<code>sound_*</code> 값이 함께 전달됩니다.
               </p>
-            </div>
-            <details ${hasDedicated ? 'open' : ''} style="margin-bottom:12px; padding:10px 12px; border-radius:12px; background:var(--surface-soft); border:1px solid var(--border);">
-              <summary style="font-size:13px; font-weight:700; cursor:pointer; color:var(--ink);">
-                대상별 개별 Webhook URL (선택 · 비워두면 기본 URL 사용)
-              </summary>
-              <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px;">
-                <div>
-                  <label class="form-label" for="ha-url-parent-input" style="font-size:12px;">부모 공용 Webhook URL (아빠·엄마 공통 fallback)</label>
-                  <input type="url" id="ha-url-parent-input" class="input" placeholder="예: http://192.168.0.x:8123/api/webhook/kids_time_parent" value="${escapeHtml(settings.ha_webhook_url_parent || '')}" />
+
+              <details ${hasDedicated ? 'open' : ''} style="margin-top:10px; padding:10px 12px; border-radius:12px; background:var(--surface-subtle); border:1px solid var(--border);">
+                <summary style="font-size:12.5px; font-weight:700; cursor:pointer; color:var(--ink);">
+                  대상별 개별 Webhook URL (선택 · 비워두면 기본 URL 사용)
+                </summary>
+                <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px;">
+                  <div>
+                    <label class="form-label" for="ha-url-parent-input" style="font-size:12px;">부모 공용 Webhook URL (아빠·엄마 공통 fallback)</label>
+                    <input type="url" id="ha-url-parent-input" class="input" placeholder="예: http://192.168.0.x:8123/api/webhook/kids_time_parent" value="${escapeHtml(settings.ha_webhook_url_parent || '')}" />
+                  </div>
+                  ${parents
+                    .map(
+                      (pm) => `
+                    <div>
+                      <label class="form-label" for="ha-url-parent-${escapeHtml(pm.actor_key)}" style="font-size:12px;">${escapeHtml(pm.name)} 기기 전용 Webhook URL</label>
+                      <input type="url" id="ha-url-parent-${escapeHtml(pm.actor_key)}" class="input ha-parent-url-input" data-actor-key="${escapeHtml(pm.actor_key)}" placeholder="예: http://192.168.0.x:8123/api/webhook/kids_time_${escapeHtml(pm.actor_key)}" value="${escapeHtml(pm.ha_webhook_url || '')}" />
+                    </div>
+                  `
+                    )
+                    .join('')}
+                  ${ui.overview.children
+                    .map(
+                      (s) => `
+                    <div>
+                      <label class="form-label" for="ha-url-child-${s.child.id}" style="font-size:12px;">${escapeHtml(s.child.name)} 핸드폰 전용 Webhook URL</label>
+                      <input type="url" id="ha-url-child-${s.child.id}" class="input ha-child-url-input" data-child-id="${s.child.id}" placeholder="예: http://192.168.0.x:8123/api/webhook/kids_time_${s.child.id}" value="${escapeHtml(s.child.ha_webhook_url || '')}" />
+                    </div>
+                  `
+                    )
+                    .join('')}
+                  ${tablets
+                    .map(
+                      (t) => `
+                    <div>
+                      <label class="form-label" for="ha-url-tablet-${t.id}" style="font-size:12px;">${escapeHtml(t.name)} 전용 Webhook URL</label>
+                      <input type="url" id="ha-url-tablet-${t.id}" class="input ha-tablet-url-input" data-tablet-id="${t.id}" placeholder="예: http://192.168.0.x:8123/api/webhook/kids_time_tablet_${t.id}" value="${escapeHtml(t.ha_webhook_url || '')}" />
+                    </div>
+                  `
+                    )
+                    .join('')}
                 </div>
-                ${parents
-                  .map(
-                    (pm) => `
-                  <div>
-                    <label class="form-label" for="ha-url-parent-${escapeHtml(pm.actor_key)}" style="font-size:12px;">${escapeHtml(pm.name)} 기기 전용 Webhook URL</label>
-                    <input type="url" id="ha-url-parent-${escapeHtml(pm.actor_key)}" class="input ha-parent-url-input" data-actor-key="${escapeHtml(pm.actor_key)}" placeholder="예: http://192.168.0.x:8123/api/webhook/kids_time_${escapeHtml(pm.actor_key)}" value="${escapeHtml(pm.ha_webhook_url || '')}" />
-                  </div>
-                `
-                  )
-                  .join('')}
-                ${ui.overview.children
-                  .map(
-                    (s) => `
-                  <div>
-                    <label class="form-label" for="ha-url-child-${s.child.id}" style="font-size:12px;">${escapeHtml(s.child.name)} 핸드폰 전용 Webhook URL</label>
-                    <input type="url" id="ha-url-child-${s.child.id}" class="input ha-child-url-input" data-child-id="${s.child.id}" placeholder="예: http://192.168.0.x:8123/api/webhook/kids_time_${s.child.id}" value="${escapeHtml(s.child.ha_webhook_url || '')}" />
-                  </div>
-                `
-                  )
-                  .join('')}
-                ${tablets
-                  .map(
-                    (t) => `
-                  <div>
-                    <label class="form-label" for="ha-url-tablet-${t.id}" style="font-size:12px;">${escapeHtml(t.name)} 전용 Webhook URL</label>
-                    <input type="url" id="ha-url-tablet-${t.id}" class="input ha-tablet-url-input" data-tablet-id="${t.id}" placeholder="예: http://192.168.0.x:8123/api/webhook/kids_time_tablet_${t.id}" value="${escapeHtml(t.ha_webhook_url || '')}" />
-                  </div>
-                `
-                  )
-                  .join('')}
-              </div>
-            </details>
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              </details>
+            </div>
+
+            <div class="settings-kv-row" style="justify-content:flex-start; flex-wrap:wrap; gap:8px;">
               <button type="button" class="btn btn-sm btn-primary" data-action="save-ha">설정 저장</button>
               <button type="button" class="btn btn-sm btn-outline" data-action="test-ha">전체 테스트 전송</button>
-              <button type="button" class="btn btn-sm btn-outline" data-action="open-sound-test">${ICONS.volume}<span>기기별 소리 테스트</span></button>
+              <button type="button" class="btn btn-sm btn-ghost" data-action="open-sound-test">${ICONS.volume}<span>기기별 테스트 ›</span></button>
             </div>
           </section>
         </div>
       `;
     };
 
-    const renderDevicesSection = () => `
-      <div class="list-stack" style="gap: 14px;">
-        <section class="card">
-          <h3 style="margin:0 0 6px; font-size:16px; display:flex; align-items:center; gap:7px;">${ICONS.link}<span>자녀 폰 전용 접속 링크 (아이폰 12 미니 설치용)</span></h3>
-          <p class="helper-text" style="margin-bottom:12px;">
-            각 자녀의 아이폰 사파리에서 해당 전용 주소를 열고 <strong>공유 → 홈 화면에 추가</strong>해 주세요.<br />
-            스크린 타임 <em>웹 콘텐츠 &gt; 허용된 웹사이트만</em>에는 <strong>${escapeHtml(origin)}</strong>만 등록하면 됩니다.
-          </p>
-          <div class="list-stack">
+    const renderDevicesSection = () => {
+      let devIdx = 0;
+      return `
+        <div class="list-stack ${animWrapCls}" style="gap: 14px;">
+          <section class="card refero-card ${staggerCls}">
+            <div class="refero-card-head">
+              <div>
+                <h3 class="refero-card-title">${ICONS.link}<span>자녀 폰 전용 접속 링크</span></h3>
+                <p class="refero-card-sub">사파리 공유 → 홈 화면에 추가 · 허용 도메인: <strong>${escapeHtml(origin)}</strong></p>
+              </div>
+            </div>
             ${children
               .map((s) => {
                 const url = `${origin}/c/${s.child.access_token}`;
                 return `
-                  <div style="border:1px solid var(--border); border-radius:12px; padding:12px;">
-                    <div class="flex-between" style="margin-bottom:6px;">
-                      <strong>${escapeHtml(s.child.name)} 전용 링크</strong>
-                      <div style="display:flex; gap:6px;">
+                  <div class="settings-kv-stack rb-row" style="--i:${devIdx++};">
+                    <div class="flex-between" style="margin-bottom:6px; gap:8px;">
+                      <strong style="font-size:14px; display:flex; align-items:center; gap:7px;">
+                        <span class="child-dot" style="width:8px; height:8px; background:${escapeHtml(s.child.avatar_color)};"></span>
+                        <span>${escapeHtml(s.child.name)} 전용 링크</span>
+                      </strong>
+                      <div style="display:flex; gap:5px; flex-shrink:0;">
                         <button type="button" class="btn btn-xs btn-primary" data-action="copy-url" data-url="${escapeHtml(url)}">복사</button>
                         <a href="${escapeHtml(url)}" target="_blank" rel="noopener" class="btn btn-xs btn-outline" style="text-decoration:none;">열기</a>
                         <button type="button" class="btn btn-xs btn-ghost" data-action="rotate-token" data-child-id="${s.child.id}">재발급</button>
@@ -1531,35 +1515,32 @@ export function mountParentView(root) {
                 `;
               })
               .join('')}
-          </div>
-        </section>
+          </section>
 
-        <section class="card">
-          <div class="flex-between" style="margin-bottom:6px; flex-wrap:wrap; gap:8px;">
-            <h3 style="margin:0; font-size:16px; display:flex; align-items:center; gap:7px;">${ICONS.tablet}<span>태블릿 접속 링크 (아이패드 · 안드로이드 패드)</span></h3>
-            <button type="button" class="btn btn-xs btn-outline" data-action="open-tablet-add">+ 태블릿 추가</button>
-          </div>
-          <p class="helper-text" style="margin-bottom:12px;">
-            태블릿은 평소 지정된 자녀 전용으로 동작하며, 필요할 때만 부모가 <strong>공용 전환</strong>을 켜서 함께 쓸 수 있습니다.
-          </p>
-          <div class="list-stack">
+          <section class="card refero-card ${staggerCls}">
+            <div class="refero-card-head">
+              <div>
+                <h3 class="refero-card-title">${ICONS.tablet}<span>태블릿 접속 링크</span></h3>
+                <p class="refero-card-sub">평소엔 기본 자녀 전용, 필요할 때만 공용 전환을 켜세요.</p>
+              </div>
+              <button type="button" class="btn btn-xs btn-outline" data-action="open-tablet-add">+ 태블릿 추가</button>
+            </div>
             ${(ui.overview.tablets || [])
               .map((t) => {
                 const url = `${origin}/t/${t.access_token}`;
                 const typeText = t.device_type === 'ipad' ? 'iPad' : t.device_type === 'android' ? 'Android' : '태블릿';
                 const ownerText = t.default_child_name ? `기본: ${t.default_child_name}` : '미지정';
                 return `
-                  <div style="border:1px solid var(--border); border-radius:12px; padding:12px;">
+                  <div class="settings-kv-stack rb-row" style="--i:${devIdx++};">
                     <div class="flex-between" style="margin-bottom:6px; flex-wrap:wrap; gap:6px;">
                       <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                        <strong>${escapeHtml(t.name)}</strong>
-                        <span class="badge badge-neutral" style="padding:2px 7px; font-size:11px;">${escapeHtml(typeText)}</span>
-                        <span class="badge badge-media" style="padding:2px 7px; font-size:11px;">${escapeHtml(ownerText)}</span>
-                        <span class="badge ${t.allow_switch ? 'badge-ok' : 'badge-neutral'}" style="padding:2px 7px; font-size:11px;">${t.allow_switch ? '공용 켜짐' : '공용 꺼짐'}</span>
+                        <strong style="font-size:14px;">${escapeHtml(t.name)}</strong>
+                        <span class="badge badge-neutral" style="padding:2px 7px; font-size:10.5px;">${escapeHtml(typeText)}</span>
+                        <span class="badge badge-media" style="padding:2px 7px; font-size:10.5px;">${escapeHtml(ownerText)}</span>
                       </div>
-                      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                      <div style="display:flex; gap:5px; flex-wrap:wrap;">
                         <button type="button" class="btn btn-xs ${t.allow_switch ? 'btn-primary' : 'btn-outline'}" data-action="toggle-tablet-switch" data-tablet-id="${t.id}">
-                          ${t.allow_switch ? '공용 끄기' : '공용 켜기'}
+                          ${t.allow_switch ? '공용 켜짐' : '공용 꺼짐'}
                         </button>
                         <button type="button" class="btn btn-xs btn-primary" data-action="copy-url" data-url="${escapeHtml(url)}">복사</button>
                         <a href="${escapeHtml(url)}" target="_blank" rel="noopener" class="btn btn-xs btn-outline" style="text-decoration:none;">열기</a>
@@ -1572,66 +1553,71 @@ export function mountParentView(root) {
                 `;
               })
               .join('')}
-          </div>
-        </section>
-      </div>
-    `;
+          </section>
+        </div>
+      `;
+    };
 
     const renderSecuritySection = () => `
-      <div class="list-stack" style="gap: 14px;">
-        <section class="card">
-          <h3 style="margin:0 0 6px; font-size:16px; display:flex; align-items:center; gap:7px;">${ICONS.fingerprint}<span>지문 · Face ID 생체 인증</span></h3>
-          <p class="helper-text" style="margin-bottom:12px;">
-            아빠(갤럭시 폴드8 지문)와 엄마(아이폰 16 프로 Face ID) 각 기기에서 등록해 두면 PIN 없이 바로 잠금 해제됩니다.
-          </p>
-          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom: 12px;">
-            <input type="text" id="passkey-device-label" class="input" style="flex:1; min-width:180px;" value="${escapeHtml(detectDeviceLabel(ui.auth.actor))}" placeholder="기기 이름 (예: 아빠 폴드8)" />
-            <button type="button" class="btn btn-sm btn-primary" data-action="register-passkey">이 기기 생체 인증 등록</button>
+      <div class="list-stack ${animWrapCls}" style="gap: 14px;">
+        <section class="card refero-card">
+          <div class="refero-card-head">
+            <div>
+              <h3 class="refero-card-title">${ICONS.fingerprint}<span>지문 · Face ID 생체 인증</span></h3>
+              <p class="refero-card-sub">각 부모 기기에서 등록해 두면 PIN 입력 없이 잠금 해제됩니다.</p>
+            </div>
           </div>
-
+          <div class="settings-kv-stack">
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <input type="text" id="passkey-device-label" class="input" style="flex:1; min-width:180px;" value="${escapeHtml(detectDeviceLabel(ui.auth.actor))}" placeholder="기기 이름 (예: 아빠 폴드8)" />
+              <button type="button" class="btn btn-sm btn-primary" data-action="register-passkey">이 기기 등록</button>
+            </div>
+          </div>
           ${
             passkeys.length > 0
-              ? `<div class="list-stack">
-                  ${passkeys
-                    .map(
-                      (pk) => `
-                    <div class="list-item" style="padding:9px 12px; align-items:center;">
-                      <div>
-                        <strong style="font-size:13.5px;">${escapeHtml(pk.device_label || pk.actor_name)}</strong>
-                        <div class="list-item-meta">${escapeHtml(pk.actor_name)} · 등록 ${formatKstDateTime(pk.created_at)}</div>
-                      </div>
-                      <button type="button" class="btn btn-xs btn-ghost" data-action="delete-passkey" data-id="${escapeHtml(pk.id)}">삭제</button>
+              ? passkeys
+                  .map(
+                    (pk) => `
+                  <div class="settings-kv-row compact">
+                    <div>
+                      <strong style="font-size:13.5px;">${escapeHtml(pk.device_label || pk.actor_name)}</strong>
+                      <div class="list-item-meta">${escapeHtml(pk.actor_name)} · 등록 ${formatKstDateTime(pk.created_at)}</div>
                     </div>
-                  `
-                    )
-                    .join('')}
-                </div>`
-              : '<div class="helper-text">아직 등록된 생체 인증이 없습니다.</div>'
+                    <button type="button" class="btn btn-xs btn-ghost" data-action="delete-passkey" data-id="${escapeHtml(pk.id)}">삭제</button>
+                  </div>
+                `
+                  )
+                  .join('')
+              : '<div class="settings-kv-row compact"><span class="helper-text" style="margin:0;">아직 등록된 생체 인증이 없습니다.</span></div>'
           }
         </section>
 
-        <section class="card">
-          <div class="flex-between" style="margin-bottom:8px; gap:8px; flex-wrap:wrap;">
-            <h3 style="margin:0; font-size:16px;">부모 PIN 변경</h3>
+        <section class="card refero-card">
+          <div class="refero-card-head">
+            <div>
+              <h3 class="refero-card-title">부모 PIN 변경</h3>
+            </div>
             ${settings.pin_is_default ? '<span class="badge badge-warn">초기 PIN(1234) 변경 권장</span>' : ''}
           </div>
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
-            <div>
-              <label class="form-label" for="current-pin-input">현재 PIN</label>
-              <input type="password" id="current-pin-input" class="input" inputmode="numeric" maxlength="8" placeholder="현재 PIN" />
+          <div class="settings-kv-stack">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+              <div>
+                <label class="form-label" for="current-pin-input">현재 PIN</label>
+                <input type="password" id="current-pin-input" class="input" inputmode="numeric" maxlength="8" placeholder="현재 PIN" />
+              </div>
+              <div>
+                <label class="form-label" for="new-pin-input">새 PIN (4~8자리 숫자)</label>
+                <input type="password" id="new-pin-input" class="input" inputmode="numeric" maxlength="8" placeholder="새 PIN" />
+              </div>
             </div>
-            <div>
-              <label class="form-label" for="new-pin-input">새 PIN (4~8자리 숫자)</label>
-              <input type="password" id="new-pin-input" class="input" inputmode="numeric" maxlength="8" placeholder="새 PIN" />
-            </div>
+            <button type="button" class="btn btn-sm btn-outline" data-action="save-pin">부모 PIN 변경하기</button>
           </div>
-          <button type="button" class="btn btn-sm btn-outline" data-action="save-pin">부모 PIN 변경하기</button>
         </section>
       </div>
     `;
 
     const renderDisplaySection = () => `
-      <div class="list-stack" style="gap: 14px;">
+      <div class="list-stack ${animWrapCls}" style="gap: 14px;">
         <section class="card">
           <h3 style="margin:0 0 6px; font-size:16px; display:flex; align-items:center; gap:7px;">${ICONS.palette}<span>화면 디자인 스타일 · 테마 (이 기기 전용)</span></h3>
           <p class="helper-text" style="margin-bottom:12px;">
@@ -1841,24 +1827,9 @@ export function mountParentView(root) {
                 평일 사용 예외 허용 (켜면 평일에도 시작 가능)
               </label>
             </div>
-            <div class="divider"></div>
-            <div class="form-group">
-              <label style="display:flex; align-items:center; gap:8px; font-weight:650; font-size:14px; cursor:pointer;">
-                <input type="checkbox" id="cs-app-notify" ${ui.childSettingsDraft.app_notify_enabled ? 'checked' : ''} style="width:18px; height:18px;" />
-                ${escapeHtml(snap.child.name)} 핸드폰 앱 알림 (웹 푸시)
-              </label>
-            </div>
-            <div class="form-group">
-              <label style="display:flex; align-items:center; gap:8px; font-weight:650; font-size:14px; cursor:pointer;">
-                <input type="checkbox" id="cs-ha-notify" ${ui.childSettingsDraft.ha_notify_enabled ? 'checked' : ''} style="width:18px; height:18px;" />
-                ${escapeHtml(snap.child.name)} 핸드폰 HA 알림 (Home Assistant)
-              </label>
-            </div>
-            <div class="form-group">
-              <label style="display:flex; align-items:center; gap:8px; font-weight:650; font-size:14px; cursor:pointer;">
-                <input type="checkbox" id="cs-ha-sound" ${ui.childSettingsDraft.ha_sound_enabled ? 'checked' : ''} style="width:18px; height:18px;" />
-                Home Assistant 소리·음성(TTS) 켜기
-              </label>
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; border-radius:12px; background:var(--surface-subtle); border:1px solid var(--border); margin-bottom:14px;">
+              <span class="helper-text" style="margin:0;">앱 알림 · HA 소리 제어는 알림·소리 탭에서 관리합니다.</span>
+              <button type="button" class="btn btn-xs btn-outline" data-action="go-alert-settings">이동 ›</button>
             </div>
             <button type="button" class="btn btn-lg btn-primary" data-action="submit-child-settings" ${ui.busy ? 'disabled' : ''}>
               설정 저장하기
@@ -1890,23 +1861,62 @@ export function mountParentView(root) {
       const parentPushCount = pushDevices.filter((d) => d.role === 'parent').length;
       const countParentActorPush = (actorName) =>
         pushDevices.filter((d) => d.role === 'parent' && d.actor_name === actorName).length;
-
-      const busyTabletsByOther = new Map();
-      for (const s of childrenList) {
-        if (s.active_session?.started_tablet_id) {
-          busyTabletsByOther.set(s.active_session.started_tablet_id, s.child.id);
-        }
-      }
-
       const countChildPhonePushTargets = (snap) =>
         pushDevices.filter((d) => d.role === 'child' && d.child_id === snap.child.id).length;
 
-      const formatHaHint = (haOn, haSoundOn) => {
-        if (!haOn && !haSoundOn) return '<span class="test-target-sub is-off">HA 꺼짐</span>';
-        if (!haOn && haSoundOn) return '<span class="test-target-sub">HA 소리만</span>';
-        if (!haSoundOn) return '<span class="test-target-sub is-off">HA 무음</span>';
-        return '';
+      const formatTargetSummary = (appOn, haOn, haSoundOn, pushCount) => {
+        const parts = [`푸시 ${pushCount}대`];
+        if (!appOn) parts.push('<span class="is-off">앱 꺼짐</span>');
+        if (!haOn && !haSoundOn) parts.push('<span class="is-off">HA 꺼짐</span>');
+        else if (!haOn && haSoundOn) parts.push('<span class="is-soundonly">HA 소리만</span>');
+        else if (!haSoundOn) parts.push('<span class="is-off">HA 무음</span>');
+        return `<span class="test-target-sub">${parts.join(' · ')}</span>`;
       };
+
+      const rows = [
+        ...parentsList.map((pm) => ({
+          name: pm.name,
+          haReady: Boolean(String(pm.ha_webhook_url || '').trim() || haParentUrl || haGlobalUrl),
+          haDataAttr: `data-target="parent" data-actor-key="${escapeHtml(pm.actor_key)}"`,
+          pushDataAttr: `data-target="parent" data-actor-name="${escapeHtml(pm.name)}"`,
+          pushCount: countParentActorPush(pm.name),
+          subHtml: formatTargetSummary(
+            pm.app_notify_enabled !== false,
+            pm.ha_notify_enabled !== false,
+            pm.ha_sound_enabled !== false,
+            countParentActorPush(pm.name)
+          ),
+        })),
+        ...childrenList.map((s) => ({
+          name: `${s.child.name} 핸드폰`,
+          haReady: Boolean(String(s.child?.ha_webhook_url || '').trim() || haGlobalUrl),
+          haDataAttr: `data-target="child" data-child-id="${s.child.id}"`,
+          pushDataAttr: `data-target="child" data-child-id="${s.child.id}"`,
+          pushCount: countChildPhonePushTargets(s),
+          subHtml: formatTargetSummary(
+            s.child.app_notify_enabled !== false,
+            s.child.ha_notify_enabled !== false,
+            s.child.ha_sound_enabled !== false,
+            countChildPhonePushTargets(s)
+          ),
+        })),
+        ...tabletsList.map((t) => {
+          const tCnt = pushDevices.filter((d) => d.role === 'tablet' && d.tablet_id === t.id).length;
+          return {
+            name: t.name,
+            haReady: Boolean(String(t.ha_webhook_url || '').trim() || haGlobalUrl),
+            haDataAttr: `data-target="tablet" data-tablet-id="${t.id}"`,
+            pushDataAttr: `data-target="tablet" data-tablet-id="${t.id}"`,
+            pushCount: tCnt,
+            subHtml: formatTargetSummary(
+              t.app_notify_enabled !== false,
+              t.ha_notify_enabled !== false,
+              t.ha_sound_enabled !== false,
+              tCnt
+            ),
+          };
+        }),
+      ];
 
       return `
         <div class="modal-backdrop" data-action="close-modal-backdrop">
@@ -1916,132 +1926,59 @@ export function mountParentView(root) {
               <button type="button" class="btn btn-xs btn-ghost" data-action="close-modal">닫기</button>
             </div>
 
-            <div class="form-group">
-              <label class="form-label">1. 가족 기기 음성·알람 테스트 (Home Assistant)</label>
-              ${
-                !haAllReady
-                  ? `<div class="banner banner-warn" style="margin-bottom:8px;">
-                       <div>Home Assistant Webhook URL이 아직 등록되지 않았습니다.</div>
-                       <button type="button" class="btn btn-xs btn-outline" data-action="go-ha-settings">설정하기</button>
+            ${
+              !haAllReady
+                ? `<div class="banner banner-warn" style="margin-bottom:10px;">
+                     <div>Home Assistant Webhook URL이 아직 등록되지 않았습니다.</div>
+                     <button type="button" class="btn btn-xs btn-outline" data-action="go-ha-settings">설정하기</button>
+                   </div>`
+                : !haEnabled
+                  ? `<div class="banner banner-info" style="margin-bottom:10px;">
+                       <div>Webhook 활성화가 꺼져 있습니다. 테스트 후 실제 사용 시 켜주세요.</div>
+                       <button type="button" class="btn btn-xs btn-outline" data-action="go-ha-settings">설정 열기</button>
                      </div>`
-                  : !haEnabled
-                    ? `<div class="banner banner-info" style="margin-bottom:8px;">
-                         <div>Webhook 활성화가 꺼져 있습니다. 테스트 전송 후 실제 사용 시 설정에서 켜주세요.</div>
-                         <button type="button" class="btn btn-xs btn-outline" data-action="go-ha-settings">설정 열기</button>
-                       </div>`
-                    : `<p class="helper-text" style="margin-bottom:8px;">
-                         ${
-                           hasAnyDedicatedHa
-                             ? '설정된 전용/기본 Webhook URL로 선택한 대상에게만 음성·알람 테스트를 보냅니다.'
-                             : '단일 Webhook 사용 시 6개 기기별 <code>notify_*</code>·<code>sound_*</code> 값을 전송합니다.'
-                         }
-                       </p>`
-              }
-              <button type="button" class="btn btn-lg btn-primary" style="width:100%; margin-bottom:8px;" data-action="test-ha-target" data-target="all" ${!haAllReady ? 'disabled' : ''}>
-                ${ICONS.volume}<span>전체 가족 기기 소리 테스트</span>
+                  : ''
+            }
+
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:12px;">
+              <button type="button" class="btn btn-sm btn-primary" data-action="test-ha-target" data-target="all" ${!haAllReady ? 'disabled' : ''}>
+                ${ICONS.home}<span>전체 HA 테스트</span>
               </button>
-              <div class="test-target-grid">
-                ${parentsList
-                  .map((pm) => {
-                    const pReady = Boolean(String(pm.ha_webhook_url || '').trim() || haParentUrl || haGlobalUrl);
-                    const hint = formatHaHint(pm.ha_notify_enabled !== false, pm.ha_sound_enabled !== false);
-                    return `
-                  <button type="button" class="btn btn-sm btn-outline test-target-btn" data-action="test-ha-target" data-target="parent" data-actor-key="${escapeHtml(pm.actor_key)}" ${!pReady ? 'disabled' : ''}>
-                    <span>${escapeHtml(pm.name)}</span>
-                    ${hint}
-                  </button>
-                `;
-                  })
-                  .join('')}
-                ${childrenList
-                  .map((s) => {
-                    const cReady = Boolean(String(s.child?.ha_webhook_url || '').trim() || haGlobalUrl);
-                    const hint = formatHaHint(s.child.ha_notify_enabled !== false, s.child.ha_sound_enabled !== false);
-                    return `
-                  <button type="button" class="btn btn-sm btn-outline test-target-btn" data-action="test-ha-target" data-target="child" data-child-id="${s.child.id}" ${!cReady ? 'disabled' : ''}>
-                    <span>${escapeHtml(s.child.name)} 핸드폰</span>
-                    ${hint}
-                  </button>
-                `;
-                  })
-                  .join('')}
-                ${tabletsList
-                  .map((t) => {
-                    const tReady = Boolean(String(t.ha_webhook_url || '').trim() || haGlobalUrl);
-                    const hint = formatHaHint(t.ha_notify_enabled !== false, t.ha_sound_enabled !== false);
-                    return `
-                  <button type="button" class="btn btn-sm btn-outline test-target-btn" data-action="test-ha-target" data-target="tablet" data-tablet-id="${t.id}" ${!tReady ? 'disabled' : ''}>
-                    <span>${escapeHtml(t.name)}</span>
-                    ${hint}
-                  </button>
-                `;
-                  })
-                  .join('')}
-              </div>
-              <button type="button" class="btn btn-xs btn-ghost" style="width:100%; margin-top:8px; border:1px solid var(--border);" data-action="test-ha-target" data-target="parent" ${!haParentReady ? 'disabled' : ''}>
-                부모 전체 기기 테스트
+              <button type="button" class="btn btn-sm btn-outline" data-action="test-push-target" data-target="all">
+                ${ICONS.bell}<span>전체 웹 푸시 (${pushDevices.length}대)</span>
               </button>
             </div>
 
-            <div class="divider"></div>
-
-            <div class="form-group">
-              <label class="form-label">2. 기기별 앱 웹 푸시 알림 테스트</label>
-              <p class="helper-text" style="margin-bottom:8px;">
-                Home Assistant 없이도 이 앱에 <strong>알림 켜기</strong>가 연결된 각 기기로 테스트 푸시를 보냅니다.
-              </p>
-              <button type="button" class="btn btn-sm btn-outline" style="width:100%; margin-bottom:8px;" data-action="test-push-target" data-target="all">
-                ${ICONS.bell}<span>전체 등록 기기 푸시 전송 (${pushDevices.length}대)</span>
-              </button>
-              <div class="test-target-grid" style="margin-bottom:8px;">
-                ${parentsList
-                  .map((pm) => {
-                    const cnt = countParentActorPush(pm.name);
-                    const offNote = pm.app_notify_enabled === false ? '<span class="test-target-sub is-off">앱 알림 꺼짐</span>' : '';
-                    return `
-                  <button type="button" class="btn btn-sm btn-outline test-target-btn" data-action="test-push-target" data-target="parent" data-actor-name="${escapeHtml(pm.name)}">
-                    <span>${escapeHtml(pm.name)} (${cnt}대)</span>
-                    ${offNote}
+            <div class="test-matrix-card" style="margin-bottom:12px;">
+              ${rows
+                .map(
+                  (r) => `
+                <div class="test-matrix-row">
+                  <div style="min-width:0;">
+                    <div class="test-target-name">${escapeHtml(r.name)}</div>
+                    ${r.subHtml}
+                  </div>
+                  <button type="button" class="btn btn-xs btn-outline" data-action="test-ha-target" ${r.haDataAttr} ${!r.haReady ? 'disabled' : ''}>
+                    HA 테스트
                   </button>
-                `;
-                  })
-                  .join('')}
-                ${childrenList
-                  .map((s) => {
-                    const cnt = countChildPhonePushTargets(s);
-                    const offNote = s.child.app_notify_enabled === false ? '<span class="test-target-sub is-off">앱 알림 꺼짐</span>' : '';
-                    return `
-                  <button type="button" class="btn btn-sm btn-outline test-target-btn" data-action="test-push-target" data-target="child" data-child-id="${s.child.id}">
-                    <span>${escapeHtml(s.child.name)} 폰 (${cnt}대)</span>
-                    ${offNote}
+                  <button type="button" class="btn btn-xs btn-outline" data-action="test-push-target" ${r.pushDataAttr}>
+                    푸시 (${r.pushCount})
                   </button>
-                `;
-                  })
-                  .join('')}
-                ${tabletsList
-                  .map((t) => {
-                    const tCnt = pushDevices.filter((d) => d.role === 'tablet' && d.tablet_id === t.id).length;
-                    const offNote = t.app_notify_enabled === false ? '<span class="test-target-sub is-off">앱 알림 꺼짐</span>' : '';
-                    return `
-                  <button type="button" class="btn btn-sm btn-outline test-target-btn" data-action="test-push-target" data-target="tablet" data-tablet-id="${t.id}">
-                    <span>${escapeHtml(t.name)} (${tCnt}대)</span>
-                    ${offNote}
-                  </button>
-                `;
-                  })
-                  .join('')}
-              </div>
-              <button type="button" class="btn btn-xs btn-ghost" style="width:100%; border:1px solid var(--border);" data-action="test-push-target" data-target="parent">
-                부모 전체 (${parentPushCount}대)
-              </button>
+                </div>
+              `
+                )
+                .join('')}
             </div>
 
-            <div class="divider"></div>
-
-            <div class="form-group" style="margin-bottom:4px;">
-              <label class="form-label">3. 현재 이 기기(브라우저) 직접 소리 재생</label>
-              <button type="button" class="btn btn-sm btn-outline" style="width:100%;" data-action="test-browser-sound">
-                ${ICONS.volume}<span>이 기기 스피커·음성 테스트</span>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-xs btn-ghost" style="flex:1; border:1px solid var(--border);" data-action="test-ha-target" data-target="parent" ${!haParentReady ? 'disabled' : ''}>
+                부모 전체 HA
+              </button>
+              <button type="button" class="btn btn-xs btn-ghost" style="flex:1; border:1px solid var(--border);" data-action="test-push-target" data-target="parent">
+                부모 전체 푸시 (${parentPushCount})
+              </button>
+              <button type="button" class="btn btn-xs btn-outline" style="flex:1;" data-action="test-browser-sound">
+                ${ICONS.volume}<span>이 기기 소리</span>
               </button>
             </div>
           </div>
@@ -2096,24 +2033,9 @@ export function mountParentView(root) {
             </div>
             ${
               isEdit
-                ? `<div class="divider"></div>
-                   <div class="form-group">
-                     <label style="display:flex; align-items:center; gap:8px; font-weight:650; font-size:14px; cursor:pointer;">
-                       <input type="checkbox" id="ts-app-notify" ${ui.tabletSettingsDraft.app_notify_enabled ? 'checked' : ''} style="width:18px; height:18px;" />
-                       태블릿 앱 알림 (웹 푸시)
-                     </label>
-                   </div>
-                   <div class="form-group">
-                     <label style="display:flex; align-items:center; gap:8px; font-weight:650; font-size:14px; cursor:pointer;">
-                       <input type="checkbox" id="ts-ha-notify" ${ui.tabletSettingsDraft.ha_notify_enabled ? 'checked' : ''} style="width:18px; height:18px;" />
-                       태블릿 HA 알림 (Home Assistant)
-                     </label>
-                   </div>
-                   <div class="form-group">
-                     <label style="display:flex; align-items:center; gap:8px; font-weight:650; font-size:14px; cursor:pointer;">
-                       <input type="checkbox" id="ts-ha-sound" ${ui.tabletSettingsDraft.ha_sound_enabled ? 'checked' : ''} style="width:18px; height:18px;" />
-                       Home Assistant 소리·음성(TTS) 켜기
-                     </label>
+                ? `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; border-radius:12px; background:var(--surface-subtle); border:1px solid var(--border); margin-bottom:14px;">
+                     <span class="helper-text" style="margin:0;">앱 알림 · HA 소리 제어는 알림·소리 탭에서 관리합니다.</span>
+                     <button type="button" class="btn btn-xs btn-outline" data-action="go-alert-settings">이동 ›</button>
                    </div>`
                 : ''
             }
@@ -2297,6 +2219,21 @@ export function mountParentView(root) {
       slider.style.transform = `translateX(${nextTabIdx * 100}%)`;
     }
     ui.prevTabIdx = nextTabIdx;
+
+    const subSlider = root.querySelector('.settings-subnav-slider');
+    const subOrder = ['alerts', 'ha', 'devices', 'security', 'display'];
+    const nextSubIdx = Math.max(0, subOrder.indexOf(ui.settingsSubTab));
+    if (subSlider && ui.prevSubIdx !== nextSubIdx) {
+      subSlider.style.transition = 'none';
+      subSlider.style.transform = `translateX(${ui.prevSubIdx * 100}%)`;
+      void subSlider.offsetWidth;
+      subSlider.style.transition = '';
+      subSlider.style.transform = `translateX(${nextSubIdx * 100}%)`;
+    }
+    if (ui.activeTab === 'settings') {
+      ui.prevSubIdx = nextSubIdx;
+    }
+    ui.animateSection = false;
   }
 
   root.addEventListener('submit', async (e) => {
@@ -2379,13 +2316,7 @@ export function mountParentView(root) {
   root.addEventListener('change', (e) => {
     if (e.target.id === 'cs-apply-week') ui.childSettingsDraft.apply_to_current_week = e.target.checked;
     else if (e.target.id === 'cs-weekday-allowed') ui.childSettingsDraft.weekday_allowed = e.target.checked;
-    else if (e.target.id === 'cs-app-notify') ui.childSettingsDraft.app_notify_enabled = e.target.checked;
-    else if (e.target.id === 'cs-ha-notify') ui.childSettingsDraft.ha_notify_enabled = e.target.checked;
-    else if (e.target.id === 'cs-ha-sound') ui.childSettingsDraft.ha_sound_enabled = e.target.checked;
     else if (e.target.id === 'ts-allow-switch') ui.tabletSettingsDraft.allow_switch = e.target.checked;
-    else if (e.target.id === 'ts-app-notify') ui.tabletSettingsDraft.app_notify_enabled = e.target.checked;
-    else if (e.target.id === 'ts-ha-notify') ui.tabletSettingsDraft.ha_notify_enabled = e.target.checked;
-    else if (e.target.id === 'ts-ha-sound') ui.tabletSettingsDraft.ha_sound_enabled = e.target.checked;
   });
 
   root.addEventListener('click', async (e) => {
@@ -2423,6 +2354,7 @@ export function mountParentView(root) {
     }
 
     if (action === 'switch-tab') {
+      if (ui.activeTab !== btn.dataset.tab || btn.dataset.subtab) ui.animateSection = true;
       ui.activeTab = btn.dataset.tab;
       if (btn.dataset.subtab) setSettingsSubTab(btn.dataset.subtab);
       render();
@@ -2430,6 +2362,7 @@ export function mountParentView(root) {
     }
 
     if (action === 'switch-settings-subtab') {
+      if (ui.activeTab !== 'settings' || ui.settingsSubTab !== btn.dataset.subtab) ui.animateSection = true;
       ui.activeTab = 'settings';
       setSettingsSubTab(btn.dataset.subtab);
       render();
@@ -2619,10 +2552,6 @@ export function mountParentView(root) {
       const mins = Number(root.querySelector('#cs-min-input')?.value ?? ui.childSettingsDraft.default_weekly_minutes);
       const applyWeek = Boolean(root.querySelector('#cs-apply-week')?.checked);
       const weekdayAllowed = Boolean(root.querySelector('#cs-weekday-allowed')?.checked);
-      const appNotifyEnabled = Boolean(root.querySelector('#cs-app-notify')?.checked);
-      const haNotifyEnabled = Boolean(root.querySelector('#cs-ha-notify')?.checked);
-      const haSoundEl = root.querySelector('#cs-ha-sound');
-      const haSoundEnabled = haSoundEl ? Boolean(haSoundEl.checked) : ui.childSettingsDraft.ha_sound_enabled;
 
       ui.busy = true;
       render();
@@ -2633,9 +2562,6 @@ export function mountParentView(root) {
             name,
             default_weekly_minutes: mins,
             weekday_allowed: weekdayAllowed,
-            app_notify_enabled: appNotifyEnabled,
-            ha_notify_enabled: haNotifyEnabled,
-            ha_sound_enabled: haSoundEnabled,
             apply_to_current_week: applyWeek,
           },
         });
@@ -2795,18 +2721,6 @@ export function mountParentView(root) {
       if (!name) return showToast('태블릿 이름을 입력해 주세요.', true);
 
       const isEdit = ui.modal?.tabletId != null;
-      const appNotifyEnabled = isEdit
-        ? Boolean(root.querySelector('#ts-app-notify')?.checked ?? ui.tabletSettingsDraft.app_notify_enabled)
-        : true;
-      const haNotifyEnabled = isEdit
-        ? Boolean(root.querySelector('#ts-ha-notify')?.checked ?? ui.tabletSettingsDraft.ha_notify_enabled)
-        : true;
-      const haSoundEl = root.querySelector('#ts-ha-sound');
-      const haSoundEnabled = isEdit
-        ? haSoundEl
-          ? Boolean(haSoundEl.checked)
-          : ui.tabletSettingsDraft.ha_sound_enabled
-        : true;
 
       ui.busy = true;
       render();
@@ -2818,13 +2732,6 @@ export function mountParentView(root) {
             device_type: ui.tabletSettingsDraft.device_type,
             default_child_id: defChild,
             allow_switch: allowSwitch,
-            ...(isEdit
-              ? {
-                  app_notify_enabled: appNotifyEnabled,
-                  ha_notify_enabled: haNotifyEnabled,
-                  ha_sound_enabled: haSoundEnabled,
-                }
-              : {}),
           },
         });
         ui.overview = res.overview;
@@ -2991,6 +2898,12 @@ export function mountParentView(root) {
           : kind === 'tablet'
             ? ui.overview?.tablets?.find((t) => String(t.id) === String(memberId))?.name || '태블릿'
             : `${ui.overview?.children?.find((s) => String(s.child.id) === String(memberId))?.child?.name || '자녀'} 핸드폰`;
+
+      // Optimistically animate the spring switch thumb without destroying the DOM element
+      const prevChecked = btn.getAttribute('aria-checked');
+      const prevNext = btn.dataset.next;
+      btn.setAttribute('aria-checked', nextVal ? 'true' : 'false');
+      btn.dataset.next = nextVal ? '0' : '1';
       try {
         const res = await apiFetch(endpoint, { method: 'PUT', body: payload });
         ui.overview = res.overview;
@@ -3001,8 +2914,49 @@ export function mountParentView(root) {
               ? `${memberName} Home Assistant 알림을 ${nextVal ? '켰습니다' : '껐습니다'}.`
               : `${memberName} Home Assistant 소리알림을 ${nextVal ? '켰습니다' : '껐습니다'}.`;
         showToast(msg);
-        render();
+
+        const rowEl = btn.closest('[data-alert-row]');
+        const subEl = rowEl?.querySelector('.alert-row-sub');
+        if (rowEl && subEl) {
+          const devs = res.overview.push_devices || [];
+          let targetObj = null;
+          let baseText = '';
+          if (kind === 'parent') {
+            targetObj = (res.overview.parents || []).find((p) => p.actor_key === memberId);
+            const mDevs = devs.filter((d) => d.role === 'parent' && d.actor_name === targetObj?.name);
+            baseText = mDevs.length > 0 ? mDevs.map((d) => d.actor_label || '기기').join(', ') : '푸시 미연결';
+          } else if (kind === 'tablet') {
+            targetObj = (res.overview.tablets || []).find((t) => String(t.id) === String(memberId));
+            const tDevs = devs.filter((d) => d.role === 'tablet' && String(d.tablet_id) === String(memberId));
+            const ownerText = targetObj?.default_child_name ? `기본: ${targetObj.default_child_name}` : '공용';
+            baseText =
+              tDevs.length > 0
+                ? `${ownerText} · ${tDevs.map((d) => d.actor_label || targetObj?.name).join(', ')}`
+                : `${ownerText} · 미연결`;
+          } else {
+            targetObj = (res.overview.children || []).find((s) => String(s.child.id) === String(memberId))?.child;
+            const cDevs = devs.filter((d) => d.role === 'child' && String(d.child_id) === String(memberId));
+            baseText =
+              cDevs.length > 0
+                ? cDevs.map((d) => d.actor_label || `${targetObj?.name} 핸드폰`).join(', ')
+                : '푸시 미연결';
+          }
+          if (targetObj) {
+            subEl.innerHTML = buildAlertRowSubHtml({
+              baseText,
+              appOn: targetObj.app_notify_enabled !== false,
+              haOn: targetObj.ha_notify_enabled !== false,
+              haSoundOn: targetObj.ha_sound_enabled !== false,
+            });
+          } else {
+            render();
+          }
+        } else {
+          render();
+        }
       } catch (err) {
+        btn.setAttribute('aria-checked', prevChecked || 'false');
+        btn.dataset.next = prevNext || '1';
         showToast(err.message, true);
       }
       return;
@@ -3124,8 +3078,18 @@ export function mountParentView(root) {
 
     if (action === 'go-ha-settings') {
       ui.modal = null;
+      ui.animateSection = true;
       ui.activeTab = 'settings';
       setSettingsSubTab('ha');
+      render();
+      return;
+    }
+
+    if (action === 'go-alert-settings') {
+      ui.modal = null;
+      ui.animateSection = true;
+      ui.activeTab = 'settings';
+      setSettingsSubTab('alerts');
       render();
       return;
     }

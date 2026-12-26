@@ -148,6 +148,10 @@ export function initSchema() {
       access_token TEXT NOT NULL UNIQUE,
       default_child_id INTEGER REFERENCES children(id) ON DELETE SET NULL,
       allow_switch INTEGER NOT NULL DEFAULT 0,
+      app_notify_enabled INTEGER NOT NULL DEFAULT 1,
+      ha_notify_enabled INTEGER NOT NULL DEFAULT 1,
+      ha_sound_enabled INTEGER NOT NULL DEFAULT 1,
+      ha_webhook_url TEXT NOT NULL DEFAULT '',
       sort_order INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL
     );
@@ -158,6 +162,9 @@ export function initSchema() {
       name TEXT NOT NULL UNIQUE,
       notify_enabled INTEGER NOT NULL DEFAULT 1,
       sound_enabled INTEGER NOT NULL DEFAULT 1,
+      app_notify_enabled INTEGER NOT NULL DEFAULT 1,
+      ha_notify_enabled INTEGER NOT NULL DEFAULT 1,
+      ha_sound_enabled INTEGER NOT NULL DEFAULT 1,
       ha_webhook_url TEXT NOT NULL DEFAULT '',
       sort_order INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL
@@ -222,6 +229,46 @@ export function initSchema() {
   }
   if (!childCols.some((c) => c.name === 'sound_enabled')) {
     db.exec('ALTER TABLE children ADD COLUMN sound_enabled INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!childCols.some((c) => c.name === 'app_notify_enabled')) {
+    db.exec('ALTER TABLE children ADD COLUMN app_notify_enabled INTEGER NOT NULL DEFAULT 1');
+    db.exec('UPDATE children SET app_notify_enabled = notify_enabled');
+  }
+  if (!childCols.some((c) => c.name === 'ha_notify_enabled')) {
+    db.exec('ALTER TABLE children ADD COLUMN ha_notify_enabled INTEGER NOT NULL DEFAULT 1');
+    db.exec('UPDATE children SET ha_notify_enabled = notify_enabled');
+  }
+  if (!childCols.some((c) => c.name === 'ha_sound_enabled')) {
+    db.exec('ALTER TABLE children ADD COLUMN ha_sound_enabled INTEGER NOT NULL DEFAULT 1');
+    db.exec('UPDATE children SET ha_sound_enabled = sound_enabled');
+  }
+
+  const parentCols = db.prepare('PRAGMA table_info(parent_members)').all();
+  if (!parentCols.some((c) => c.name === 'app_notify_enabled')) {
+    db.exec('ALTER TABLE parent_members ADD COLUMN app_notify_enabled INTEGER NOT NULL DEFAULT 1');
+    db.exec('UPDATE parent_members SET app_notify_enabled = notify_enabled');
+  }
+  if (!parentCols.some((c) => c.name === 'ha_notify_enabled')) {
+    db.exec('ALTER TABLE parent_members ADD COLUMN ha_notify_enabled INTEGER NOT NULL DEFAULT 1');
+    db.exec('UPDATE parent_members SET ha_notify_enabled = notify_enabled');
+  }
+  if (!parentCols.some((c) => c.name === 'ha_sound_enabled')) {
+    db.exec('ALTER TABLE parent_members ADD COLUMN ha_sound_enabled INTEGER NOT NULL DEFAULT 1');
+    db.exec('UPDATE parent_members SET ha_sound_enabled = sound_enabled');
+  }
+
+  const tabletCols = db.prepare('PRAGMA table_info(tablets)').all();
+  if (!tabletCols.some((c) => c.name === 'app_notify_enabled')) {
+    db.exec('ALTER TABLE tablets ADD COLUMN app_notify_enabled INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!tabletCols.some((c) => c.name === 'ha_notify_enabled')) {
+    db.exec('ALTER TABLE tablets ADD COLUMN ha_notify_enabled INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!tabletCols.some((c) => c.name === 'ha_sound_enabled')) {
+    db.exec('ALTER TABLE tablets ADD COLUMN ha_sound_enabled INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!tabletCols.some((c) => c.name === 'ha_webhook_url')) {
+    db.exec("ALTER TABLE tablets ADD COLUMN ha_webhook_url TEXT NOT NULL DEFAULT ''");
   }
 
   const sessionCols = db.prepare('PRAGMA table_info(sessions)').all();
@@ -301,8 +348,8 @@ export function initSchema() {
   const parentCount = db.prepare('SELECT COUNT(*) AS cnt FROM parent_members').get().cnt;
   if (parentCount === 0) {
     const insertParent = db.prepare(
-      `INSERT INTO parent_members (actor_key, name, notify_enabled, sound_enabled, ha_webhook_url, sort_order, updated_at)
-       VALUES (?, ?, 1, 1, '', ?, ?)`
+      `INSERT INTO parent_members (actor_key, name, notify_enabled, sound_enabled, app_notify_enabled, ha_notify_enabled, ha_sound_enabled, ha_webhook_url, sort_order, updated_at)
+       VALUES (?, ?, 1, 1, 1, 1, 1, '', ?, ?)`
     );
     insertParent.run('dad', '아빠', 1, now);
     insertParent.run('mom', '엄마', 2, now);
@@ -324,8 +371,8 @@ export function initSchema() {
     const jiwoo = allKids.find((c) => c.name.includes('지우')) || allKids[0] || null;
     const junwoo = allKids.find((c) => c.name.includes('준우')) || allKids[1] || allKids[0] || null;
     const insertTablet = db.prepare(
-      `INSERT INTO tablets (name, device_type, access_token, default_child_id, allow_switch, sort_order, created_at)
-       VALUES (?, ?, ?, ?, 0, ?, ?)`
+      `INSERT INTO tablets (name, device_type, access_token, default_child_id, allow_switch, app_notify_enabled, ha_notify_enabled, ha_sound_enabled, ha_webhook_url, sort_order, created_at)
+       VALUES (?, ?, ?, ?, 0, 1, 1, 1, '', ?, ?)`
     );
     insertTablet.run('아이패드', 'ipad', generateAccessToken(), junwoo?.id ?? null, 1, now);
     insertTablet.run('안드로이드 패드', 'android', generateAccessToken(), jiwoo?.id ?? null, 2, now);
@@ -661,7 +708,7 @@ export function resolveParentPushActor(sub) {
 export function getTargetPushSubscriptionsForParentAlert(actorName = null) {
   const subs = getPushSubscriptions('parent');
   const parents = getAllParentMembers();
-  const enabledNames = new Set(parents.filter((p) => Boolean(p.notify_enabled)).map((p) => p.name));
+  const enabledNames = new Set(parents.filter((p) => Boolean(p.app_notify_enabled)).map((p) => p.name));
 
   return subs.filter((sub) => {
     const resolved = resolveParentPushActor(sub);
@@ -719,36 +766,60 @@ export function getPushSubscriptionsWithTokens(role = null, targetId = null) {
   return Array.from(byEndpoint.values());
 }
 
-export function getTargetPushSubscriptionsForChildAlert(childId, startedTabletId = null) {
-  const childSubs = db
+export function getRelevantTabletsForChild(childId, startedTabletId = null) {
+  return db
     .prepare(
-      `SELECT p.*, c.name AS child_name, c.access_token AS child_token
-       FROM push_subscriptions p
-       LEFT JOIN children c ON c.id = p.child_id
-       WHERE p.role = 'child' AND p.child_id = ?
-       ORDER BY p.last_used_at DESC`
-    )
-    .all(childId);
-
-  const tabletSubs = db
-    .prepare(
-      `SELECT p.*, t.access_token AS tablet_token, t.default_child_id AS tablet_default_child_id, t.name AS tablet_name
-       FROM push_subscriptions p
-       JOIN tablets t ON t.id = p.tablet_id
-       WHERE p.role = 'tablet'
-         AND (
-           (? IS NOT NULL AND p.tablet_id = ?)
-           OR (
-             t.default_child_id = ?
-             AND NOT EXISTS (
-               SELECT 1 FROM sessions s
-               WHERE s.status = 'running' AND s.started_tablet_id = t.id AND s.child_id != ?
-             )
-           )
-         )
-       ORDER BY p.last_used_at DESC`
+      `SELECT t.*, c.name AS default_child_name
+       FROM tablets t
+       LEFT JOIN children c ON c.id = t.default_child_id
+       WHERE (? IS NOT NULL AND t.id = ?)
+          OR (
+            t.default_child_id = ?
+            AND NOT EXISTS (
+              SELECT 1 FROM sessions s
+              WHERE s.status = 'running' AND s.started_tablet_id = t.id AND s.child_id != ?
+            )
+          )
+       ORDER BY t.sort_order ASC, t.id ASC`
     )
     .all(startedTabletId, startedTabletId, childId, childId);
+}
+
+export function getTargetPushSubscriptionsForChildAlert(childId, startedTabletId = null, options = {}) {
+  const { ignoreAppNotifyGate = false } = options;
+  const child = getChildById(childId);
+  const childAppEnabled = ignoreAppNotifyGate || Boolean(child && child.app_notify_enabled);
+
+  const childSubs = childAppEnabled
+    ? db
+        .prepare(
+          `SELECT p.*, c.name AS child_name, c.access_token AS child_token
+           FROM push_subscriptions p
+           LEFT JOIN children c ON c.id = p.child_id
+           WHERE p.role = 'child' AND p.child_id = ?
+           ORDER BY p.last_used_at DESC`
+        )
+        .all(childId)
+    : [];
+
+  const relevantTablets = getRelevantTabletsForChild(childId, startedTabletId);
+  const allowedTabletIds = relevantTablets
+    .filter((t) => ignoreAppNotifyGate || Boolean(t.app_notify_enabled))
+    .map((t) => t.id);
+
+  let tabletSubs = [];
+  if (allowedTabletIds.length > 0) {
+    const placeholders = allowedTabletIds.map(() => '?').join(', ');
+    tabletSubs = db
+      .prepare(
+        `SELECT p.*, t.access_token AS tablet_token, t.default_child_id AS tablet_default_child_id, t.name AS tablet_name
+         FROM push_subscriptions p
+         JOIN tablets t ON t.id = p.tablet_id
+         WHERE p.role = 'tablet' AND p.tablet_id IN (${placeholders})
+         ORDER BY p.last_used_at DESC`
+      )
+      .all(...allowedTabletIds);
+  }
 
   const byEndpoint = new Map();
   for (const sub of [...childSubs, ...tabletSubs]) {

@@ -124,19 +124,22 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
 
 ## 6. Home Assistant (HA) 연동 가이드 (선택)
 
-이미 NAS에서 Docker로 Home Assistant를 운영 중이므로, 자녀가 사용을 시작·종료하거나 시간이 초과될 때 집 안 스피커(TTS)나 스마트폰(HA Companion)으로 알림을 보낼 수 있습니다.  
-부모 화면 **`⚙️ 설정 · 연동 > 알림·소리 > 가족 구성원별 기기 알림 · HA 소리 제어`**에서 구성원(`아빠`, `엄마`, `정지우`, `정준우`)별로 **알림**과 **HA 소리(TTS)**를 따로 켜고 끌 수 있습니다.
+이미 NAS에서 Docker로 Home Assistant를 운영 중이므로, 자녀가 사용을 시작·종료하거나 시간이 초과될 때 집 안 스피커(TTS)나 가족 6개 기기(HA Companion)로 알림을 보낼 수 있습니다.  
+부모 화면 **`⚙️ 설정 · 연동 > 알림·소리 > 가족 · 기기별 알림 · HA 소리 제어`**에서 대상(**`아빠`**, **`엄마`**, **`정지우 핸드폰`**, **`정준우 핸드폰`**, **`아이패드`**, **`안드로이드 패드`**)별로 아래 **3가지**를 각각 켜고 끌 수 있습니다.
+- **앱 알림**: 이 웹/PWA 앱이 직접 보내는 웹 푸시 알림
+- **HA 알림**: Home Assistant 모바일 앱/기기 알림 수신 여부
+- **HA 소리**: Home Assistant 알림음·음성(TTS) 재생 여부 (끄면 무음 알림으로 전달)
 
 1. Home Assistant **설정 > 자동화 및 장면 > 자동화 만들기** 우측 상단 `⋮` → **YAML로 편집**을 누르고 아래 전체 자동화를 붙여넣습니다.
 2. 부모 앱 **`⚙️ 설정 · 연동 > HA 연동`** 탭의 **Home Assistant Webhook** 항목에 URL을 입력하고 활성화합니다:
    ```
    http://NAS_내부_IP:8123/api/webhook/kids_time_alert
    ```
-   *(같은 NAS 내부 포트 `8123`을 그대로 호출하거나, 외부 도메인 `https://ha.yourname.synology.me/api/webhook/kids_time_alert` 사용 가능. 원하면 `대상별 개별 Webhook URL`에서 부모 공용/아빠/엄마/지우/준우용 Webhook을 따로 분리할 수도 있습니다.)*
-3. 아래 YAML의 `media_player.*`, `tts.*`, `notify.mobile_app_*` 엔티티 이름만 본인 HA 환경에 맞게 바꾸면 **`소리 · 알림 테스트`에서 누른 사람/기기만 정확히 울리고, 구성원별 알림·HA 소리 설정도 자동 반영됩니다**:
+   *(같은 NAS 내부 포트 `8123`을 그대로 호출하거나, 외부 도메인 `https://ha.yourname.synology.me/api/webhook/kids_time_alert` 사용 가능. 원하면 `대상별 개별 Webhook URL`에서 부모 공용/아빠/엄마/지우폰/준우폰/태블릿용 Webhook을 따로 분리할 수도 있습니다.)*
+3. 아래 YAML에서 `notify.mobile_app_galaxy_fold8`, `notify.mobile_app_iphone_16_pro`, `notify.mobile_app_ipad`, `notify.mobile_app_android_pad` 이름과 iPhone HA 앱 사운드 파일명(`default` 부분)만 본인 환경에 맞게 확인하면 **6개 기기별 알림·무음 제어와 기기별 테스트가 모두 정확히 동작합니다**:
    ```yaml
-   alias: 주말 시간 관리 알림 (대상별 분기 · 구성원별 알림/소리 제어)
-   description: kids-time-manager 웹훅을 받아 구성원별 알림 및 HA 소리/TTS 설정에 맞게 전송
+   alias: 주말 시간 관리 알림 (6개 기기 · HA 알림/소리 분리 제어)
+   description: kids-time-manager 웹훅을 받아 아빠·엄마·지우폰·준우폰·아이패드·안드로이드패드 알림 및 소리/TTS 제어
    mode: queued
    max: 10
    triggers:
@@ -149,190 +152,191 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
      - variables:
          payload: "{{ trigger.json }}"
          evt: "{{ payload.event | default('') }}"
-         target: "{{ payload.target | default('') }}"
-         target_actor: "{{ payload.target_actor | default('') }}"
-         child_name: "{{ payload.child_name | default('') }}"
          title: "{{ payload.title | default('주말 시간 관리 알림') }}"
          message: "{{ payload.message | default('') }}"
-         is_test: "{{ evt == 'test_webhook' }}"
          is_urgent: "{{ evt in ['overtime_reached', 'overtime_repeat'] }}"
-         notify_parents: "{{ payload.notify_parents | default(true) }}"
-         notify_dad: "{{ payload.notify_dad | default(notify_parents) }}"
-         notify_mom: "{{ payload.notify_mom | default(notify_parents) }}"
-         notify_child: "{{ payload.notify_child | default(true) }}"
-         sound_parents: "{{ payload.sound_parents | default(true) }}"
-         sound_dad: "{{ payload.sound_dad | default(sound_parents) }}"
-         sound_mom: "{{ payload.sound_mom | default(sound_parents) }}"
-         sound_child: "{{ payload.sound_child | default(true) }}"
-     - choose:
-         # 1) 부모 전용 테스트(아빠/엄마/부모 전체) 또는 부모 전용 이벤트(이월 안내/주간 리셋)
-         - conditions:
-             - condition: template
-               value_template: "{{ target == 'parent' }}"
-           sequence:
-             - if:
-                 - condition: template
-                   value_template: "{{ (is_test and target_actor in ['', '아빠']) or ((not is_test) and notify_dad) }}"
-               then:
-                 - if:
-                     - condition: template
-                       value_template: "{{ is_test or sound_dad }}"
-                   then:
-                     - action: notify.mobile_app_galaxy_fold8
-                       data:
-                         title: "{{ title }}"
-                         message: "{{ message }}"
-                   else:
-                     - action: notify.mobile_app_galaxy_fold8
-                       data:
-                         title: "{{ title }}"
-                         message: "{{ message }}"
-                         data:
-                           channel: silent
-             - if:
-                 - condition: template
-                   value_template: "{{ (is_test and target_actor in ['', '엄마']) or ((not is_test) and notify_mom) }}"
-               then:
-                 - if:
-                     - condition: template
-                       value_template: "{{ is_test or sound_mom }}"
-                   then:
-                     - action: notify.mobile_app_iphone_16_pro
-                       data:
-                         title: "{{ title }}"
-                         message: "{{ message }}"
-                   else:
-                     - action: notify.mobile_app_iphone_16_pro
-                       data:
-                         title: "{{ title }}"
-                         message: "{{ message }}"
-                         data:
-                           push:
-                             sound: none
+         notify_dad: "{{ payload.notify_dad | default(false) }}"
+         sound_dad: "{{ payload.sound_dad | default(false) }}"
+         notify_mom: "{{ payload.notify_mom | default(false) }}"
+         sound_mom: "{{ payload.sound_mom | default(false) }}"
+         notify_jiwoo_phone: "{{ payload.notify_jiwoo_phone | default(false) }}"
+         sound_jiwoo_phone: "{{ payload.sound_jiwoo_phone | default(false) }}"
+         notify_junwoo_phone: "{{ payload.notify_junwoo_phone | default(false) }}"
+         sound_junwoo_phone: "{{ payload.sound_junwoo_phone | default(false) }}"
+         notify_ipad: "{{ payload.notify_ipad | default(false) }}"
+         sound_ipad: "{{ payload.sound_ipad | default(false) }}"
+         notify_android_pad: "{{ payload.notify_android_pad | default(false) }}"
+         sound_android_pad: "{{ payload.sound_android_pad | default(false) }}"
 
-         # 2) 정지우 대상 (정지우 버튼 테스트 + 정지우 타이머 이벤트)
-         - conditions:
+     # 1) 아빠 (Android - 갤럭시 폴드8)
+     - if:
+         - condition: template
+           value_template: "{{ notify_dad }}"
+       then:
+         - if:
              - condition: template
-               value_template: "{{ child_name == '정지우' }}"
-           sequence:
-             - if:
-                 - condition: template
-                   value_template: "{{ is_test or notify_child }}"
-               then:
-                 - if:
-                     - condition: template
-                       value_template: "{{ is_test or sound_child }}"
-                   then:
-                     - action: notify.mobile_app_jiwoo_iphone
-                       data:
-                         title: "{{ title }}"
-                         message: "{{ message }}"
-                         data:
-                           push:
-                             sound:
-                               name: default
-                               critical: "{{ 1 if is_urgent else 0 }}"
-                               volume: 1.0
-                     # 정지우 방 스피커 TTS (소리알림 켜진 경우에만 재생)
-                     # - action: tts.speak
-                     #   target:
-                     #     entity_id: tts.google_translate_ko_kr
-                     #   data:
-                     #     media_player_entity_id: media_player.jiwoo_room_speaker
-                     #     message: "{{ message }}"
-                   else:
-                     - action: notify.mobile_app_jiwoo_iphone
-                       data:
-                         title: "{{ title }}"
-                         message: "{{ message }}"
-                         data:
-                           push:
-                             sound: none
-             - if:
-                 - condition: template
-                   value_template: "{{ (not is_test) and notify_dad }}"
-               then:
-                 - action: notify.mobile_app_galaxy_fold8
-                   data:
-                     title: "{{ title }}"
-                     message: "{{ message }}"
-             - if:
-                 - condition: template
-                   value_template: "{{ (not is_test) and notify_mom }}"
-               then:
-                 - action: notify.mobile_app_iphone_16_pro
-                   data:
-                     title: "{{ title }}"
-                     message: "{{ message }}"
+               value_template: "{{ sound_dad }}"
+           then:
+             - action: notify.mobile_app_galaxy_fold8
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+           else:
+             - action: notify.mobile_app_galaxy_fold8
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   channel: silent
+                   importance: low
 
-         # 3) 정준우 대상 (정준우 버튼 테스트 + 정준우 타이머 이벤트)
-         - conditions:
+     # 2) 엄마 (iOS - 아이폰 16 프로)
+     - if:
+         - condition: template
+           value_template: "{{ notify_mom }}"
+       then:
+         - if:
              - condition: template
-               value_template: "{{ child_name == '정준우' }}"
-           sequence:
-             - if:
-                 - condition: template
-                   value_template: "{{ is_test or notify_child }}"
-               then:
-                 - if:
-                     - condition: template
-                       value_template: "{{ is_test or sound_child }}"
-                   then:
-                     - action: notify.mobile_app_junwoo_iphone
-                       data:
-                         title: "{{ title }}"
-                         message: "{{ message }}"
-                         data:
-                           push:
-                             sound:
-                               name: default
-                               critical: "{{ 1 if is_urgent else 0 }}"
-                               volume: 1.0
-                     # 정준우 방 스피커 TTS (소리알림 켜진 경우에만 재생)
-                     # - action: tts.speak
-                     #   target:
-                     #     entity_id: tts.google_translate_ko_kr
-                     #   data:
-                     #     media_player_entity_id: media_player.junwoo_room_speaker
-                     #     message: "{{ message }}"
-                   else:
-                     - action: notify.mobile_app_junwoo_iphone
-                       data:
-                         title: "{{ title }}"
-                         message: "{{ message }}"
-                         data:
-                           push:
-                             sound: none
-             - if:
-                 - condition: template
-                   value_template: "{{ (not is_test) and notify_dad }}"
-               then:
-                 - action: notify.mobile_app_galaxy_fold8
-                   data:
-                     title: "{{ title }}"
-                     message: "{{ message }}"
-             - if:
-                 - condition: template
-                   value_template: "{{ (not is_test) and notify_mom }}"
-               then:
-                 - action: notify.mobile_app_iphone_16_pro
-                   data:
-                     title: "{{ title }}"
-                     message: "{{ message }}"
+               value_template: "{{ sound_mom }}"
+           then:
+             - action: notify.mobile_app_iphone_16_pro
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   push:
+                     sound:
+                       name: default
+                       critical: "{{ 1 if is_urgent else 0 }}"
+                       volume: 1.0
+           else:
+             - action: notify.mobile_app_iphone_16_pro
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   push:
+                     sound: none
 
-       # 4) 기본값: '전체 가족 기기 소리 테스트' (target == 'all')
-       default:
-         - action: notify.notify
-           data:
-             title: "{{ title }}"
-             message: "{{ message }}"
-         # 거실 공용 스피커가 있다면 아래 주석 해제
-         # - action: tts.speak
-         #   target:
-         #     entity_id: tts.google_translate_ko_kr
-         #   data:
-         #     media_player_entity_id: media_player.living_room_speaker
-         #     message: "{{ message }}"
+     # 3) 지우 핸드폰 (iOS - notify.mobile_app_jiu_iphone)
+     - if:
+         - condition: template
+           value_template: "{{ notify_jiwoo_phone }}"
+       then:
+         - if:
+             - condition: template
+               value_template: "{{ sound_jiwoo_phone }}"
+           then:
+             - action: notify.mobile_app_jiu_iphone
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   push:
+                     sound:
+                       name: default # ← HA 앱 '설정 > 도우미 앱 > 알림 > 사운드'에 복사된 파일명으로 변경 (예: alarm.wav)
+                       critical: "{{ 1 if is_urgent else 0 }}"
+                       volume: 1.0
+             # 지우 방 스피커 TTS (사용 시 주석 해제)
+             # - action: tts.speak
+             #   target:
+             #     entity_id: tts.google_translate_ko_kr
+             #   data:
+             #     media_player_entity_id: media_player.jiwoo_room_speaker
+             #     message: "{{ message }}"
+           else:
+             - action: notify.mobile_app_jiu_iphone
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   push:
+                     sound: none
+
+     # 4) 준우 핸드폰 (iOS - notify.mobile_app_junu_iphone)
+     - if:
+         - condition: template
+           value_template: "{{ notify_junwoo_phone }}"
+       then:
+         - if:
+             - condition: template
+               value_template: "{{ sound_junwoo_phone }}"
+           then:
+             - action: notify.mobile_app_junu_iphone
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   push:
+                     sound:
+                       name: default # ← HA 앱 '설정 > 도우미 앱 > 알림 > 사운드'에 복사된 파일명으로 변경 (예: alarm.wav)
+                       critical: "{{ 1 if is_urgent else 0 }}"
+                       volume: 1.0
+             # 준우 방 스피커 TTS (사용 시 주석 해제)
+             # - action: tts.speak
+             #   target:
+             #     entity_id: tts.google_translate_ko_kr
+             #   data:
+             #     media_player_entity_id: media_player.junwoo_room_speaker
+             #     message: "{{ message }}"
+           else:
+             - action: notify.mobile_app_junu_iphone
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   push:
+                     sound: none
+
+     # 5) 아이패드 (iOS - HA에서 등록된 실제 mobile_app_* 이름으로 변경)
+     - if:
+         - condition: template
+           value_template: "{{ notify_ipad }}"
+       then:
+         - if:
+             - condition: template
+               value_template: "{{ sound_ipad }}"
+           then:
+             - action: notify.mobile_app_ipad
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   push:
+                     sound:
+                       name: default
+                       critical: "{{ 1 if is_urgent else 0 }}"
+                       volume: 1.0
+           else:
+             - action: notify.mobile_app_ipad
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   push:
+                     sound: none
+
+     # 6) 안드로이드 패드 (Android - HA에서 등록된 실제 mobile_app_* 이름으로 변경)
+     - if:
+         - condition: template
+           value_template: "{{ notify_android_pad }}"
+       then:
+         - if:
+             - condition: template
+               value_template: "{{ sound_android_pad }}"
+           then:
+             - action: notify.mobile_app_android_pad
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+           else:
+             - action: notify.mobile_app_android_pad
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+                 data:
+                   channel: silent
+                   importance: low
    ```
 
 ---

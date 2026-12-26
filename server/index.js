@@ -240,22 +240,34 @@ function buildParentOverview(nowMs = Date.now()) {
     id: p.id,
     actor_key: p.actor_key,
     name: p.name,
-    notify_enabled: Boolean(p.notify_enabled),
-    sound_enabled: Boolean(p.sound_enabled),
+    app_notify_enabled: Boolean(p.app_notify_enabled),
+    ha_notify_enabled: Boolean(p.ha_notify_enabled),
+    ha_sound_enabled: Boolean(p.ha_sound_enabled),
+    notify_enabled: Boolean(p.app_notify_enabled || p.ha_notify_enabled),
+    sound_enabled: Boolean(p.ha_sound_enabled),
     ha_webhook_url: p.ha_webhook_url || '',
   }));
   const snapshots = children.map((c) => {
     const snap = computeChildSnapshot(c.id, nowMs);
     if (snap?.child) {
       snap.child.ha_webhook_url = c.ha_webhook_url || '';
-      snap.child.notify_enabled = Boolean(c.notify_enabled);
-      snap.child.sound_enabled = Boolean(c.sound_enabled);
+      snap.child.app_notify_enabled = Boolean(c.app_notify_enabled);
+      snap.child.ha_notify_enabled = Boolean(c.ha_notify_enabled);
+      snap.child.ha_sound_enabled = Boolean(c.ha_sound_enabled);
+      snap.child.notify_enabled = Boolean(c.app_notify_enabled || c.ha_notify_enabled);
+      snap.child.sound_enabled = Boolean(c.ha_sound_enabled);
     }
     return snap;
   });
   const tablets = getAllTablets().map((t) => ({
     ...t,
     allow_switch: Boolean(t.allow_switch),
+    app_notify_enabled: Boolean(t.app_notify_enabled),
+    ha_notify_enabled: Boolean(t.ha_notify_enabled),
+    ha_sound_enabled: Boolean(t.ha_sound_enabled),
+    notify_enabled: Boolean(t.app_notify_enabled || t.ha_notify_enabled),
+    sound_enabled: Boolean(t.ha_sound_enabled),
+    ha_webhook_url: t.ha_webhook_url || '',
   }));
   const previousWeeks = children.map((c) => ({
     child_id: c.id,
@@ -297,6 +309,79 @@ function buildParentOverview(nowMs = Date.now()) {
     passkeys,
     push_devices: pushDevices,
     notifications,
+  };
+}
+
+function resolveAlertChannelPatch(body, existing) {
+  const hasLegacyNotifyOnly =
+    body.notify_enabled != null && body.app_notify_enabled == null && body.ha_notify_enabled == null;
+  const appNotify =
+    body.app_notify_enabled != null
+      ? body.app_notify_enabled ? 1 : 0
+      : hasLegacyNotifyOnly
+        ? body.notify_enabled ? 1 : 0
+        : existing.app_notify_enabled ? 1 : 0;
+  const haNotify =
+    body.ha_notify_enabled != null
+      ? body.ha_notify_enabled ? 1 : 0
+      : hasLegacyNotifyOnly
+        ? body.notify_enabled ? 1 : 0
+        : existing.ha_notify_enabled ? 1 : 0;
+  const haSound =
+    body.ha_sound_enabled != null
+      ? body.ha_sound_enabled ? 1 : 0
+      : body.sound_enabled != null
+        ? body.sound_enabled ? 1 : 0
+        : existing.ha_sound_enabled ? 1 : 0;
+  const notifyEnabled = appNotify || haNotify ? 1 : 0;
+  const soundEnabled = haSound;
+  return { appNotify, haNotify, haSound, notifyEnabled, soundEnabled };
+}
+
+function buildTestWebhookTargetsPayload({
+  target = 'all',
+  targetParentMember = null,
+  targetChild = null,
+  targetTablet = null,
+}) {
+  const allChildren = getAllChildren();
+  const jiwooChild = allChildren.find((c) => c.name.includes('지우')) || allChildren[0] || null;
+  const junwooChild = allChildren.find((c) => c.name.includes('준우')) || (allChildren.length > 1 ? allChildren[1] : null);
+  const allTablets = getAllTablets();
+
+  const dadOn = target === 'all' || (target === 'parent' && (!targetParentMember || targetParentMember.actor_key === 'dad'));
+  const momOn = target === 'all' || (target === 'parent' && (!targetParentMember || targetParentMember.actor_key === 'mom'));
+  const jiwooOn = Boolean((target === 'all' || (target === 'child' && targetChild?.id === jiwooChild?.id)) && jiwooChild);
+  const junwooOn = Boolean((target === 'all' || (target === 'child' && targetChild?.id === junwooChild?.id)) && junwooChild);
+
+  const tabletTargets = allTablets.map((t) => {
+    const on = target === 'all' || (target === 'tablet' && targetTablet?.id === t.id);
+    return { id: t.id, name: t.name, device_type: t.device_type, notify: on, sound: on };
+  });
+  const ipadOn = Boolean(tabletTargets.find((t) => t.device_type === 'ipad' || t.name.includes('아이패드'))?.notify);
+  const androidPadOn = Boolean(
+    tabletTargets.find((t) => t.device_type === 'android' || t.name.includes('안드로이드'))?.notify
+  );
+
+  return {
+    notify_dad: dadOn,
+    sound_dad: dadOn,
+    notify_mom: momOn,
+    sound_mom: momOn,
+    notify_jiwoo_phone: jiwooOn,
+    sound_jiwoo_phone: jiwooOn,
+    notify_junwoo_phone: junwooOn,
+    sound_junwoo_phone: junwooOn,
+    notify_ipad: ipadOn,
+    sound_ipad: ipadOn,
+    notify_android_pad: androidPadOn,
+    sound_android_pad: androidPadOn,
+    target_tablets: tabletTargets,
+    notify_parents: dadOn || momOn,
+    sound_parents: dadOn || momOn,
+    notify_child: jiwooOn || junwooOn,
+    sound_child: jiwooOn || junwooOn,
+    sound_enabled: true,
   };
 }
 
@@ -718,8 +803,8 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (method === 'POST' && subPath === '/push/test') {
-        if (!child.notify_enabled) {
-          return sendError(res, 403, '부모 화면에서 알림이 꺼져 있어 테스트 알림을 보낼 수 없어요.');
+        if (!child.app_notify_enabled) {
+          return sendError(res, 403, '부모 화면에서 앱 알림이 꺼져 있어 테스트 알림을 보낼 수 없어요.');
         }
         const subs = getPushSubscriptions('child', child.id);
         if (subs.length === 0) {
@@ -849,11 +934,8 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (method === 'POST' && subPath === '/push/test') {
-        if (!tablet.allow_switch && tablet.default_child_id) {
-          const defChild = getChildById(tablet.default_child_id);
-          if (defChild && !defChild.notify_enabled) {
-            return sendError(res, 403, `부모 화면에서 ${defChild.name} 알림이 꺼져 있어 테스트 알림을 보낼 수 없어요.`);
-          }
+        if (!tablet.app_notify_enabled) {
+          return sendError(res, 403, `부모 화면에서 ${tablet.name} 앱 알림이 꺼져 있어 테스트 알림을 보낼 수 없어요.`);
         }
         const subs = getPushSubscriptions('tablet', tablet.id);
         if (subs.length === 0) {
@@ -1057,10 +1139,7 @@ const server = http.createServer(async (req, res) => {
           body.default_weekly_minutes != null ? Number(body.default_weekly_minutes) : child.default_weekly_minutes;
         const weekdayAllowed =
           body.weekday_allowed != null ? (body.weekday_allowed ? 1 : 0) : child.weekday_allowed;
-        const notifyEnabled =
-          body.notify_enabled != null ? (body.notify_enabled ? 1 : 0) : child.notify_enabled;
-        const soundEnabled =
-          body.sound_enabled != null ? (body.sound_enabled ? 1 : 0) : child.sound_enabled;
+        const { appNotify, haNotify, haSound, notifyEnabled, soundEnabled } = resolveAlertChannelPatch(body, child);
         const applyCurrentWeek = body.apply_to_current_week !== false;
 
         if (!name) return sendError(res, 400, '자녀 이름을 입력해 주세요.');
@@ -1070,8 +1149,12 @@ const server = http.createServer(async (req, res) => {
 
         const now = Date.now();
         db.prepare(
-          'UPDATE children SET name = ?, default_weekly_minutes = ?, weekday_allowed = ?, notify_enabled = ?, sound_enabled = ? WHERE id = ?'
-        ).run(name, defaultMinutes, weekdayAllowed, notifyEnabled, soundEnabled, childId);
+          `UPDATE children
+           SET name = ?, default_weekly_minutes = ?, weekday_allowed = ?,
+               notify_enabled = ?, sound_enabled = ?,
+               app_notify_enabled = ?, ha_notify_enabled = ?, ha_sound_enabled = ?
+           WHERE id = ?`
+        ).run(name, defaultMinutes, weekdayAllowed, notifyEnabled, soundEnabled, appNotify, haNotify, haSound, childId);
 
         const currentWeek = getWeekStart(now);
         const ledger = ensureWeekLedger(childId, currentWeek, now);
@@ -1117,10 +1200,10 @@ const server = http.createServer(async (req, res) => {
         if (!parentMember) return sendError(res, 404, '부모 구성원 정보를 찾을 수 없습니다.');
 
         const body = await readJsonBody(req);
-        const notifyEnabled =
-          body.notify_enabled != null ? (body.notify_enabled ? 1 : 0) : parentMember.notify_enabled;
-        const soundEnabled =
-          body.sound_enabled != null ? (body.sound_enabled ? 1 : 0) : parentMember.sound_enabled;
+        const { appNotify, haNotify, haSound, notifyEnabled, soundEnabled } = resolveAlertChannelPatch(
+          body,
+          parentMember
+        );
         const haWebhookUrl =
           body.ha_webhook_url != null ? String(body.ha_webhook_url).trim() : parentMember.ha_webhook_url || '';
 
@@ -1129,8 +1212,12 @@ const server = http.createServer(async (req, res) => {
         }
 
         db.prepare(
-          'UPDATE parent_members SET notify_enabled = ?, sound_enabled = ?, ha_webhook_url = ?, updated_at = ? WHERE id = ?'
-        ).run(notifyEnabled, soundEnabled, haWebhookUrl, Date.now(), parentMember.id);
+          `UPDATE parent_members
+           SET notify_enabled = ?, sound_enabled = ?,
+               app_notify_enabled = ?, ha_notify_enabled = ?, ha_sound_enabled = ?,
+               ha_webhook_url = ?, updated_at = ?
+           WHERE id = ?`
+        ).run(notifyEnabled, soundEnabled, appNotify, haNotify, haSound, haWebhookUrl, Date.now(), parentMember.id);
 
         broadcastUpdate(null);
         return sendJson(res, 200, { ok: true, overview: buildParentOverview(Date.now()) });
@@ -1162,8 +1249,8 @@ const server = http.createServer(async (req, res) => {
         const maxSort = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM tablets').get().m || 0;
         const info = db
           .prepare(
-            `INSERT INTO tablets (name, device_type, access_token, default_child_id, allow_switch, sort_order, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`
+            `INSERT INTO tablets (name, device_type, access_token, default_child_id, allow_switch, app_notify_enabled, ha_notify_enabled, ha_sound_enabled, ha_webhook_url, sort_order, created_at)
+             VALUES (?, ?, ?, ?, ?, 1, 1, 1, '', ?, ?)`
           )
           .run(name, deviceType, generateAccessToken(), defaultChildId, allowSwitch, maxSort + 1, Date.now());
 
@@ -1175,9 +1262,9 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
-      const tabletSettingsMatch = pathname.match(/^\/api\/parent\/tablets\/(\d+)$/);
-      if (method === 'PUT' && tabletSettingsMatch) {
-        const tabletId = Number(tabletSettingsMatch[1]);
+      const tabletSettingsPutMatch = pathname.match(/^\/api\/parent\/tablets\/(\d+)(?:\/settings)?$/);
+      if (method === 'PUT' && tabletSettingsPutMatch) {
+        const tabletId = Number(tabletSettingsPutMatch[1]);
         const tablet = getTabletById(tabletId);
         if (!tablet) return sendError(res, 404, '태블릿 정보를 찾을 수 없습니다.');
 
@@ -1194,16 +1281,25 @@ const server = http.createServer(async (req, res) => {
               : Number(body.default_child_id)
             : tablet.default_child_id;
         const allowSwitch = body.allow_switch != null ? (body.allow_switch ? 1 : 0) : tablet.allow_switch;
+        const { appNotify, haNotify, haSound } = resolveAlertChannelPatch(body, tablet);
+        const haWebhookUrl =
+          body.ha_webhook_url != null ? String(body.ha_webhook_url).trim() : tablet.ha_webhook_url || '';
 
         if (!name) return sendError(res, 400, '태블릿 이름을 입력해 주세요.');
+        if (haWebhookUrl && !isValidHttpUrl(haWebhookUrl)) {
+          return sendError(res, 400, '태블릿별 Home Assistant Webhook URL은 올바른 http:// 또는 https:// 주소여야 합니다.');
+        }
         if (defaultChildId != null) {
           const ch = db.prepare('SELECT id FROM children WHERE id = ?').get(defaultChildId);
           if (!ch) return sendError(res, 404, '지정한 기본 자녀 정보를 찾을 수 없습니다.');
         }
 
         db.prepare(
-          'UPDATE tablets SET name = ?, device_type = ?, default_child_id = ?, allow_switch = ? WHERE id = ?'
-        ).run(name, deviceType, defaultChildId, allowSwitch, tabletId);
+          `UPDATE tablets
+           SET name = ?, device_type = ?, default_child_id = ?, allow_switch = ?,
+               app_notify_enabled = ?, ha_notify_enabled = ?, ha_sound_enabled = ?, ha_webhook_url = ?
+           WHERE id = ?`
+        ).run(name, deviceType, defaultChildId, allowSwitch, appNotify, haNotify, haSound, haWebhookUrl, tabletId);
 
         db.prepare("UPDATE push_subscriptions SET child_id = ? WHERE role = 'tablet' AND tablet_id = ?").run(
           defaultChildId,
@@ -1214,6 +1310,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true, overview: buildParentOverview(Date.now()) });
       }
 
+      const tabletSettingsMatch = pathname.match(/^\/api\/parent\/tablets\/(\d+)$/);
       if (method === 'DELETE' && tabletSettingsMatch) {
         const tabletId = Number(tabletSettingsMatch[1]);
         const tablet = getTabletById(tabletId);
@@ -1481,6 +1578,21 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
+        const tabletWebhookEntries = [];
+        if (body.tablet_ha_webhooks && typeof body.tablet_ha_webhooks === 'object') {
+          for (const [tidKey, rawUrl] of Object.entries(body.tablet_ha_webhooks)) {
+            const tid = Number(tidKey);
+            if (!Number.isInteger(tid)) continue;
+            const tabletRow = getTabletById(tid);
+            if (!tabletRow) continue;
+            const cleanUrl = String(rawUrl || '').trim();
+            if (cleanUrl && !isValidHttpUrl(cleanUrl)) {
+              return sendError(res, 400, `${tabletRow.name} 전용 Home Assistant Webhook URL은 올바른 http:// 또는 https:// 주소여야 합니다.`);
+            }
+            tabletWebhookEntries.push([tid, cleanUrl]);
+          }
+        }
+
         let newPinHash = currentSettings.parent_pin_hash;
         let pinIsDefault = currentSettings.pin_is_default;
 
@@ -1519,6 +1631,13 @@ const server = http.createServer(async (req, res) => {
           }
         }
 
+        if (tabletWebhookEntries.length > 0) {
+          const updateTabletHook = db.prepare('UPDATE tablets SET ha_webhook_url = ? WHERE id = ?');
+          for (const [tid, cleanUrl] of tabletWebhookEntries) {
+            updateTabletHook.run(cleanUrl, tid);
+          }
+        }
+
         broadcastUpdate(null);
         return sendJson(res, 200, { ok: true, overview: buildParentOverview(Date.now()) });
       }
@@ -1542,12 +1661,19 @@ const server = http.createServer(async (req, res) => {
           return sendError(res, 400, '부모 전용 Webhook URL 형식이 올바르지 않습니다.');
         }
 
-        const target = ['all', 'parent', 'child'].includes(body.target) ? body.target : 'all';
+        const target = ['all', 'parent', 'child', 'tablet'].includes(body.target) ? body.target : 'all';
         const requestedChildId = body.child_id != null ? Number(body.child_id) : null;
         const targetChild =
           target === 'child' && Number.isInteger(requestedChildId) ? getChildById(requestedChildId) : null;
         if (target === 'child' && !targetChild) {
           return sendError(res, 400, '테스트할 자녀 기기를 찾을 수 없습니다.');
+        }
+
+        const requestedTabletId = body.tablet_id != null ? Number(body.tablet_id) : null;
+        const targetTablet =
+          target === 'tablet' && Number.isInteger(requestedTabletId) ? getTabletById(requestedTabletId) : null;
+        if (target === 'tablet' && !targetTablet) {
+          return sendError(res, 400, '테스트할 태블릿 기기를 찾을 수 없습니다.');
         }
 
         const requestedActor = body.actor_key || body.actor_name || '';
@@ -1582,6 +1708,16 @@ const server = http.createServer(async (req, res) => {
           return String(parentRow.ha_webhook_url || '').trim();
         };
 
+        const tabletWebhookOverrides =
+          body.tablet_ha_webhooks && typeof body.tablet_ha_webhooks === 'object' ? body.tablet_ha_webhooks : null;
+        const getTabletEffectiveHook = (tabletRow) => {
+          if (!tabletRow) return '';
+          if (tabletWebhookOverrides && Object.prototype.hasOwnProperty.call(tabletWebhookOverrides, String(tabletRow.id))) {
+            return String(tabletWebhookOverrides[String(tabletRow.id)] || '').trim();
+          }
+          return String(tabletRow.ha_webhook_url || '').trim();
+        };
+
         const postHook = async (destUrl, payloadObj) => {
           const r = await fetch(destUrl, {
             method: 'POST',
@@ -1603,7 +1739,6 @@ const server = http.createServer(async (req, res) => {
               if (!isValidHttpUrl(destUrl)) {
                 return sendError(res, 400, '먼저 설정 · 연동 탭에서 Home Assistant Webhook URL을 입력·저장해 주세요.');
               }
-              const isDad = targetParentMember.actor_key === 'dad';
               const r = await postHook(destUrl, {
                 event: 'test_webhook',
                 target: 'parent',
@@ -1612,15 +1747,7 @@ const server = http.createServer(async (req, res) => {
                 child_id: null,
                 child_name: '',
                 actor: session.actor,
-                notify_parents: true,
-                notify_dad: isDad,
-                notify_mom: !isDad,
-                notify_child: false,
-                sound_enabled: true,
-                sound_parents: true,
-                sound_dad: isDad,
-                sound_mom: !isDad,
-                sound_child: false,
+                ...buildTestWebhookTargetsPayload({ target: 'parent', targetParentMember }),
                 title: `🔔 [소리 테스트] ${targetParentMember.name} 기기`,
                 message: `${session.actor}님이 보낸 ${targetParentMember.name} 기기 소리 테스트입니다.`,
                 timestamp: new Date().toISOString(),
@@ -1645,15 +1772,7 @@ const server = http.createServer(async (req, res) => {
                 child_id: null,
                 child_name: '',
                 actor: session.actor,
-                notify_parents: true,
-                notify_dad: true,
-                notify_mom: true,
-                notify_child: false,
-                sound_enabled: true,
-                sound_parents: true,
-                sound_dad: true,
-                sound_mom: true,
-                sound_child: false,
+                ...buildTestWebhookTargetsPayload({ target: 'parent' }),
                 title: '🔔 [소리 테스트] 부모 기기',
                 message: `${session.actor}님이 부모 앱에서 보낸 부모 기기 소리 테스트입니다.`,
                 timestamp: new Date().toISOString(),
@@ -1668,7 +1787,6 @@ const server = http.createServer(async (req, res) => {
               });
             }
 
-            // Fallback fan-out if both shared parent & global URLs are blank and dad/mom have dedicated URLs
             const parentFanout = [];
             const seenParentUrls = new Set();
             for (const pm of getAllParentMembers()) {
@@ -1678,7 +1796,6 @@ const server = http.createServer(async (req, res) => {
               }
               if (pUrl && !seenParentUrls.has(pUrl)) {
                 seenParentUrls.add(pUrl);
-                const isDad = pm.actor_key === 'dad';
                 parentFanout.push(
                   postHook(pUrl, {
                     event: 'test_webhook',
@@ -1688,15 +1805,7 @@ const server = http.createServer(async (req, res) => {
                     child_id: null,
                     child_name: '',
                     actor: session.actor,
-                    notify_parents: true,
-                    notify_dad: isDad,
-                    notify_mom: !isDad,
-                    notify_child: false,
-                    sound_enabled: true,
-                    sound_parents: true,
-                    sound_dad: isDad,
-                    sound_mom: !isDad,
-                    sound_child: false,
+                    ...buildTestWebhookTargetsPayload({ target: 'parent', targetParentMember: pm }),
                     title: `🔔 [소리 테스트] ${pm.name} 기기`,
                     message: `${session.actor}님이 부모 앱에서 보낸 부모 기기 소리 테스트입니다.`,
                     timestamp: new Date().toISOString(),
@@ -1734,17 +1843,9 @@ const server = http.createServer(async (req, res) => {
               child_id: targetChild.id,
               child_name: targetChild.name,
               actor: session.actor,
-              notify_parents: false,
-              notify_dad: false,
-              notify_mom: false,
-              notify_child: true,
-              sound_enabled: true,
-              sound_parents: false,
-              sound_dad: false,
-              sound_mom: false,
-              sound_child: true,
-              title: `🔔 [소리 테스트] ${targetChild.name}`,
-              message: `${targetChild.name} 기기 소리 테스트입니다.`,
+              ...buildTestWebhookTargetsPayload({ target: 'child', targetChild }),
+              title: `🔔 [소리 테스트] ${targetChild.name} 핸드폰`,
+              message: `${targetChild.name} 핸드폰 소리 테스트입니다.`,
               timestamp: new Date().toISOString(),
             });
             return sendJson(res, 200, {
@@ -1757,6 +1858,40 @@ const server = http.createServer(async (req, res) => {
             });
           }
 
+          if (target === 'tablet') {
+            const tabletOwnUrl = getTabletEffectiveHook(targetTablet);
+            if (tabletOwnUrl && !isValidHttpUrl(tabletOwnUrl)) {
+              return sendError(res, 400, `${targetTablet.name} 전용 Webhook URL 형식이 올바르지 않습니다.`);
+            }
+            const destUrl = tabletOwnUrl || globalUrl;
+            if (!isValidHttpUrl(destUrl)) {
+              return sendError(res, 400, '먼저 설정 · 연동 탭에서 Home Assistant Webhook URL을 입력·저장해 주세요.');
+            }
+            const r = await postHook(destUrl, {
+              event: 'test_webhook',
+              target: 'tablet',
+              tablet_id: targetTablet.id,
+              target_tablet: targetTablet.name,
+              child_id: null,
+              child_name: '',
+              actor: session.actor,
+              ...buildTestWebhookTargetsPayload({ target: 'tablet', targetTablet }),
+              title: `🔔 [소리 테스트] ${targetTablet.name}`,
+              message: `${targetTablet.name} 소리 테스트입니다.`,
+              timestamp: new Date().toISOString(),
+            });
+            return sendJson(res, 200, {
+              ok: r.ok,
+              status: r.status,
+              target,
+              tablet_id: targetTablet.id,
+              tablet_name: targetTablet.name,
+              child_name: '',
+              delivery_mode: tabletOwnUrl ? 'dedicated_url' : 'shared_url',
+              dispatched_count: 1,
+            });
+          }
+
           // target === 'all'
           if (isValidHttpUrl(globalUrl)) {
             const r = await postHook(globalUrl, {
@@ -1765,15 +1900,7 @@ const server = http.createServer(async (req, res) => {
               child_id: null,
               child_name: '',
               actor: session.actor,
-              notify_parents: true,
-              notify_dad: true,
-              notify_mom: true,
-              notify_child: true,
-              sound_enabled: true,
-              sound_parents: true,
-              sound_dad: true,
-              sound_mom: true,
-              sound_child: true,
+              ...buildTestWebhookTargetsPayload({ target: 'all' }),
               title: '🔔 [소리 테스트] 주말 시간 관리 전체 기기',
               message: '주말 시간 관리 앱에서 보낸 전체 기기 소리 테스트입니다.',
               timestamp: new Date().toISOString(),
@@ -1800,15 +1927,7 @@ const server = http.createServer(async (req, res) => {
                 child_id: null,
                 child_name: '',
                 actor: session.actor,
-                notify_parents: true,
-                notify_dad: true,
-                notify_mom: true,
-                notify_child: false,
-                sound_enabled: true,
-                sound_parents: true,
-                sound_dad: true,
-                sound_mom: true,
-                sound_child: false,
+                ...buildTestWebhookTargetsPayload({ target: 'parent' }),
                 title: '🔔 [소리 테스트] 주말 시간 관리 전체 기기',
                 message: '주말 시간 관리 앱에서 보낸 전체 기기 소리 테스트입니다.',
                 timestamp: new Date().toISOString(),
@@ -1822,7 +1941,6 @@ const server = http.createServer(async (req, res) => {
             }
             if (pUrl && !seenUrls.has(pUrl)) {
               seenUrls.add(pUrl);
-              const isDad = pm.actor_key === 'dad';
               fanout.push(
                 postHook(pUrl, {
                   event: 'test_webhook',
@@ -1832,15 +1950,7 @@ const server = http.createServer(async (req, res) => {
                   child_id: null,
                   child_name: '',
                   actor: session.actor,
-                  notify_parents: true,
-                  notify_dad: isDad,
-                  notify_mom: !isDad,
-                  notify_child: false,
-                  sound_enabled: true,
-                  sound_parents: true,
-                  sound_dad: isDad,
-                  sound_mom: !isDad,
-                  sound_child: false,
+                  ...buildTestWebhookTargetsPayload({ target: 'parent', targetParentMember: pm }),
                   title: `🔔 [소리 테스트] ${pm.name} 기기`,
                   message: '주말 시간 관리 앱에서 보낸 전체 기기 소리 테스트입니다.',
                   timestamp: new Date().toISOString(),
@@ -1862,16 +1972,32 @@ const server = http.createServer(async (req, res) => {
                   child_id: ch.id,
                   child_name: ch.name,
                   actor: session.actor,
-                  notify_parents: false,
-                  notify_dad: false,
-                  notify_mom: false,
-                  notify_child: true,
-                  sound_enabled: true,
-                  sound_parents: false,
-                  sound_dad: false,
-                  sound_mom: false,
-                  sound_child: true,
-                  title: `🔔 [소리 테스트] ${ch.name}`,
+                  ...buildTestWebhookTargetsPayload({ target: 'child', targetChild: ch }),
+                  title: `🔔 [소리 테스트] ${ch.name} 핸드폰`,
+                  message: '주말 시간 관리 앱에서 보낸 전체 기기 소리 테스트입니다.',
+                  timestamp: new Date().toISOString(),
+                })
+              );
+            }
+          }
+          for (const tb of getAllTablets()) {
+            const tUrl = getTabletEffectiveHook(tb);
+            if (tUrl && !isValidHttpUrl(tUrl)) {
+              return sendError(res, 400, `${tb.name} 전용 Webhook URL 형식이 올바르지 않습니다.`);
+            }
+            if (tUrl && !seenUrls.has(tUrl)) {
+              seenUrls.add(tUrl);
+              fanout.push(
+                postHook(tUrl, {
+                  event: 'test_webhook',
+                  target: 'tablet',
+                  tablet_id: tb.id,
+                  target_tablet: tb.name,
+                  child_id: null,
+                  child_name: '',
+                  actor: session.actor,
+                  ...buildTestWebhookTargetsPayload({ target: 'tablet', targetTablet: tb }),
+                  title: `🔔 [소리 테스트] ${tb.name}`,
                   message: '주말 시간 관리 앱에서 보낸 전체 기기 소리 테스트입니다.',
                   timestamp: new Date().toISOString(),
                 })
@@ -1976,7 +2102,11 @@ const server = http.createServer(async (req, res) => {
           const activeSession = db
             .prepare("SELECT started_tablet_id FROM sessions WHERE child_id = ? AND status = 'running' LIMIT 1")
             .get(targetChild.id);
-          subs = getTargetPushSubscriptionsForChildAlert(targetChild.id, activeSession?.started_tablet_id ?? null);
+          subs = getTargetPushSubscriptionsForChildAlert(
+            targetChild.id,
+            activeSession?.started_tablet_id ?? null,
+            { ignoreAppNotifyGate: true }
+          );
           if (subs.length === 0) {
             return sendError(
               res,

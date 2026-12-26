@@ -1934,7 +1934,7 @@ body.is-overtime-screen .tablet-profile-pill.active {
   border: 1px solid var(--border);
 }
 
-@media (min-width: 640px) {
+@media (min-width: 720px) {
   .member-alert-row {
     flex-direction: row;
     align-items: center;
@@ -1966,14 +1966,15 @@ body.is-overtime-screen .tablet-profile-pill.active {
 
 .member-alert-toggles {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
   flex-shrink: 0;
 }
 
-@media (min-width: 640px) {
+@media (min-width: 680px) {
   .member-alert-toggles {
-    min-width: 264px;
+    min-width: 324px;
+    gap: 7px;
   }
 }
 
@@ -1981,8 +1982,9 @@ body.is-overtime-screen .tablet-profile-pill.active {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
+  gap: 4px;
+  min-width: 0;
+  padding: 7px 8px;
   border-radius: var(--radius-sm);
   background: var(--surface-solid);
   border: 1px solid var(--border);
@@ -1995,23 +1997,29 @@ body.is-overtime-screen .tablet-profile-pill.active {
 }
 
 .switch-box.is-muted {
-  opacity: 0.56;
+  opacity: 0.54;
 }
 
 .switch-box-label {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 12px;
+  gap: 3px;
+  min-width: 0;
+  font-size: 11px;
   font-weight: 700;
   color: var(--ink);
   white-space: nowrap;
 }
 
+.switch-box-label .ui-ico {
+  width: 13px;
+  height: 13px;
+}
+
 .switch-pill {
   position: relative;
-  width: 36px;
-  height: 20px;
+  width: 30px;
+  height: 18px;
   border-radius: 999px;
   background: var(--border-strong);
   flex-shrink: 0;
@@ -2023,8 +2031,8 @@ body.is-overtime-screen .tablet-profile-pill.active {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
   background: #ffffff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
@@ -2036,7 +2044,36 @@ body.is-overtime-screen .tablet-profile-pill.active {
 }
 
 .switch-box[aria-checked='true'] .switch-pill::after {
-  transform: translateX(16px);
+  transform: translateX(12px);
+}
+
+@media (max-width: 480px) {
+  .member-alert-toggles {
+    gap: 5px;
+  }
+
+  .switch-box {
+    padding: 6px 6px;
+    gap: 3px;
+  }
+
+  .switch-box-label .ui-ico {
+    display: none;
+  }
+
+  .switch-pill {
+    width: 28px;
+    height: 16px;
+  }
+
+  .switch-pill::after {
+    width: 12px;
+    height: 12px;
+  }
+
+  .switch-box[aria-checked='true'] .switch-pill::after {
+    transform: translateX(12px);
+  }
 }
 
 .test-target-grid {

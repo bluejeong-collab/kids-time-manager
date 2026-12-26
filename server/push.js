@@ -4,8 +4,11 @@ import crypto from 'node:crypto';
 import {
   DATA_DIR,
   db,
+  getAllChildren,
   getAllParentMembers,
+  getAllTablets,
   getChildById,
+  getRelevantTabletsForChild,
   getSettings,
   getTargetPushSubscriptionsForParentAlert,
   getTargetPushSubscriptionsForChildAlert,
@@ -200,20 +203,11 @@ export async function dispatchEventAlerts({
   const mom = parents.find((p) => p.actor_key === 'mom') || null;
   const child = childId != null ? getChildById(childId) : null;
 
-  const dadNotify = Boolean(targetParents && (dad ? dad.notify_enabled : true));
-  const momNotify = Boolean(targetParents && (mom ? mom.notify_enabled : true));
-  const dadSound = Boolean(dadNotify && (dad ? dad.sound_enabled : true));
-  const momSound = Boolean(momNotify && (mom ? mom.sound_enabled : true));
-  const effectiveTargetParents = dadNotify || momNotify;
-  const effectiveSoundParents = dadSound || momSound;
-
-  const effectiveTargetChild = Boolean(targetChild && childId != null && (child ? child.notify_enabled : true));
-  const effectiveSoundChild = Boolean(effectiveTargetChild && (child ? child.sound_enabled : true));
-
   const eventTimestampMs = Date.now();
   const tasks = [];
 
-  if (effectiveTargetParents) {
+  // 1. Web Push (앱 알림): controlled independently per target via app_notify_enabled
+  if (targetParents) {
     const parentSubs = getTargetPushSubscriptionsForParentAlert(null);
     if (parentSubs.length > 0) {
       tasks.push(
@@ -233,7 +227,7 @@ export async function dispatchEventAlerts({
     }
   }
 
-  if (effectiveTargetChild) {
+  if (targetChild && childId != null) {
     const targetSubs = getTargetPushSubscriptionsForChildAlert(childId, startedTabletId);
     if (targetSubs.length > 0) {
       const childUrl = childToken ? `/c/${childToken}` : '/';
@@ -265,7 +259,54 @@ export async function dispatchEventAlerts({
     }
   }
 
-  if (webhookPayload && (effectiveTargetParents || effectiveTargetChild)) {
+  // 2. Home Assistant Webhook (HA 알림 + HA 소리): independent from Web Push app_notify_enabled
+  const dadHaNotify = Boolean(targetParents && (dad ? dad.ha_notify_enabled : true));
+  const momHaNotify = Boolean(targetParents && (mom ? mom.ha_notify_enabled : true));
+  const dadHaSound = Boolean(dadHaNotify && (dad ? dad.ha_sound_enabled : true));
+  const momHaSound = Boolean(momHaNotify && (mom ? mom.ha_sound_enabled : true));
+  const effectiveHaParents = dadHaNotify || momHaNotify;
+  const effectiveHaSoundParents = dadHaSound || momHaSound;
+
+  const allChildren = getAllChildren();
+  const jiwooChild = allChildren.find((c) => c.name.includes('지우')) || allChildren[0] || null;
+  const junwooChild = allChildren.find((c) => c.name.includes('준우')) || (allChildren.length > 1 ? allChildren[1] : null);
+
+  const childHaNotify = Boolean(targetChild && childId != null && (child ? child.ha_notify_enabled : true));
+  const childHaSound = Boolean(childHaNotify && (child ? child.ha_sound_enabled : true));
+  const jiwooPhoneNotify = Boolean(childHaNotify && jiwooChild && childId === jiwooChild.id);
+  const jiwooPhoneSound = Boolean(jiwooPhoneNotify && childHaSound);
+  const junwooPhoneNotify = Boolean(childHaNotify && junwooChild && childId === junwooChild.id);
+  const junwooPhoneSound = Boolean(junwooPhoneNotify && childHaSound);
+
+  const relevantTablets =
+    targetChild && childId != null ? getRelevantTabletsForChild(childId, startedTabletId) : [];
+  const relevantTabletIds = new Set(relevantTablets.map((t) => t.id));
+  const allTablets = getAllTablets();
+  const tabletTargets = allTablets.map((t) => {
+    const isRel = relevantTabletIds.has(t.id);
+    const notify = Boolean(isRel && t.ha_notify_enabled);
+    const sound = Boolean(notify && t.ha_sound_enabled);
+    return {
+      id: t.id,
+      name: t.name,
+      device_type: t.device_type,
+      ha_webhook_url: t.ha_webhook_url || '',
+      notify,
+      sound,
+    };
+  });
+
+  const ipadTarget = tabletTargets.find((t) => t.device_type === 'ipad' || t.name.includes('아이패드')) || null;
+  const androidPadTarget =
+    tabletTargets.find((t) => t.device_type === 'android' || t.name.includes('안드로이드')) || null;
+  const ipadNotify = Boolean(ipadTarget?.notify);
+  const ipadSound = Boolean(ipadTarget?.sound);
+  const androidPadNotify = Boolean(androidPadTarget?.notify);
+  const androidPadSound = Boolean(androidPadTarget?.sound);
+  const anyTabletHaNotify = tabletTargets.some((t) => t.notify);
+  const anyTabletHaSound = tabletTargets.some((t) => t.sound);
+
+  if (webhookPayload && (effectiveHaParents || childHaNotify || anyTabletHaNotify)) {
     const settings = getSettings();
     if (settings?.ha_webhook_enabled) {
       const globalUrl = String(settings.ha_webhook_url || '').trim();
@@ -283,15 +324,30 @@ export async function dispatchEventAlerts({
         target: childId != null ? 'child' : 'parent',
         child_id: childId,
         child_name: childName,
-        notify_parents: effectiveTargetParents,
-        notify_dad: dadNotify,
-        notify_mom: momNotify,
-        notify_child: effectiveTargetChild,
-        sound_enabled: Boolean(effectiveSoundChild || effectiveSoundParents),
-        sound_parents: effectiveSoundParents,
-        sound_dad: dadSound,
-        sound_mom: momSound,
-        sound_child: effectiveSoundChild,
+        notify_dad: dadHaNotify,
+        sound_dad: dadHaSound,
+        notify_mom: momHaNotify,
+        sound_mom: momHaSound,
+        notify_jiwoo_phone: jiwooPhoneNotify,
+        sound_jiwoo_phone: jiwooPhoneSound,
+        notify_junwoo_phone: junwooPhoneNotify,
+        sound_junwoo_phone: junwooPhoneSound,
+        notify_ipad: ipadNotify,
+        sound_ipad: ipadSound,
+        notify_android_pad: androidPadNotify,
+        sound_android_pad: androidPadSound,
+        target_tablets: tabletTargets.map(({ id, name, device_type, notify, sound }) => ({
+          id,
+          name,
+          device_type,
+          notify,
+          sound,
+        })),
+        notify_parents: effectiveHaParents,
+        sound_parents: effectiveHaSoundParents,
+        notify_child: childHaNotify,
+        sound_child: childHaSound,
+        sound_enabled: Boolean(effectiveHaSoundParents || childHaSound || anyTabletHaSound),
         title,
         message: body,
         timestamp: new Date().toISOString(),
@@ -309,26 +365,42 @@ export async function dispatchEventAlerts({
         }
       };
 
-      if (childId != null && effectiveTargetChild && childDestUrl) {
+      if (childId != null && childHaNotify && childDestUrl) {
         addDelivery(childDestUrl, {
           ...baseBody,
           target: 'child',
-          sound_enabled: effectiveSoundChild,
+          sound_enabled: childHaSound,
         });
       }
 
-      if (effectiveTargetParents) {
-        const sameParentDest = dadNotify && momNotify && dadUrl && dadUrl === momUrl;
+      if (childId != null && anyTabletHaNotify) {
+        for (const t of tabletTargets) {
+          if (!t.notify) continue;
+          const tDestUrl =
+            String(t.ha_webhook_url || '').trim() || (childHaNotify && childDestUrl ? '' : globalUrl);
+          if (tDestUrl) {
+            addDelivery(tDestUrl, {
+              ...baseBody,
+              target: t.ha_webhook_url ? 'tablet' : 'child',
+              ...(t.ha_webhook_url ? { target_tablet: t.name, tablet_id: t.id } : {}),
+              sound_enabled: t.sound,
+            });
+          }
+        }
+      }
+
+      if (effectiveHaParents) {
+        const sameParentDest = dadHaNotify && momHaNotify && dadUrl && dadUrl === momUrl;
         if (sameParentDest) {
           const parentTarget =
             childId == null ? 'parent' : dadUrl !== globalUrl || targetChild ? 'parent' : 'child';
           addDelivery(dadUrl, {
             ...baseBody,
             target: parentTarget,
-            sound_enabled: effectiveSoundParents,
+            sound_enabled: effectiveHaSoundParents,
           });
         } else {
-          if (dadNotify && dadUrl) {
+          if (dadHaNotify && dadUrl) {
             const dadIsOwnDedicated = Boolean(dadDedicatedUrl && dadDedicatedUrl !== momDedicatedUrl);
             const dadTarget =
               childId == null ? 'parent' : dadUrl !== globalUrl || targetChild ? 'parent' : 'child';
@@ -336,10 +408,10 @@ export async function dispatchEventAlerts({
               ...baseBody,
               target: dadTarget,
               ...(dadIsOwnDedicated ? { target_actor: '아빠', actor_key: 'dad' } : {}),
-              sound_enabled: dadSound,
+              sound_enabled: dadHaSound,
             });
           }
-          if (momNotify && momUrl) {
+          if (momHaNotify && momUrl) {
             const momIsOwnDedicated = Boolean(momDedicatedUrl && momDedicatedUrl !== dadDedicatedUrl);
             const momTarget =
               childId == null ? 'parent' : momUrl !== globalUrl || targetChild ? 'parent' : 'child';
@@ -347,7 +419,7 @@ export async function dispatchEventAlerts({
               ...baseBody,
               target: momTarget,
               ...(momIsOwnDedicated ? { target_actor: '엄마', actor_key: 'mom' } : {}),
-              sound_enabled: momSound,
+              sound_enabled: momHaSound,
             });
           }
         }

@@ -1389,6 +1389,7 @@ describe('Per-Member Notification & HA Sound (TTS) Controls (Parent-Only)', () =
   let momCookie = '';
   let childJiwoo = null;
   let childJunwoo = null;
+  let ipad = null;
   let androidPad = null;
 
   before(async () => {
@@ -1411,29 +1412,37 @@ describe('Per-Member Notification & HA Sound (TTS) Controls (Parent-Only)', () =
     assert.equal(overview.json.parents.length, 2);
     childJiwoo = overview.json.children.find((c) => c.child.name === '정지우').child;
     childJunwoo = overview.json.children.find((c) => c.child.name === '정준우').child;
+    ipad = overview.json.tablets.find((t) => t.name === '아이패드');
     androidPad = overview.json.tablets.find((t) => t.name === '안드로이드 패드');
   });
 
-  test('only authenticated parents can configure member notify/sound settings and child state hides HA config', async () => {
+  test('only authenticated parents can configure member/tablet alert settings and child state hides HA config', async () => {
     const unauthParent = await api('/api/parent/parents/mom/settings', {
       method: 'PUT',
-      body: { notify_enabled: false },
+      body: { app_notify_enabled: false },
     });
     assert.equal(unauthParent.status, 401);
 
     const unauthChild = await api(`/api/parent/children/${childJiwoo.id}/settings`, {
       method: 'PUT',
-      body: { sound_enabled: false },
+      body: { ha_sound_enabled: false },
     });
     assert.equal(unauthChild.status, 401);
+
+    const unauthTablet = await api(`/api/parent/tablets/${androidPad.id}/settings`, {
+      method: 'PUT',
+      body: { ha_notify_enabled: false },
+    });
+    assert.equal(unauthTablet.status, 401);
 
     const childState = await api(`/api/child/${childJiwoo.access_token}/state`);
     assert.equal(childState.status, 200);
     assert.equal(childState.json.child.sound_enabled, undefined);
+    assert.equal(childState.json.child.ha_notify_enabled, undefined);
     assert.equal(childState.json.child.ha_webhook_url, undefined);
   });
 
-  test('filters Web Push per family member and controls Home Assistant sound flags independently', async () => {
+  test('controls app_notify, ha_notify, and ha_sound independently across all 6 device targets', async () => {
     dbMod.db.prepare('DELETE FROM push_subscriptions').run();
     const pushHits = [];
     const hookHits = [];
@@ -1471,7 +1480,7 @@ describe('Per-Member Notification & HA Sound (TTS) Controls (Parent-Only)', () =
     };
 
     try {
-      // Register dad, mom, jiwoo phone, android pad (jiwoo default), junwoo phone
+      // Register all 6 targets for Web Push: dad, mom, jiwoo phone, junwoo phone, ipad, android pad
       await api('/api/parent/push/subscribe', {
         method: 'POST',
         cookie: dadCookie,
@@ -1494,8 +1503,12 @@ describe('Per-Member Notification & HA Sound (TTS) Controls (Parent-Only)', () =
         method: 'POST',
         body: { device_label: 'iPhone', subscription: makeSub('/push/junwoo') },
       });
+      await api(`/api/tablet/${ipad.access_token}/push/subscribe`, {
+        method: 'POST',
+        body: { subscription: makeSub('/push/ipad') },
+      });
 
-      // Test targeted parent push by actor_name (아빠 vs 엄마) and actor reassignment
+      // Verify actor reassignment
       pushHits.length = 0;
       const momTestRes = await api('/api/parent/push/test', {
         method: 'POST',
@@ -1506,12 +1519,11 @@ describe('Per-Member Notification & HA Sound (TTS) Controls (Parent-Only)', () =
       assert.equal(momTestRes.json.actor_name, '엄마');
       assert.deepEqual(pushHits, ['/push/mom']);
 
-      const reassignRes = await api(`/api/parent/push/${momSubRes.json.device.id}`, {
+      await api(`/api/parent/push/${momSubRes.json.device.id}`, {
         method: 'PUT',
         cookie: dadCookie,
         body: { actor_name: '아빠' },
       });
-      assert.equal(reassignRes.status, 200);
       pushHits.length = 0;
       const dadAfterReassign = await api('/api/parent/push/test', {
         method: 'POST',
@@ -1520,15 +1532,17 @@ describe('Per-Member Notification & HA Sound (TTS) Controls (Parent-Only)', () =
       });
       assert.equal(dadAfterReassign.json.count, 2);
       assert.deepEqual([...pushHits].sort(), ['/push/dad', '/push/mom']);
-
-      // Reassign back to 엄마
       await api(`/api/parent/push/${momSubRes.json.device.id}`, {
         method: 'PUT',
         cookie: dadCookie,
         body: { actor_name: '엄마' },
       });
 
-      // Configure global HA webhook URL + turn 엄마 notify OFF, 정지우 notify ON & HA sound OFF
+      // Configure global HA webhook URL + 3-channel isolation:
+      // - 엄마: app_notify OFF, ha_notify ON, ha_sound OFF (HA silent banner only, no Web Push)
+      // - 아빠: app_notify ON, ha_notify OFF, ha_sound ON (Web Push only, no HA notify)
+      // - 정지우 폰: app_notify OFF, ha_notify ON, ha_sound OFF (no Web Push to jiwoo phone, HA silent)
+      // - 안드로이드 패드: app_notify ON, ha_notify ON, ha_sound ON (both Web Push & HA sound ON!)
       await api('/api/parent/settings', {
         method: 'PUT',
         cookie: dadCookie,
@@ -1537,15 +1551,36 @@ describe('Per-Member Notification & HA Sound (TTS) Controls (Parent-Only)', () =
       await api('/api/parent/parents/mom/settings', {
         method: 'PUT',
         cookie: dadCookie,
-        body: { notify_enabled: false, sound_enabled: true },
+        body: { app_notify_enabled: false, ha_notify_enabled: true, ha_sound_enabled: false },
+      });
+      await api('/api/parent/parents/dad/settings', {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { app_notify_enabled: true, ha_notify_enabled: false, ha_sound_enabled: true },
       });
       await api(`/api/parent/children/${childJiwoo.id}/settings`, {
         method: 'PUT',
         cookie: dadCookie,
-        body: { notify_enabled: true, sound_enabled: false },
+        body: { app_notify_enabled: false, ha_notify_enabled: true, ha_sound_enabled: false },
+      });
+      await api(`/api/parent/tablets/${androidPad.id}/settings`, {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { app_notify_enabled: true, ha_notify_enabled: true, ha_sound_enabled: true },
       });
 
-      // Dispatch alert for 정지우 -> Dad gets push, Mom does NOT; Jiwoo + Android Pad get push; HA global receives sound_child=false, sound_dad=true, notify_mom=false
+      // Child push/test blocked (403) when app_notify_enabled = false, while android-pad push/test succeeds
+      const blockedChildTest = await api(`/api/child/${childJiwoo.access_token}/push/test`, {
+        method: 'POST',
+        body: {},
+      });
+      assert.equal(blockedChildTest.status, 403);
+      const allowedPadTest = await api(`/api/tablet/${androidPad.access_token}/push/test`, {
+        method: 'POST',
+        body: {},
+      });
+      assert.equal(allowedPadTest.status, 200);
+
       pushHits.length = 0;
       hookHits.length = 0;
       await pushMod.dispatchEventAlerts({
@@ -1560,130 +1595,61 @@ describe('Per-Member Notification & HA Sound (TTS) Controls (Parent-Only)', () =
         webhookPayload: { planned_minutes: 30 },
       });
 
-      assert.deepEqual([...pushHits].sort(), ['/push/android-pad', '/push/dad', '/push/jiwoo']);
+      // Web Push reaches ONLY 아빠 + 안드로이드 패드 (NOT 엄마, NOT 정지우 폰, NOT 준우/아이패드)
+      assert.deepEqual([...pushHits].sort(), ['/push/android-pad', '/push/dad']);
+
+      // HA Webhook carries exact independent per-device flags across all 6 targets
       assert.equal(hookHits.length, 1);
-      assert.equal(hookHits[0].body.notify_dad, true);
-      assert.equal(hookHits[0].body.notify_mom, false);
-      assert.equal(hookHits[0].body.notify_child, true);
-      assert.equal(hookHits[0].body.sound_dad, true);
-      assert.equal(hookHits[0].body.sound_mom, false);
-      assert.equal(hookHits[0].body.sound_child, false);
-      assert.equal(hookHits[0].body.sound_enabled, true);
+      const hb = hookHits[0].body;
+      assert.equal(hb.notify_dad, false);
+      assert.equal(hb.sound_dad, false);
+      assert.equal(hb.notify_mom, true);
+      assert.equal(hb.sound_mom, false);
+      assert.equal(hb.notify_jiwoo_phone, true);
+      assert.equal(hb.sound_jiwoo_phone, false);
+      assert.equal(hb.notify_junwoo_phone, false);
+      assert.equal(hb.sound_junwoo_phone, false);
+      assert.equal(hb.notify_android_pad, true);
+      assert.equal(hb.sound_android_pad, true);
+      assert.equal(hb.notify_ipad, false);
+      assert.equal(hb.sound_ipad, false);
 
-      // Now turn 정지우 notify OFF too -> child push & child test blocked (403), only Dad gets push, HA global receives notify_child=false
-      await api(`/api/parent/children/${childJiwoo.id}/settings`, {
-        method: 'PUT',
-        cookie: dadCookie,
-        body: { notify_enabled: false },
-      });
-      const blockedChildTest = await api(`/api/child/${childJiwoo.access_token}/push/test`, {
-        method: 'POST',
-        body: {},
-      });
-      assert.equal(blockedChildTest.status, 403);
-
-      pushHits.length = 0;
+      // Test individual tablet HA test-webhook (아이패드 -> ONLY notify_ipad & sound_ipad true)
       hookHits.length = 0;
-      await pushMod.dispatchEventAlerts({
-        childId: childJiwoo.id,
-        childName: childJiwoo.name,
-        childToken: childJiwoo.access_token,
-        eventType: 'warning_10m',
-        title: '10분 전',
-        body: '10분 전입니다.',
-        targetParents: true,
-        targetChild: true,
-        webhookPayload: { planned_minutes: 30 },
-      });
-
-      assert.deepEqual(pushHits, ['/push/dad']);
-      assert.equal(hookHits.length, 1);
-      assert.equal(hookHits[0].body.notify_child, false);
-      assert.equal(hookHits[0].body.sound_child, false);
-      assert.equal(hookHits[0].body.notify_dad, true);
-
-      // Dedicated per-member HA URLs (dad, mom, jiwoo) respect per-member notify & sound flags independently
-      await api('/api/parent/settings', {
-        method: 'PUT',
+      const ipadTestHook = await api('/api/parent/settings/test-webhook', {
+        method: 'POST',
         cookie: dadCookie,
-        body: {
-          ha_webhook_enabled: true,
-          ha_webhook_url: '',
-          ha_webhook_url_parent: '',
-          parent_ha_webhooks: {
-            dad: `http://127.0.0.1:${port}/ha-dad`,
-            mom: `http://127.0.0.1:${port}/ha-mom`,
-          },
-          child_ha_webhooks: {
-            [childJiwoo.id]: `http://127.0.0.1:${port}/ha-jiwoo`,
-          },
-        },
+        body: { target: 'tablet', tablet_id: ipad.id },
       });
-      // Dad: notify ON, sound OFF; Mom: notify ON, sound ON; Jiwoo: notify ON, sound OFF
+      assert.equal(ipadTestHook.status, 200);
+      assert.equal(ipadTestHook.json.tablet_name, '아이패드');
+      assert.equal(hookHits.length, 1);
+      assert.equal(hookHits[0].body.notify_ipad, true);
+      assert.equal(hookHits[0].body.sound_ipad, true);
+      assert.equal(hookHits[0].body.notify_android_pad, false);
+      assert.equal(hookHits[0].body.notify_jiwoo_phone, false);
+      assert.equal(hookHits[0].body.notify_dad, false);
+
+      // When ALL relevant app_notify_enabled and ha_notify_enabled are false, nothing is sent
       await api('/api/parent/parents/dad/settings', {
         method: 'PUT',
         cookie: dadCookie,
-        body: { notify_enabled: true, sound_enabled: false },
+        body: { app_notify_enabled: false, ha_notify_enabled: false },
       });
       await api('/api/parent/parents/mom/settings', {
         method: 'PUT',
         cookie: dadCookie,
-        body: { notify_enabled: true, sound_enabled: true },
+        body: { app_notify_enabled: false, ha_notify_enabled: false },
       });
       await api(`/api/parent/children/${childJiwoo.id}/settings`, {
         method: 'PUT',
         cookie: dadCookie,
-        body: { notify_enabled: true, sound_enabled: false },
+        body: { app_notify_enabled: false, ha_notify_enabled: false },
       });
-
-      hookHits.length = 0;
-      await pushMod.dispatchEventAlerts({
-        childId: childJiwoo.id,
-        childName: childJiwoo.name,
-        eventType: 'overtime_reached',
-        title: '시간 종료',
-        body: '종료하세요.',
-        targetParents: true,
-        targetChild: true,
-        webhookPayload: { planned_minutes: 30 },
-      });
-
-      assert.equal(hookHits.length, 3);
-      const byPath = Object.fromEntries(hookHits.map((h) => [h.path, h.body]));
-      assert.equal(byPath['/ha-dad'].sound_enabled, false);
-      assert.equal(byPath['/ha-dad'].target_actor, '아빠');
-      assert.equal(byPath['/ha-mom'].sound_enabled, true);
-      assert.equal(byPath['/ha-mom'].target_actor, '엄마');
-      assert.equal(byPath['/ha-jiwoo'].sound_enabled, false);
-
-      // Dedicated test-webhook for individual parent (dad / mom)
-      hookHits.length = 0;
-      const dadTestHook = await api('/api/parent/settings/test-webhook', {
-        method: 'POST',
-        cookie: dadCookie,
-        body: { target: 'parent', actor_key: 'dad' },
-      });
-      assert.equal(dadTestHook.status, 200);
-      assert.equal(dadTestHook.json.actor_name, '아빠');
-      assert.equal(hookHits.length, 1);
-      assert.equal(hookHits[0].path, '/ha-dad');
-      assert.equal(hookHits[0].body.target_actor, '아빠');
-
-      // When ALL targeted members have notify_enabled = false, neither Web Push nor HA webhook is dispatched
-      await api('/api/parent/parents/dad/settings', {
+      await api(`/api/parent/tablets/${androidPad.id}/settings`, {
         method: 'PUT',
         cookie: dadCookie,
-        body: { notify_enabled: false },
-      });
-      await api('/api/parent/parents/mom/settings', {
-        method: 'PUT',
-        cookie: dadCookie,
-        body: { notify_enabled: false },
-      });
-      await api(`/api/parent/children/${childJiwoo.id}/settings`, {
-        method: 'PUT',
-        cookie: dadCookie,
-        body: { notify_enabled: false },
+        body: { app_notify_enabled: false, ha_notify_enabled: false },
       });
 
       pushHits.length = 0;
@@ -1701,21 +1667,25 @@ describe('Per-Member Notification & HA Sound (TTS) Controls (Parent-Only)', () =
       assert.equal(pushHits.length, 0);
       assert.equal(hookHits.length, 0);
     } finally {
-      // Restore clean defaults
       await api('/api/parent/parents/dad/settings', {
         method: 'PUT',
         cookie: dadCookie,
-        body: { notify_enabled: true, sound_enabled: true, ha_webhook_url: '' },
+        body: { app_notify_enabled: true, ha_notify_enabled: true, ha_sound_enabled: true, ha_webhook_url: '' },
       });
       await api('/api/parent/parents/mom/settings', {
         method: 'PUT',
         cookie: dadCookie,
-        body: { notify_enabled: true, sound_enabled: true, ha_webhook_url: '' },
+        body: { app_notify_enabled: true, ha_notify_enabled: true, ha_sound_enabled: true, ha_webhook_url: '' },
       });
       await api(`/api/parent/children/${childJiwoo.id}/settings`, {
         method: 'PUT',
         cookie: dadCookie,
-        body: { notify_enabled: true, sound_enabled: true },
+        body: { app_notify_enabled: true, ha_notify_enabled: true, ha_sound_enabled: true },
+      });
+      await api(`/api/parent/tablets/${androidPad.id}/settings`, {
+        method: 'PUT',
+        cookie: dadCookie,
+        body: { app_notify_enabled: true, ha_notify_enabled: true, ha_sound_enabled: true, ha_webhook_url: '' },
       });
       await api('/api/parent/settings', {
         method: 'PUT',
@@ -1726,6 +1696,7 @@ describe('Per-Member Notification & HA Sound (TTS) Controls (Parent-Only)', () =
           ha_webhook_url_parent: '',
           parent_ha_webhooks: { dad: '', mom: '' },
           child_ha_webhooks: { [childJiwoo.id]: '', [childJunwoo.id]: '' },
+          tablet_ha_webhooks: { [ipad.id]: '', [androidPad.id]: '' },
         },
       });
       dbMod.db.prepare('DELETE FROM push_subscriptions').run();

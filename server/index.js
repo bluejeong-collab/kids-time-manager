@@ -969,23 +969,52 @@ const server = http.createServer(async (req, res) => {
 
       if (method === 'POST' && pathname === '/api/parent/settings/test-webhook') {
         const body = await readJsonBody(req);
-        const testUrl = String(body.ha_webhook_url || '').trim();
+        const savedSettings = getSettings();
+        const testUrl = String(body.ha_webhook_url || savedSettings?.ha_webhook_url || '').trim();
         if (!/^https?:\/\//i.test(testUrl)) {
-          return sendError(res, 400, '테스트할 http:// 또는 https:// URL을 입력해 주세요.');
+          return sendError(res, 400, '먼저 설정 · 연동 탭에서 Home Assistant Webhook URL을 입력·저장해 주세요.');
         }
+
+        const target = ['all', 'parent', 'child'].includes(body.target) ? body.target : 'all';
+        const requestedChildId = body.child_id != null ? Number(body.child_id) : null;
+        const targetChild =
+          target === 'child' && Number.isInteger(requestedChildId)
+            ? db.prepare('SELECT id, name FROM children WHERE id = ?').get(requestedChildId)
+            : null;
+        if (target === 'child' && !targetChild) {
+          return sendError(res, 400, '테스트할 자녀 기기를 찾을 수 없습니다.');
+        }
+
+        const title =
+          target === 'parent'
+            ? '🔔 [소리 테스트] 부모 기기'
+            : target === 'child'
+              ? `🔔 [소리 테스트] ${targetChild.name}`
+              : '🔔 [소리 테스트] 주말 시간 관리 전체 기기';
+        const message =
+          target === 'parent'
+            ? `${session.actor}님이 부모 앱에서 보낸 부모 기기 소리 테스트입니다.`
+            : target === 'child'
+              ? `${targetChild.name} 기기 소리 테스트입니다.`
+              : '주말 시간 관리 앱에서 보낸 전체 기기 소리 테스트입니다.';
+
         try {
           const r = await fetch(testUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               event: 'test_webhook',
+              target,
+              child_id: targetChild ? targetChild.id : null,
+              child_name: targetChild ? targetChild.name : '',
               actor: session.actor,
-              message: '주말 시간 관리 앱에서 보낸 Home Assistant Webhook 테스트입니다.',
+              title,
+              message,
               timestamp: new Date().toISOString(),
             }),
             signal: AbortSignal.timeout(5000),
           });
-          return sendJson(res, 200, { ok: r.ok, status: r.status });
+          return sendJson(res, 200, { ok: r.ok, status: r.status, target, child_name: targetChild?.name || '' });
         } catch (err) {
           return sendError(res, 502, `Webhook 호출 실패: ${err.message}`);
         }
@@ -1028,6 +1057,7 @@ const server = http.createServer(async (req, res) => {
               url: '/parent',
               icon: '/icons/parent-192.png',
               badge: '/icons/parent-192.png',
+              timestamp: Date.now(),
             })
           )
         );

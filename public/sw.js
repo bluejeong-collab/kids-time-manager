@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ktm-assets-v3';
+const CACHE_NAME = 'ktm-assets-v4';
 const STATIC_ASSETS = [
   '/src/styles/app.css',
   '/icons/parent-180.png',
@@ -58,6 +58,7 @@ self.addEventListener('push', (event) => {
     icon: '/icons/parent-192.png',
     badge: '/icons/parent-192.png',
     tag: 'kids-time-alert',
+    timestamp: Date.now(),
     requireInteraction: false,
   };
 
@@ -70,12 +71,15 @@ self.addEventListener('push', (event) => {
     }
   }
 
+  const notifTimestamp = Number(data.timestamp) || Date.now();
+
   event.waitUntil(
     self.registration.showNotification(data.title, {
       body: data.body,
       icon: data.icon,
       badge: data.badge,
       tag: data.tag,
+      timestamp: notifTimestamp,
       renotify: true,
       requireInteraction: Boolean(data.requireInteraction),
       vibrate: data.requireInteraction ? [250, 100, 250, 100, 350] : [180, 80, 180],

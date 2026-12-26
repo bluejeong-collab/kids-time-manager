@@ -10,6 +10,7 @@ import {
   getWeekStart,
   getNextWeekStart,
   getWeekUtcRange,
+  getKstParts,
   formatWeekRangeKo,
   isSundayAfter20Kst,
   formatDurationKo,
@@ -153,6 +154,8 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
     const remainingPlannedSeconds = plannedSeconds - elapsedSeconds;
     const overtimeSeconds = Math.max(0, elapsedSeconds - plannedSeconds);
     const catLabel = s.category === 'game' ? '게임' : '미디어';
+    const endKst = getKstParts(s.planned_end_at);
+    const sentKst = getKstParts(nowMs);
 
     const snap = computeChildSnapshot(s.child_id, nowMs);
     const weeklyRemainingMin = snap ? snap.week.remaining_minutes_rounded : 0;
@@ -176,7 +179,7 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
           childName: s.child_name,
           childToken: s.child_token,
           eventType: 'overtime_reached',
-          title: `⚠️ [시간 종료 경고] ${s.child_name} 예정 시간 도달!`,
+          title: `⚠️ ${s.child_name} · 시간 종료 경고 (${endKst.hhmm})`,
           body: `${catLabel}(${s.planned_minutes}분) 예정 시간이 끝났습니다. (${overLabel}) 지금 사용을 종료하세요.`,
           targetParents: true,
           targetChild: true,
@@ -184,6 +187,8 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
           webhookPayload: {
             category: s.category,
             planned_minutes: s.planned_minutes,
+            planned_end_time_kst: endKst.hhmm,
+            sent_time_kst: sentKst.hhmm,
             elapsed_seconds: elapsedSeconds,
             overtime_seconds: overtimeSeconds,
             weekly_remaining_minutes: weeklyRemainingMin,
@@ -200,14 +205,16 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
           childName: s.child_name,
           childToken: s.child_token,
           eventType: 'overtime_repeat',
-          title: `🚨 [초과 ${overMinutes}분] ${s.child_name} 계속 사용 중!`,
-          body: `예정 시간(${s.planned_minutes}분)보다 ${formatMinutesKo(overMinutes)} 초과했습니다. (총 ${totalMinutes}분 경과)`,
+          title: `🚨 ${s.child_name} · 초과 ${overMinutes}분 (${endKst.hhmm} 종료)`,
+          body: `예정 시간(${s.planned_minutes}분, ${endKst.hhmm} 종료)보다 ${formatMinutesKo(overMinutes)} 초과했습니다. 총 ${totalMinutes}분 경과.`,
           targetParents: true,
           targetChild: true,
           tag: `session-overtime-${s.id}`,
           webhookPayload: {
             category: s.category,
             planned_minutes: s.planned_minutes,
+            planned_end_time_kst: endKst.hhmm,
+            sent_time_kst: sentKst.hhmm,
             elapsed_seconds: elapsedSeconds,
             overtime_seconds: overtimeSeconds,
             overtime_minutes: overMinutes,
@@ -229,14 +236,16 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
         childName: s.child_name,
         childToken: s.child_token,
         eventType: 'warning_5m',
-        title: `⏰ [5분 전] ${s.child_name} 종료까지 약 ${leftMin}분`,
-        body: `${catLabel}(${s.planned_minutes}분) 예정 시간 종료 5분 전입니다. 마무리할 준비를 하세요.`,
+        title: `⏰ ${s.child_name} · 약 ${leftMin}분 전 (${endKst.hhmm} 종료)`,
+        body: `${catLabel}(${s.planned_minutes}분) 종료 약 ${leftMin}분 전입니다. ${endKst.hhmm}에 종료 예정이니 마무리하세요.`,
         targetParents: true,
         targetChild: true,
         tag: `session-warn5-${s.id}`,
         webhookPayload: {
           category: s.category,
           planned_minutes: s.planned_minutes,
+          planned_end_time_kst: endKst.hhmm,
+          sent_time_kst: sentKst.hhmm,
           remaining_planned_seconds: remainingPlannedSeconds,
           weekly_remaining_minutes: weeklyRemainingMin,
         },
@@ -255,14 +264,16 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
         childName: s.child_name,
         childToken: s.child_token,
         eventType: 'warning_10m',
-        title: `🔔 [10분 전] ${s.child_name} 종료까지 약 ${leftMin}분`,
-        body: `${catLabel}(${s.planned_minutes}분) 예정 시간 종료 10분 전입니다.`,
+        title: `🔔 ${s.child_name} · 약 ${leftMin}분 전 (${endKst.hhmm} 종료)`,
+        body: `${catLabel}(${s.planned_minutes}분) 종료 약 ${leftMin}분 전입니다. ${endKst.hhmm}에 종료 예정입니다.`,
         targetParents: true,
         targetChild: true,
         tag: `session-warn10-${s.id}`,
         webhookPayload: {
           category: s.category,
           planned_minutes: s.planned_minutes,
+          planned_end_time_kst: endKst.hhmm,
+          sent_time_kst: sentKst.hhmm,
           remaining_planned_seconds: remainingPlannedSeconds,
           weekly_remaining_minutes: weeklyRemainingMin,
         },

@@ -653,4 +653,83 @@ describe('HTTP Authorization, Session Lifecycle, Pre-warnings, Overtime, & Carry
       .get(child2.id, nextWeekStart);
     assert.equal(carryoverAdj2, undefined);
   });
+
+  test('targeted HA sound test webhook & end-time notification wording', async () => {
+    // Check scheduler notifications carry child name and end HH:MM
+    const warn10 = dbMod.db
+      .prepare("SELECT * FROM notifications_log WHERE event_type = 'warning_10m' ORDER BY id DESC LIMIT 1")
+      .get();
+    assert.ok(warn10, 'warning_10m notification row should exist');
+    assert.ok(warn10.title.includes(child1.name), 'title must start with child name without truncation risk');
+    assert.ok(/\d{2}:\d{2}\s*종료/.test(warn10.title), 'title must show scheduled HH:MM end time');
+
+    // Spin up temporary local webhook receiver
+    const received = [];
+    const hookServer = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        try {
+          received.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        } catch {
+          received.push(null);
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"ok":true}');
+      });
+    });
+
+    await new Promise((resolve) => hookServer.listen(0, '127.0.0.1', resolve));
+    const hookUrl = `http://127.0.0.1:${hookServer.address().port}/api/webhook/kids_time_alert`;
+
+    try {
+      // Save HA URL in settings
+      const saved = await api('/api/parent/settings', {
+        method: 'PUT',
+        cookie: parentCookie,
+        body: { ha_webhook_enabled: true, ha_webhook_url: hookUrl },
+      });
+      assert.equal(saved.status, 200);
+
+      // Test 'all' without passing ha_webhook_url (uses saved URL fallback)
+      const tAll = await api('/api/parent/settings/test-webhook', {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { target: 'all' },
+      });
+      assert.equal(tAll.status, 200);
+      assert.equal(tAll.json.ok, true);
+      assert.equal(tAll.json.target, 'all');
+
+      // Test 'child' targeting child2
+      const tChild = await api('/api/parent/settings/test-webhook', {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { target: 'child', child_id: child2.id },
+      });
+      assert.equal(tChild.status, 200);
+      assert.equal(tChild.json.ok, true);
+      assert.equal(tChild.json.child_name, child2.name);
+
+      // Test 'parent'
+      const tParent = await api('/api/parent/settings/test-webhook', {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { target: 'parent' },
+      });
+      assert.equal(tParent.status, 200);
+
+      assert.equal(received.length, 3);
+      assert.equal(received[0].event, 'test_webhook');
+      assert.equal(received[0].target, 'all');
+      assert.ok(received[0].title);
+      assert.equal(received[1].target, 'child');
+      assert.equal(received[1].child_id, child2.id);
+      assert.equal(received[1].child_name, child2.name);
+      assert.equal(received[2].target, 'parent');
+    } finally {
+      hookServer.closeAllConnections?.();
+      await new Promise((resolve) => hookServer.close(resolve));
+    }
+  });
 });

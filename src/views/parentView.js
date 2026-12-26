@@ -53,7 +53,7 @@ export function mountParentView(root) {
     recordsChildFilter: 'all', // 'all' | childId
     recordsTypeFilter: 'all', // 'all' | 'session' | 'adjust'
     recordsViewMode: 'table', // 'table' | 'grouped'
-    modal: null, // null | { type: 'adjust', childId } | { type: 'holiday', childId } | { type: 'child_settings', childId }
+    modal: null, // null | { type: 'adjust', childId } | { type: 'holiday', childId } | { type: 'child_settings', childId } | { type: 'sound_test', childId: null }
     adjustDraft: { delta_minutes: 30, sign: 1, reason: '' },
     holidayDraft: { child_ids: [], holiday_date: getTodayKstDateStr(), title: '', bonus_minutes: 60 },
     childSettingsDraft: { name: '', default_weekly_minutes: 240, weekday_allowed: false, apply_to_current_week: true },
@@ -67,6 +67,56 @@ export function mountParentView(root) {
 
   function nowServerMs() {
     return Date.now() + ui.serverOffsetMs;
+  }
+
+  function playParentBrowserSoundTest() {
+    let playedAudio = false;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+        const playTone = (freq, startOffset, dur) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, now + startOffset);
+          gain.gain.setValueAtTime(0.001, now + startOffset);
+          gain.gain.exponentialRampToValueAtTime(0.22, now + startOffset + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + startOffset + dur);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + startOffset);
+          osc.stop(now + startOffset + dur);
+        };
+        playTone(659.25, 0, 0.16);
+        playTone(880, 0.18, 0.24);
+        setTimeout(() => ctx.close().catch(() => {}), 800);
+        playedAudio = true;
+      }
+    } catch {
+      // ignore blocked Web Audio
+    }
+
+    let spoke = false;
+    try {
+      if ('speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined') {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance('주말 시간 관리 부모 앱 소리 테스트입니다.');
+        utter.lang = 'ko-KR';
+        utter.rate = 1.0;
+        window.speechSynthesis.speak(utter);
+        spoke = true;
+      }
+    } catch {
+      // ignore speech synthesis errors
+    }
+
+    if (playedAudio || spoke) {
+      showToast('이 기기에서 테스트 알림음과 음성을 재생했습니다.');
+    } else {
+      showToast('이 브라우저에서는 소리 재생이 제한되어 있습니다.', true);
+    }
   }
 
   async function refreshAuthAndData() {
@@ -1144,9 +1194,10 @@ export function mountParentView(root) {
           <div class="form-group" style="margin-bottom:10px;">
             <input type="url" id="ha-url-input" class="input" placeholder="http://192.168.0.x:8123/api/webhook/kids_time" value="${escapeHtml(settings.ha_webhook_url)}" />
           </div>
-          <div style="display:flex; gap:8px;">
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button type="button" class="btn btn-sm btn-primary" data-action="save-ha">설정 저장</button>
-            <button type="button" class="btn btn-sm btn-outline" data-action="test-ha">테스트 전송</button>
+            <button type="button" class="btn btn-sm btn-outline" data-action="test-ha">전체 테스트 전송</button>
+            <button type="button" class="btn btn-sm btn-outline" data-action="open-sound-test">${ICONS.volume}<span>기기별 소리 테스트</span></button>
           </div>
         </section>
       </div>
@@ -1303,6 +1354,70 @@ export function mountParentView(root) {
       `;
     }
 
+    if (type === 'sound_test') {
+      const haUrlSaved = String(ui.overview?.settings?.ha_webhook_url || '').trim();
+      const haEnabled = Boolean(ui.overview?.settings?.ha_webhook_enabled);
+      const haReady = Boolean(haUrlSaved);
+      return `
+        <div class="modal-backdrop" data-action="close-modal-backdrop">
+          <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="sound-test-title">
+            <div class="modal-header">
+              <h2 class="modal-title" id="sound-test-title" style="display:flex; align-items:center; gap:7px;">${ICONS.volume}<span>소리 · 알림 테스트</span></h2>
+              <button type="button" class="btn btn-xs btn-ghost" data-action="close-modal">닫기</button>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">1. 가족 기기 음성·알람 테스트 (Home Assistant)</label>
+              ${
+                !haReady
+                  ? `<div class="banner banner-warn" style="margin-bottom:8px;">
+                       <div>Home Assistant Webhook URL이 아직 등록되지 않았습니다.</div>
+                       <button type="button" class="btn btn-xs btn-outline" data-action="go-ha-settings">설정하기</button>
+                     </div>`
+                  : !haEnabled
+                    ? `<div class="banner banner-info" style="margin-bottom:8px;">
+                         <div>Webhook 활성화가 꺼져 있습니다. 테스트 전송 후 실제 사용 시 설정에서 켜주세요.</div>
+                         <button type="button" class="btn btn-xs btn-outline" data-action="go-ha-settings">설정 열기</button>
+                       </div>`
+                    : `<p class="helper-text" style="margin-bottom:8px;">선택한 기기에서 실제 시작·초과 때와 같은 음성(TTS)/긴급 알람을 바로 테스트합니다.</p>`
+              }
+              <button type="button" class="btn btn-lg btn-primary" style="width:100%; margin-bottom:8px;" data-action="test-ha-target" data-target="all" ${!haReady ? 'disabled' : ''}>
+                ${ICONS.volume}<span>전체 가족 기기 소리 테스트</span>
+              </button>
+              <div class="choice-grid-3">
+                ${ui.overview.children
+                  .map(
+                    (s) => `
+                  <button type="button" class="btn btn-sm btn-outline" data-action="test-ha-target" data-target="child" data-child-id="${s.child.id}" ${!haReady ? 'disabled' : ''}>
+                    ${escapeHtml(s.child.name)}
+                  </button>
+                `
+                  )
+                  .join('')}
+                <button type="button" class="btn btn-sm btn-outline" data-action="test-ha-target" data-target="parent" ${!haReady ? 'disabled' : ''}>
+                  부모 기기
+                </button>
+              </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="form-group" style="margin-bottom:4px;">
+              <label class="form-label">2. 이 기기(브라우저) 직접 소리 / 웹 푸시</label>
+              <div class="choice-grid-2">
+                <button type="button" class="btn btn-sm btn-outline" data-action="test-browser-sound">
+                  ${ICONS.volume}<span>이 기기 음성 재생</span>
+                </button>
+                <button type="button" class="btn btn-sm btn-outline" data-action="test-parent-push">
+                  ${ICONS.bell}<span>부모 웹 푸시 전송</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     return '';
   }
 
@@ -1339,6 +1454,9 @@ export function mountParentView(root) {
           </div>
         </div>
         <div class="top-actions">
+          <button type="button" class="btn btn-xs btn-outline" data-action="open-sound-test" style="white-space:nowrap;">
+            ${ICONS.volume}<span>소리 테스트</span>
+          </button>
           <button type="button" class="icon-btn-theme" data-action="toggle-theme" aria-label="화면 테마 전환" title="${isDark ? '라이트 모드로' : '다크 모드로'}">
             ${isDark ? ICONS.sun : ICONS.moon}
           </button>
@@ -1954,14 +2072,53 @@ export function mountParentView(root) {
       return;
     }
 
+    if (action === 'open-sound-test') {
+      ui.modal = { type: 'sound_test', childId: null };
+      render();
+      return;
+    }
+
+    if (action === 'go-ha-settings') {
+      ui.modal = null;
+      ui.activeTab = 'settings';
+      render();
+      return;
+    }
+
+    if (action === 'test-browser-sound') {
+      playParentBrowserSoundTest();
+      return;
+    }
+
+    if (action === 'test-ha-target') {
+      const target = btn.dataset.target || 'all';
+      const childId = btn.dataset.childId ? Number(btn.dataset.childId) : null;
+      try {
+        const res = await apiFetch('/api/parent/settings/test-webhook', {
+          method: 'POST',
+          body: { target, child_id: childId },
+        });
+        const label =
+          res.target === 'parent'
+            ? '부모 기기'
+            : res.target === 'child'
+              ? `${res.child_name} 기기`
+              : '전체 가족 기기';
+        showToast(res.ok ? `${label} 소리 테스트 전송 완료!` : `HA 응답 코드 ${res.status}`, !res.ok);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
     if (action === 'test-ha') {
       const url = String(root.querySelector('#ha-url-input')?.value || '').trim();
       try {
         const res = await apiFetch('/api/parent/settings/test-webhook', {
           method: 'POST',
-          body: { ha_webhook_url: url },
+          body: { ha_webhook_url: url, target: 'all' },
         });
-        showToast(res.ok ? `Webhook 테스트 성공 (HTTP ${res.status})` : `응답 코드 ${res.status}`, !res.ok);
+        showToast(res.ok ? `Webhook 전체 소리 테스트 성공 (HTTP ${res.status})` : `응답 코드 ${res.status}`, !res.ok);
       } catch (err) {
         showToast(err.message, true);
       }

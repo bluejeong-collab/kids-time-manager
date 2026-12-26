@@ -117,15 +117,15 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
    http://NAS_내부_IP:8123/api/webhook/kids_time_alert
    ```
    *(같은 NAS 내부 포트 `8123`을 그대로 호출하거나, 외부 도메인 `https://ha.yourname.synology.me/api/webhook/kids_time_alert` 사용 가능)*
-3. **`[테스트 전송]`** 버튼을 누르면 아래와 같은 JSON payload가 전달되므로 HA 메시지/음성 자동화에 바로 활용할 수 있습니다:
+3. **`[테스트 전송]`** 또는 상단 **`소리 테스트`**를 누르면 아래와 같은 JSON payload가 전달되므로 HA 메시지/음성 자동화에 바로 활용할 수 있습니다:
    ```json
    {
      "event": "overtime_repeat",
      "child_id": 1,
      "child_name": "정지우",
-     "title": "🚨 정지우 사용 시간 5분 초과!",
-     "body": "예정 30분 종료 · 5분 초과 중",
-     "timestamp": 1766678400000,
+     "title": "🚨 정지우 · 초과 5분 (10:35 종료)",
+     "message": "예정 시간(30분, 10:35 종료)보다 5분 초과했습니다. 총 35분 경과.",
+     "timestamp": "2026-12-26T01:40:00.000Z",
      "overtime_minutes": 5
    }
    ```

@@ -184,6 +184,7 @@ export async function dispatchEventAlerts({
 }) {
   logNotification(childId, eventType, title, body);
 
+  const eventTimestampMs = Date.now();
   const tasks = [];
 
   if (targetParents) {
@@ -197,6 +198,7 @@ export async function dispatchEventAlerts({
           url: parentUrl,
           icon: '/icons/parent-192.png',
           badge: '/icons/parent-192.png',
+          timestamp: eventTimestampMs,
           requireInteraction: eventType === 'overtime_reached' || eventType === 'overtime_repeat',
           eventType,
           childId,
@@ -217,6 +219,7 @@ export async function dispatchEventAlerts({
           url: childUrl,
           icon: '/icons/child-192.png',
           badge: '/icons/child-192.png',
+          timestamp: eventTimestampMs,
           requireInteraction: eventType === 'overtime_reached' || eventType === 'overtime_repeat',
           eventType,
           childId,

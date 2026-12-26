@@ -486,6 +486,29 @@ body.is-overtime-screen .top-subtitle {
   flex-shrink: 0;
 }
 
+@media (max-width: 540px) {
+  .top-bar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .top-bar-left {
+    flex: 1 1 100%;
+  }
+  .top-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .child-shell .top-bar {
+    flex-wrap: nowrap;
+  }
+  .child-shell .top-bar-left {
+    flex: 1 1 auto;
+  }
+  .child-shell .top-actions {
+    width: auto;
+  }
+}
+
 .icon-btn-theme {
   width: 34px;
   height: 34px;

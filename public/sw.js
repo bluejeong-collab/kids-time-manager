@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ktm-assets-v4';
+const CACHE_NAME = 'ktm-assets-v5';
 const STATIC_ASSETS = [
   '/src/styles/app.css',
   '/icons/parent-180.png',

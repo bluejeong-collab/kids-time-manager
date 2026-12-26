@@ -512,12 +512,13 @@ export function mountParentView(root) {
     const orbClass = child.avatar_color === '#0D9488' ? 'teal' : 'blue';
 
     return `
-      <article class="card ${isOver ? 'card-overtime' : ''}" data-child-card="${cid}">
+      <article class="card card-clickable ${isOver ? 'card-overtime' : ''}" data-child-card="${cid}" data-action="open-child-records" data-child-id="${cid}" title="${escapeHtml(child.name)} 기록 · 알림 보기">
         <div class="aurora-orb ${orbClass}"></div>
         <div class="child-card-head">
           <div class="child-identity">
             <span class="child-dot" style="background:${escapeHtml(child.avatar_color)}; box-shadow: 0 0 8px ${escapeHtml(child.avatar_color)};"></span>
             <h2 class="child-name" style="margin:0;">${escapeHtml(child.name)}</h2>
+            <span class="card-records-hint">기록 ›</span>
           </div>
           ${statusBadge}
         </div>
@@ -591,8 +592,11 @@ export function mountParentView(root) {
     const summary = pw.summary;
     if (!summary || !data?.exists) {
       return `
-        <article class="card">
-          <h2 class="child-name" style="margin:0 0 8px;">${escapeHtml(pw.child_name)}</h2>
+        <article class="card card-clickable" data-action="open-child-records" data-child-id="${pw.child_id}">
+          <div style="display:flex; align-items:center; gap:6px; margin-bottom:8px;">
+            <h2 class="child-name" style="margin:0;">${escapeHtml(pw.child_name)}</h2>
+            <span class="card-records-hint">기록 ›</span>
+          </div>
           <div class="empty-state">지난주 기록이 아직 없습니다.</div>
         </article>
       `;
@@ -606,9 +610,12 @@ export function mountParentView(root) {
           : '자동 종료됨';
 
     return `
-      <article class="card">
+      <article class="card card-clickable" data-action="open-child-records" data-child-id="${pw.child_id}">
         <div class="child-card-head">
-          <h2 class="child-name" style="margin:0;">${escapeHtml(pw.child_name)}</h2>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <h2 class="child-name" style="margin:0;">${escapeHtml(pw.child_name)}</h2>
+            <span class="card-records-hint">기록 ›</span>
+          </div>
           <span class="badge badge-neutral">${escapeHtml(summary.week_label)}</span>
         </div>
         <div class="stats-row" style="margin:10px 0;">
@@ -1660,6 +1667,15 @@ export function mountParentView(root) {
     if (action === 'switch-tab') {
       ui.activeTab = btn.dataset.tab;
       render();
+      return;
+    }
+
+    if (action === 'open-child-records') {
+      const cid = btn.dataset.childId ? String(btn.dataset.childId) : 'all';
+      ui.activeTab = 'records';
+      ui.recordsChildFilter = cid;
+      render();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
 

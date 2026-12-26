@@ -41,6 +41,17 @@ export function generateAccessToken() {
   return crypto.randomBytes(8).toString('base64url');
 }
 
+export function isValidHttpUrl(value) {
+  const raw = String(value || '').trim();
+  if (!raw || /\s/.test(raw)) return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function initSchema() {
   db.exec(`
     CREATE TABLE IF NOT EXISTS settings (
@@ -50,6 +61,7 @@ export function initSchema() {
       overtime_interval_minutes INTEGER NOT NULL DEFAULT 5,
       button_theme TEXT NOT NULL DEFAULT 'cobalt',
       ha_webhook_url TEXT NOT NULL DEFAULT '',
+      ha_webhook_url_parent TEXT NOT NULL DEFAULT '',
       ha_webhook_enabled INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL
     );
@@ -61,6 +73,7 @@ export function initSchema() {
       default_weekly_minutes INTEGER NOT NULL DEFAULT 240,
       weekday_allowed INTEGER NOT NULL DEFAULT 0,
       avatar_color TEXT NOT NULL DEFAULT '#2563EB',
+      ha_webhook_url TEXT NOT NULL DEFAULT '',
       sort_order INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL
     );
@@ -182,6 +195,14 @@ export function initSchema() {
   if (!settingCols.some((c) => c.name === 'button_theme')) {
     db.exec("ALTER TABLE settings ADD COLUMN button_theme TEXT NOT NULL DEFAULT 'cobalt'");
   }
+  if (!settingCols.some((c) => c.name === 'ha_webhook_url_parent')) {
+    db.exec("ALTER TABLE settings ADD COLUMN ha_webhook_url_parent TEXT NOT NULL DEFAULT ''");
+  }
+
+  const childCols = db.prepare('PRAGMA table_info(children)').all();
+  if (!childCols.some((c) => c.name === 'ha_webhook_url')) {
+    db.exec("ALTER TABLE children ADD COLUMN ha_webhook_url TEXT NOT NULL DEFAULT ''");
+  }
 
   const sessionCols = db.prepare('PRAGMA table_info(sessions)').all();
   if (!sessionCols.some((c) => c.name === 'started_tablet_id')) {
@@ -235,8 +256,8 @@ export function initSchema() {
   if (!settingsRow) {
     const initialPin = process.env.DEFAULT_PARENT_PIN || '1234';
     db.prepare(
-      `INSERT INTO settings (id, parent_pin_hash, pin_is_default, overtime_interval_minutes, button_theme, ha_webhook_url, ha_webhook_enabled, updated_at)
-       VALUES (1, ?, 1, 5, 'cobalt', '', 0, ?)`
+      `INSERT INTO settings (id, parent_pin_hash, pin_is_default, overtime_interval_minutes, button_theme, ha_webhook_url, ha_webhook_url_parent, ha_webhook_enabled, updated_at)
+       VALUES (1, ?, 1, 5, 'cobalt', '', '', 0, ?)`
     ).run(hashPin(initialPin), now);
   }
 
@@ -558,6 +579,11 @@ export function getNotificationsLog(limit = 40) {
     .all(limit);
 }
 
+export function getChildById(id) {
+  if (id == null) return null;
+  return db.prepare('SELECT * FROM children WHERE id = ?').get(id);
+}
+
 export function getPushSubscriptions(role = null, targetId = null) {
   if (role === 'parent') {
     return db.prepare("SELECT * FROM push_subscriptions WHERE role = 'parent' ORDER BY last_used_at DESC").all();
@@ -575,9 +601,42 @@ export function getPushSubscriptions(role = null, targetId = null) {
   return db.prepare('SELECT * FROM push_subscriptions ORDER BY role ASC, last_used_at DESC').all();
 }
 
+export function getPushSubscriptionsWithTokens(role = null, targetId = null) {
+  const baseSelect = `
+    SELECT p.*, c.name AS child_name, c.access_token AS child_token,
+           t.name AS tablet_name, t.access_token AS tablet_token, t.default_child_id AS tablet_default_child_id
+    FROM push_subscriptions p
+    LEFT JOIN children c ON c.id = p.child_id
+    LEFT JOIN tablets t ON t.id = p.tablet_id
+  `;
+  if (role === 'parent') {
+    return db.prepare(`${baseSelect} WHERE p.role = 'parent' ORDER BY p.last_used_at DESC`).all();
+  }
+  if (role === 'child' && targetId != null) {
+    return db.prepare(`${baseSelect} WHERE p.role = 'child' AND p.child_id = ? ORDER BY p.last_used_at DESC`).all(targetId);
+  }
+  if (role === 'tablet' && targetId != null) {
+    return db.prepare(`${baseSelect} WHERE p.role = 'tablet' AND p.tablet_id = ? ORDER BY p.last_used_at DESC`).all(targetId);
+  }
+  const rows = db.prepare(`${baseSelect} ORDER BY p.role ASC, p.last_used_at DESC`).all();
+  const byEndpoint = new Map();
+  for (const row of rows) {
+    if (!byEndpoint.has(row.endpoint)) {
+      byEndpoint.set(row.endpoint, row);
+    }
+  }
+  return Array.from(byEndpoint.values());
+}
+
 export function getTargetPushSubscriptionsForChildAlert(childId, startedTabletId = null) {
   const childSubs = db
-    .prepare("SELECT * FROM push_subscriptions WHERE role = 'child' AND child_id = ? ORDER BY last_used_at DESC")
+    .prepare(
+      `SELECT p.*, c.name AS child_name, c.access_token AS child_token
+       FROM push_subscriptions p
+       LEFT JOIN children c ON c.id = p.child_id
+       WHERE p.role = 'child' AND p.child_id = ?
+       ORDER BY p.last_used_at DESC`
+    )
     .all(childId);
 
   const tabletSubs = db

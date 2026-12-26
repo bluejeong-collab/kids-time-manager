@@ -4,9 +4,11 @@ import crypto from 'node:crypto';
 import {
   DATA_DIR,
   db,
+  getChildById,
   getSettings,
   getPushSubscriptions,
   getTargetPushSubscriptionsForChildAlert,
+  isValidHttpUrl,
   logNotification,
 } from './db.js';
 
@@ -154,13 +156,13 @@ export async function notifySubscriptions(subs, payload) {
   return results.map((r) => (r.status === 'fulfilled' ? r.value : { ok: false, error: r.reason?.message }));
 }
 
-export async function triggerHomeAssistantWebhook(payload) {
+export async function triggerHomeAssistantWebhook(payload, overrideUrl = null) {
   const settings = getSettings();
-  if (!settings || !settings.ha_webhook_enabled || !settings.ha_webhook_url) {
+  const url = String(overrideUrl || settings?.ha_webhook_url || '').trim();
+  if (!settings || !settings.ha_webhook_enabled || !url) {
     return { skipped: true };
   }
-  const url = settings.ha_webhook_url.trim();
-  if (!/^https?:\/\//i.test(url)) {
+  if (!isValidHttpUrl(url)) {
     return { ok: false, error: '유효하지 않은 Webhook URL' };
   }
   try {
@@ -248,17 +250,50 @@ export async function dispatchEventAlerts({
   }
 
   if (webhookPayload) {
-    tasks.push(
-      triggerHomeAssistantWebhook({
+    const settings = getSettings();
+    if (settings?.ha_webhook_enabled) {
+      const globalUrl = String(settings.ha_webhook_url || '').trim();
+      const dedicatedParentUrl = String(settings.ha_webhook_url_parent || '').trim();
+      const child = childId != null ? getChildById(childId) : null;
+      const dedicatedChildUrl = String(child?.ha_webhook_url || '').trim();
+
+      const baseBody = {
         event: eventType,
+        target: childId != null ? 'child' : 'parent',
         child_id: childId,
         child_name: childName,
+        notify_parents: Boolean(targetParents),
+        notify_child: Boolean(targetChild && childId != null),
         title,
         message: body,
         timestamp: new Date().toISOString(),
         ...webhookPayload,
-      })
-    );
+      };
+
+      const deliveries = new Map();
+      if (childId == null) {
+        const dest = dedicatedParentUrl || globalUrl;
+        if (dest) deliveries.set(dest, baseBody);
+      } else {
+        if (targetChild) {
+          const destChild = dedicatedChildUrl || globalUrl;
+          if (destChild) deliveries.set(destChild, { ...baseBody, target: 'child' });
+        }
+        if (targetParents) {
+          const destParent = dedicatedParentUrl || globalUrl;
+          if (destParent && !deliveries.has(destParent)) {
+            deliveries.set(destParent, {
+              ...baseBody,
+              target: targetChild ? 'parent' : 'child',
+            });
+          }
+        }
+      }
+
+      for (const [destUrl, payloadObj] of deliveries.entries()) {
+        tasks.push(triggerHomeAssistantWebhook(payloadObj, destUrl));
+      }
+    }
   }
 
   await Promise.allSettled(tasks);

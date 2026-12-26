@@ -1261,8 +1261,40 @@ export function mountParentView(root) {
             </label>
           </div>
           <div class="form-group" style="margin-bottom:10px;">
-            <input type="url" id="ha-url-input" class="input" placeholder="http://192.168.0.x:8123/api/webhook/kids_time" value="${escapeHtml(settings.ha_webhook_url)}" />
+            <label class="form-label" for="ha-url-input" style="font-size:12.5px;">기본 / 전체 Webhook URL (HA 단일 자동화용)</label>
+            <input type="url" id="ha-url-input" class="input" placeholder="http://192.168.0.x:8123/api/webhook/kids_time_alert" value="${escapeHtml(settings.ha_webhook_url || '')}" />
+            <p class="helper-text" style="margin-top:5px;">
+              1개 URL만 등록하고 HA 자동화에서 <code>target</code>·<code>child_name</code>으로 분기(choose)하거나, 아래에서 사람별 전용 URL을 따로 지정할 수 있어요.
+            </p>
           </div>
+          ${(() => {
+            const hasDedicated =
+              Boolean(settings.ha_webhook_url_parent) ||
+              ui.overview.children.some((s) => Boolean(s.child?.ha_webhook_url));
+            return `
+              <details ${hasDedicated ? 'open' : ''} style="margin-bottom:12px; padding:10px 12px; border-radius:12px; background:var(--surface-soft); border:1px solid var(--border);">
+                <summary style="font-size:13px; font-weight:700; cursor:pointer; color:var(--ink);">
+                  대상별 개별 Webhook URL (선택 · 비워두면 기본 URL 사용)
+                </summary>
+                <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px;">
+                  <div>
+                    <label class="form-label" for="ha-url-parent-input" style="font-size:12px;">부모 기기 전용 Webhook URL</label>
+                    <input type="url" id="ha-url-parent-input" class="input" placeholder="예: http://192.168.0.x:8123/api/webhook/kids_time_parent" value="${escapeHtml(settings.ha_webhook_url_parent || '')}" />
+                  </div>
+                  ${ui.overview.children
+                    .map(
+                      (s) => `
+                    <div>
+                      <label class="form-label" for="ha-url-child-${s.child.id}" style="font-size:12px;">${escapeHtml(s.child.name)} 기기 전용 Webhook URL</label>
+                      <input type="url" id="ha-url-child-${s.child.id}" class="input ha-child-url-input" data-child-id="${s.child.id}" placeholder="예: http://192.168.0.x:8123/api/webhook/kids_time_${s.child.id}" value="${escapeHtml(s.child.ha_webhook_url || '')}" />
+                    </div>
+                  `
+                    )
+                    .join('')}
+                </div>
+              </details>
+            `;
+          })()}
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
             <button type="button" class="btn btn-sm btn-primary" data-action="save-ha">설정 저장</button>
             <button type="button" class="btn btn-sm btn-outline" data-action="test-ha">전체 테스트 전송</button>
@@ -1424,9 +1456,44 @@ export function mountParentView(root) {
     }
 
     if (type === 'sound_test') {
-      const haUrlSaved = String(ui.overview?.settings?.ha_webhook_url || '').trim();
-      const haEnabled = Boolean(ui.overview?.settings?.ha_webhook_enabled);
-      const haReady = Boolean(haUrlSaved);
+      const settingsObj = ui.overview?.settings || {};
+      const haGlobalUrl = String(settingsObj.ha_webhook_url || '').trim();
+      const haParentUrl = String(settingsObj.ha_webhook_url_parent || '').trim();
+      const haEnabled = Boolean(settingsObj.ha_webhook_enabled);
+      const childrenList = ui.overview?.children || [];
+      const tabletsList = ui.overview?.tablets || [];
+      const hasAnyDedicatedHa =
+        Boolean(haParentUrl) || childrenList.some((s) => Boolean(String(s.child?.ha_webhook_url || '').trim()));
+      const haAllReady = Boolean(haGlobalUrl || hasAnyDedicatedHa);
+      const haParentReady = Boolean(haParentUrl || haGlobalUrl);
+
+      const pushDevices = ui.overview?.push_devices || [];
+      const parentPushCount = pushDevices.filter((d) => d.role === 'parent').length;
+
+      const busyTabletsByOther = new Map();
+      for (const s of childrenList) {
+        if (s.active_session?.started_tablet_id) {
+          busyTabletsByOther.set(s.active_session.started_tablet_id, s.child.id);
+        }
+      }
+
+      const countChildPushTargets = (snap) => {
+        const cid = snap.child.id;
+        const activeTabId = snap.active_session?.started_tablet_id || null;
+        return pushDevices.filter((d) => {
+          if (d.role === 'child' && d.child_id === cid) return true;
+          if (d.role === 'tablet') {
+            if (activeTabId != null && d.tablet_id === activeTabId) return true;
+            const tab = tabletsList.find((t) => t.id === d.tablet_id);
+            const busyChild = busyTabletsByOther.get(d.tablet_id);
+            if (tab && tab.default_child_id === cid && (busyChild == null || busyChild === cid)) return true;
+          }
+          return false;
+        }).length;
+      };
+
+      const targetGridCols = Math.max(2, childrenList.length + 1);
+
       return `
         <div class="modal-backdrop" data-action="close-modal-backdrop">
           <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="sound-test-title">
@@ -1438,7 +1505,7 @@ export function mountParentView(root) {
             <div class="form-group">
               <label class="form-label">1. 가족 기기 음성·알람 테스트 (Home Assistant)</label>
               ${
-                !haReady
+                !haAllReady
                   ? `<div class="banner banner-warn" style="margin-bottom:8px;">
                        <div>Home Assistant Webhook URL이 아직 등록되지 않았습니다.</div>
                        <button type="button" class="btn btn-xs btn-outline" data-action="go-ha-settings">설정하기</button>
@@ -1448,22 +1515,29 @@ export function mountParentView(root) {
                          <div>Webhook 활성화가 꺼져 있습니다. 테스트 전송 후 실제 사용 시 설정에서 켜주세요.</div>
                          <button type="button" class="btn btn-xs btn-outline" data-action="go-ha-settings">설정 열기</button>
                        </div>`
-                    : `<p class="helper-text" style="margin-bottom:8px;">선택한 기기에서 실제 시작·초과 때와 같은 음성(TTS)/긴급 알람을 바로 테스트합니다.</p>`
+                    : `<p class="helper-text" style="margin-bottom:8px;">
+                         ${
+                           hasAnyDedicatedHa
+                             ? '설정된 전용/기본 Webhook URL로 선택한 대상에게만 음성·알람 테스트를 보냅니다.'
+                             : '단일 Webhook 사용 시 <code>target</code>·<code>child_name</code> 값을 전송합니다. HA 자동화에 <code>choose</code> 분기가 있어야 해당 기기만 울립니다.'
+                         }
+                       </p>`
               }
-              <button type="button" class="btn btn-lg btn-primary" style="width:100%; margin-bottom:8px;" data-action="test-ha-target" data-target="all" ${!haReady ? 'disabled' : ''}>
+              <button type="button" class="btn btn-lg btn-primary" style="width:100%; margin-bottom:8px;" data-action="test-ha-target" data-target="all" ${!haAllReady ? 'disabled' : ''}>
                 ${ICONS.volume}<span>전체 가족 기기 소리 테스트</span>
               </button>
-              <div class="choice-grid-3">
-                ${ui.overview.children
-                  .map(
-                    (s) => `
-                  <button type="button" class="btn btn-sm btn-outline" data-action="test-ha-target" data-target="child" data-child-id="${s.child.id}" ${!haReady ? 'disabled' : ''}>
+              <div style="display:grid; grid-template-columns:repeat(${targetGridCols}, 1fr); gap:8px;">
+                ${childrenList
+                  .map((s) => {
+                    const cReady = Boolean(String(s.child?.ha_webhook_url || '').trim() || haGlobalUrl);
+                    return `
+                  <button type="button" class="btn btn-sm btn-outline" data-action="test-ha-target" data-target="child" data-child-id="${s.child.id}" ${!cReady ? 'disabled' : ''}>
                     ${escapeHtml(s.child.name)}
                   </button>
-                `
-                  )
+                `;
+                  })
                   .join('')}
-                <button type="button" class="btn btn-sm btn-outline" data-action="test-ha-target" data-target="parent" ${!haReady ? 'disabled' : ''}>
+                <button type="button" class="btn btn-sm btn-outline" data-action="test-ha-target" data-target="parent" ${!haParentReady ? 'disabled' : ''}>
                   부모 기기
                 </button>
               </div>
@@ -1471,16 +1545,54 @@ export function mountParentView(root) {
 
             <div class="divider"></div>
 
-            <div class="form-group" style="margin-bottom:4px;">
-              <label class="form-label">2. 이 기기(브라우저) 직접 소리 / 웹 푸시</label>
-              <div class="choice-grid-2">
-                <button type="button" class="btn btn-sm btn-outline" data-action="test-browser-sound">
-                  ${ICONS.volume}<span>이 기기 음성 재생</span>
-                </button>
-                <button type="button" class="btn btn-sm btn-outline" data-action="test-parent-push">
-                  ${ICONS.bell}<span>부모 웹 푸시 전송</span>
+            <div class="form-group">
+              <label class="form-label">2. 기기별 웹 푸시 알림 테스트 (앱 알림음·배너)</label>
+              <p class="helper-text" style="margin-bottom:8px;">
+                Home Assistant 없이도 이 앱에 <strong>알림 켜기</strong>가 연결된 각 기기로 개별 테스트 푸시를 보냅니다.
+              </p>
+              <button type="button" class="btn btn-sm btn-outline" style="width:100%; margin-bottom:8px;" data-action="test-push-target" data-target="all">
+                ${ICONS.bell}<span>전체 등록 기기 푸시 전송 (${pushDevices.length}대)</span>
+              </button>
+              <div style="display:grid; grid-template-columns:repeat(${targetGridCols}, 1fr); gap:8px; margin-bottom:${tabletsList.length > 0 ? '8px' : '0'};">
+                ${childrenList
+                  .map((s) => {
+                    const cnt = countChildPushTargets(s);
+                    return `
+                  <button type="button" class="btn btn-sm btn-outline" data-action="test-push-target" data-target="child" data-child-id="${s.child.id}">
+                    ${escapeHtml(s.child.name)} (${cnt}대)
+                  </button>
+                `;
+                  })
+                  .join('')}
+                <button type="button" class="btn btn-sm btn-outline" data-action="test-push-target" data-target="parent">
+                  부모 기기 (${parentPushCount}대)
                 </button>
               </div>
+              ${
+                tabletsList.length > 0
+                  ? `<div style="display:grid; grid-template-columns:repeat(${Math.min(2, tabletsList.length)}, 1fr); gap:8px;">
+                       ${tabletsList
+                         .map((t) => {
+                           const tCnt = pushDevices.filter((d) => d.role === 'tablet' && d.tablet_id === t.id).length;
+                           return `
+                             <button type="button" class="btn btn-xs btn-ghost" style="border:1px solid var(--border);" data-action="test-push-target" data-target="tablet" data-tablet-id="${t.id}">
+                               ${ICONS.tablet}<span>${escapeHtml(t.name)}만 (${tCnt}대)</span>
+                             </button>
+                           `;
+                         })
+                         .join('')}
+                     </div>`
+                  : ''
+              }
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="form-group" style="margin-bottom:4px;">
+              <label class="form-label">3. 현재 이 기기(브라우저) 직접 소리 재생</label>
+              <button type="button" class="btn btn-sm btn-outline" style="width:100%;" data-action="test-browser-sound">
+                ${ICONS.volume}<span>이 기기 스피커·음성 테스트</span>
+              </button>
             </div>
           </div>
         </div>
@@ -2345,10 +2457,25 @@ export function mountParentView(root) {
       return;
     }
 
-    if (action === 'test-parent-push') {
+    if (action === 'test-parent-push' || action === 'test-push-target') {
+      const target = action === 'test-parent-push' ? 'parent' : btn.dataset.target || 'parent';
+      const childId = btn.dataset.childId ? Number(btn.dataset.childId) : null;
+      const tabletId = btn.dataset.tabletId ? Number(btn.dataset.tabletId) : null;
       try {
-        const res = await apiFetch('/api/parent/push/test', { method: 'POST', body: {} });
-        showToast(`부모 기기 ${res.count}대로 테스트 알림을 보냈습니다.`);
+        const res = await apiFetch('/api/parent/push/test', {
+          method: 'POST',
+          body: { target, child_id: childId, tablet_id: tabletId },
+        });
+        const who =
+          res.target === 'parent'
+            ? '부모 기기'
+            : res.target === 'child'
+              ? `${res.child_name} 기기`
+              : res.target === 'tablet'
+                ? res.tablet_name
+                : '전체 등록 기기';
+        const devList = Array.isArray(res.devices) && res.devices.length > 0 ? ` (${res.devices.join(', ')})` : '';
+        showToast(`${who} ${res.count}대로 테스트 알림을 보냈습니다${devList}`);
       } catch (err) {
         showToast(err.message, true);
       }
@@ -2365,10 +2492,22 @@ export function mountParentView(root) {
     if (action === 'save-ha') {
       const enabled = Boolean(root.querySelector('#ha-enabled-chk')?.checked);
       const url = String(root.querySelector('#ha-url-input')?.value || '').trim();
+      const parentUrl = String(root.querySelector('#ha-url-parent-input')?.value || '').trim();
+      const childHaWebhooks = {};
+      root.querySelectorAll('.ha-child-url-input').forEach((inp) => {
+        if (inp.dataset.childId) {
+          childHaWebhooks[inp.dataset.childId] = String(inp.value || '').trim();
+        }
+      });
       try {
         const res = await apiFetch('/api/parent/settings', {
           method: 'PUT',
-          body: { ha_webhook_enabled: enabled, ha_webhook_url: url },
+          body: {
+            ha_webhook_enabled: enabled,
+            ha_webhook_url: url,
+            ha_webhook_url_parent: parentUrl,
+            child_ha_webhooks: childHaWebhooks,
+          },
         });
         ui.overview = res.overview;
         showToast('Home Assistant Webhook 설정을 저장했습니다.');
@@ -2411,7 +2550,8 @@ export function mountParentView(root) {
             : res.target === 'child'
               ? `${res.child_name} 기기`
               : '전체 가족 기기';
-        showToast(res.ok ? `${label} 소리 테스트 전송 완료!` : `HA 응답 코드 ${res.status}`, !res.ok);
+        const viaNote = res.delivery_mode === 'dedicated_url' ? ' (전용 URL)' : '';
+        showToast(res.ok ? `${label}${viaNote} HA 테스트 전송 완료!` : `HA 응답 코드 ${res.status}`, !res.ok);
       } catch (err) {
         showToast(err.message, true);
       }
@@ -2420,10 +2560,22 @@ export function mountParentView(root) {
 
     if (action === 'test-ha') {
       const url = String(root.querySelector('#ha-url-input')?.value || '').trim();
+      const parentUrl = String(root.querySelector('#ha-url-parent-input')?.value || '').trim();
+      const childHaWebhooks = {};
+      root.querySelectorAll('.ha-child-url-input').forEach((inp) => {
+        if (inp.dataset.childId) {
+          childHaWebhooks[inp.dataset.childId] = String(inp.value || '').trim();
+        }
+      });
       try {
         const res = await apiFetch('/api/parent/settings/test-webhook', {
           method: 'POST',
-          body: { ha_webhook_url: url, target: 'all' },
+          body: {
+            ha_webhook_url: url,
+            ha_webhook_url_parent: parentUrl,
+            child_ha_webhooks: childHaWebhooks,
+            target: 'all',
+          },
         });
         showToast(res.ok ? `Webhook 전체 소리 테스트 성공 (HTTP ${res.status})` : `응답 코드 ${res.status}`, !res.ok);
       } catch (err) {

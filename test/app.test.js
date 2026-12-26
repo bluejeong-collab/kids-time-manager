@@ -1058,7 +1058,9 @@ describe('Tablet Mode, Shared Switching Toggle, Cross-Device Sync & Push Routing
            dbMod.initSchema();
            const subs = dbMod.getPushSubscriptions();
            const tabs = dbMod.getAllTablets();
-           console.log(JSON.stringify({ subsCount: subs.length, actor: subs[0]?.actor_label, tablets: tabs.map(t => ({ name: t.name, owner: t.default_child_name, allow: t.allow_switch })) }));
+           const settings = dbMod.getSettings();
+           const ch = dbMod.getAllChildren()[0];
+           console.log(JSON.stringify({ subsCount: subs.length, actor: subs[0]?.actor_label, hasParentHookCol: typeof settings.ha_webhook_url_parent === 'string', hasChildHookCol: typeof ch.ha_webhook_url === 'string', tablets: tabs.map(t => ({ name: t.name, owner: t.default_child_name, allow: t.allow_switch })) }));
            dbMod.db.close();`,
         ],
         {
@@ -1071,11 +1073,305 @@ describe('Tablet Mode, Shared Switching Toggle, Cross-Device Sync & Push Routing
       const migrated = JSON.parse(out.trim());
       assert.equal(migrated.subsCount, 1);
       assert.equal(migrated.actor, '아빠 (Android)');
+      assert.equal(migrated.hasParentHookCol, true);
+      assert.equal(migrated.hasChildHookCol, true);
       assert.equal(migrated.tablets.length, 2);
       assert.deepEqual(migrated.tablets[0], { name: '아이패드', owner: '정준우', allow: 0 });
       assert.deepEqual(migrated.tablets[1], { name: '안드로이드 패드', owner: '정지우', allow: 0 });
     } finally {
       fs.rmSync(legacyDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Targeted Push Test, Per-Target HA Webhook Routing & Security Hardening', () => {
+  let parentCookie = '';
+  let childJiwoo = null;
+  let childJunwoo = null;
+  let ipad = null;
+  let androidPad = null;
+
+  before(async () => {
+    const login = await api('/api/parent/auth/login-pin', {
+      method: 'POST',
+      body: { pin: '1234', actor_name: '아빠' },
+    });
+    assert.equal(login.status, 200);
+    parentCookie = login.headers.get('set-cookie').split(';')[0];
+
+    const overview = await api('/api/parent/overview', { cookie: parentCookie });
+    assert.equal(overview.status, 200);
+    childJiwoo = overview.json.children.find((c) => c.child.name === '정지우').child;
+    childJunwoo = overview.json.children.find((c) => c.child.name === '정준우').child;
+    ipad = overview.json.tablets.find((t) => t.name === '아이패드');
+    androidPad = overview.json.tablets.find((t) => t.name === '안드로이드 패드');
+  });
+
+  test('security headers, PIN brute-force rate limiting, and webhook URL validation', async () => {
+    const authRes = await api('/api/parent/auth/status');
+    assert.equal(authRes.status, 200);
+    assert.equal(authRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(authRes.headers.get('x-frame-options'), 'SAMEORIGIN');
+    assert.equal(authRes.headers.get('cache-control'), 'no-store');
+
+    // Child state should never leak internal HA webhook config
+    const childState = await api(`/api/child/${childJiwoo.access_token}/state`);
+    assert.equal(childState.status, 200);
+    assert.equal(childState.json.child.ha_webhook_url, undefined);
+    assert.equal(childState.json.settings.ha_webhook_url, undefined);
+
+    // Invalid URL format rejected
+    const badUrl = await api('/api/parent/settings', {
+      method: 'PUT',
+      cookie: parentCookie,
+      body: { ha_webhook_url_parent: 'javascript:alert(1)' },
+    });
+    assert.equal(badUrl.status, 400);
+
+    // Repeated failed PIN attempts from isolated forwarded IP trigger 429 cooldown
+    const testIpHeader = { 'X-Forwarded-For': '198.51.100.77' };
+    for (let i = 0; i < 8; i += 1) {
+      const failRes = await fetch(`${baseUrl}/api/parent/auth/login-pin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...testIpHeader },
+        body: JSON.stringify({ pin: '9999', actor_name: '아빠' }),
+      });
+      assert.equal(failRes.status, 401);
+    }
+    const blockedRes = await fetch(`${baseUrl}/api/parent/auth/login-pin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...testIpHeader },
+      body: JSON.stringify({ pin: '1234', actor_name: '아빠' }),
+    });
+    assert.equal(blockedRes.status, 429);
+  });
+
+  test('targeted Web Push test sends only to selected child/parent/tablet devices', async () => {
+    dbMod.db.prepare('DELETE FROM push_subscriptions').run();
+    const hits = [];
+
+    const mockServer = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        hits.push(req.url);
+        res.writeHead(201);
+        res.end();
+      });
+    });
+
+    await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+    const port = mockServer.address().port;
+
+    const makeSub = (suffix) => {
+      const ec = crypto.createECDH('prime256v1');
+      ec.generateKeys();
+      return {
+        endpoint: `http://127.0.0.1:${port}${suffix}`,
+        keys: {
+          p256dh: ec.getPublicKey().toString('base64url'),
+          auth: crypto.randomBytes(16).toString('base64url'),
+        },
+      };
+    };
+
+    try {
+      await api('/api/parent/push/subscribe', {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { actor_label: '아빠 폰', subscription: makeSub('/push/parent') },
+      });
+      await api(`/api/child/${childJiwoo.access_token}/push/subscribe`, {
+        method: 'POST',
+        body: { device_label: 'iPhone', subscription: makeSub('/push/jiwoo') },
+      });
+      await api(`/api/child/${childJunwoo.access_token}/push/subscribe`, {
+        method: 'POST',
+        body: { device_label: 'iPhone', subscription: makeSub('/push/junwoo') },
+      });
+      await api(`/api/tablet/${ipad.access_token}/push/subscribe`, {
+        method: 'POST',
+        body: { subscription: makeSub('/push/ipad') },
+      });
+      await api(`/api/tablet/${androidPad.access_token}/push/subscribe`, {
+        method: 'POST',
+        body: { subscription: makeSub('/push/android') },
+      });
+
+      // 1. Jiwoo only -> Jiwoo iPhone + Android Pad (NOT parent, junwoo, ipad)
+      hits.length = 0;
+      const jiwooRes = await api('/api/parent/push/test', {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { target: 'child', child_id: childJiwoo.id },
+      });
+      assert.equal(jiwooRes.status, 200);
+      assert.equal(jiwooRes.json.count, 2);
+      assert.deepEqual([...hits].sort(), ['/push/android', '/push/jiwoo']);
+
+      // 2. Parent only -> parent only
+      hits.length = 0;
+      const parentRes = await api('/api/parent/push/test', {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { target: 'parent' },
+      });
+      assert.equal(parentRes.status, 200);
+      assert.equal(parentRes.json.count, 1);
+      assert.deepEqual(hits, ['/push/parent']);
+
+      // 3. Specific tablet only -> ipad only
+      hits.length = 0;
+      const ipadRes = await api('/api/parent/push/test', {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { target: 'tablet', tablet_id: ipad.id },
+      });
+      assert.equal(ipadRes.status, 200);
+      assert.equal(ipadRes.json.count, 1);
+      assert.deepEqual(hits, ['/push/ipad']);
+
+      // 4. All -> all 5 devices
+      hits.length = 0;
+      const allRes = await api('/api/parent/push/test', {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { target: 'all' },
+      });
+      assert.equal(allRes.status, 200);
+      assert.equal(allRes.json.count, 5);
+      assert.equal(hits.length, 5);
+    } finally {
+      dbMod.db.prepare('DELETE FROM push_subscriptions').run();
+      mockServer.closeAllConnections?.();
+      await new Promise((resolve) => mockServer.close(resolve));
+    }
+  });
+
+  test('per-target HA Webhook URL overrides route test-webhook and dispatchEventAlerts cleanly', async () => {
+    const received = [];
+    const hookServer = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        received.push({ path: req.url, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"ok":true}');
+      });
+    });
+
+    await new Promise((resolve) => hookServer.listen(0, '127.0.0.1', resolve));
+    const port = hookServer.address().port;
+    const urlAll = `http://127.0.0.1:${port}/ha-all`;
+    const urlParent = `http://127.0.0.1:${port}/ha-parent`;
+    const urlJiwoo = `http://127.0.0.1:${port}/ha-jiwoo`;
+
+    try {
+      const saveRes = await api('/api/parent/settings', {
+        method: 'PUT',
+        cookie: parentCookie,
+        body: {
+          ha_webhook_enabled: true,
+          ha_webhook_url: urlAll,
+          ha_webhook_url_parent: urlParent,
+          child_ha_webhooks: { [childJiwoo.id]: urlJiwoo, [childJunwoo.id]: '' },
+        },
+      });
+      assert.equal(saveRes.status, 200);
+      assert.equal(saveRes.json.overview.settings.ha_webhook_url_parent, urlParent);
+      assert.equal(
+        saveRes.json.overview.children.find((s) => s.child.id === childJiwoo.id).child.ha_webhook_url,
+        urlJiwoo
+      );
+
+      // Dedicated URL for Jiwoo vs fallback to urlAll for Junwoo vs dedicated URL for Parent
+      received.length = 0;
+      const tJiwoo = await api('/api/parent/settings/test-webhook', {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { target: 'child', child_id: childJiwoo.id },
+      });
+      assert.equal(tJiwoo.status, 200);
+      assert.equal(tJiwoo.json.delivery_mode, 'dedicated_url');
+
+      const tJunwoo = await api('/api/parent/settings/test-webhook', {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { target: 'child', child_id: childJunwoo.id },
+      });
+      assert.equal(tJunwoo.status, 200);
+      assert.equal(tJunwoo.json.delivery_mode, 'shared_url');
+
+      const tParent = await api('/api/parent/settings/test-webhook', {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { target: 'parent' },
+      });
+      assert.equal(tParent.status, 200);
+      assert.equal(tParent.json.delivery_mode, 'dedicated_url');
+
+      const tAll = await api('/api/parent/settings/test-webhook', {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { target: 'all' },
+      });
+      assert.equal(tAll.status, 200);
+
+      assert.deepEqual(
+        received.map((r) => [r.path, r.body.target, r.body.child_name]),
+        [
+          ['/ha-jiwoo', 'child', '정지우'],
+          ['/ha-all', 'child', '정준우'],
+          ['/ha-parent', 'parent', ''],
+          ['/ha-all', 'all', ''],
+        ]
+      );
+
+      // Real dispatchEventAlerts routes child warning to dedicated child URL + dedicated parent URL
+      received.length = 0;
+      await pushMod.dispatchEventAlerts({
+        childId: childJiwoo.id,
+        childName: childJiwoo.name,
+        eventType: 'warning_10m',
+        title: '10분 전',
+        body: '종료 10분 전입니다.',
+        targetParents: true,
+        targetChild: true,
+        webhookPayload: { planned_minutes: 30 },
+      });
+      assert.equal(received.length, 2);
+      const paths = received.map((r) => r.path).sort();
+      assert.deepEqual(paths, ['/ha-jiwoo', '/ha-parent']);
+
+      // Clear global urlAll and confirm 'all' test fans out to dedicated URLs
+      received.length = 0;
+      await api('/api/parent/settings', {
+        method: 'PUT',
+        cookie: parentCookie,
+        body: { ha_webhook_url: '' },
+      });
+      const fanoutRes = await api('/api/parent/settings/test-webhook', {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { target: 'all' },
+      });
+      assert.equal(fanoutRes.status, 200);
+      assert.equal(fanoutRes.json.delivery_mode, 'dedicated_fanout');
+      assert.equal(fanoutRes.json.dispatched_count, 2);
+      assert.deepEqual(received.map((r) => r.path).sort(), ['/ha-jiwoo', '/ha-parent']);
+    } finally {
+      await api('/api/parent/settings', {
+        method: 'PUT',
+        cookie: parentCookie,
+        body: {
+          ha_webhook_enabled: false,
+          ha_webhook_url: '',
+          ha_webhook_url_parent: '',
+          child_ha_webhooks: { [childJiwoo.id]: '', [childJunwoo.id]: '' },
+        },
+      });
+      hookServer.closeAllConnections?.();
+      await new Promise((resolve) => hookServer.close(resolve));
     }
   });
 });

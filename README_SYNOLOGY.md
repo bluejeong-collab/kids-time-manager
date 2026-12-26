@@ -124,25 +124,144 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
 
 ## 6. Home Assistant (HA) 연동 가이드 (선택)
 
-이미 NAS에서 Docker로 Home Assistant를 운영 중이므로, 자녀가 사용을 시작·종료하거나 시간이 초과될 때 집 안 스피커(TTS)나 조명으로 알림을 보낼 수 있습니다.
+이미 NAS에서 Docker로 Home Assistant를 운영 중이므로, 자녀가 사용을 시작·종료하거나 시간이 초과될 때 집 안 스피커(TTS)나 스마트폰(HA Companion)으로 알림을 보낼 수 있습니다.
 
-1. Home Assistant **설정 > 자동화 및 장면 > 자동화 만들기**에서 트리거를 **`웹훅(Webhook)`** 으로 선택하고 Webhook ID를 `kids_time_alert`로 지정합니다.
-2. 부모 앱 **`⚙️ 설정`** 탭의 **Home Assistant 웹훅** 항목에 URL을 입력하고 활성화합니다:
+1. Home Assistant **설정 > 자동화 및 장면 > 자동화 만들기** 우측 상단 `⋮` → **YAML로 편집**을 누르고 아래 전체 자동화를 붙여넣습니다.
+2. 부모 앱 **`⚙️ 설정`** 탭의 **Home Assistant Webhook** 항목에 URL을 입력하고 활성화합니다:
    ```
    http://NAS_내부_IP:8123/api/webhook/kids_time_alert
    ```
-   *(같은 NAS 내부 포트 `8123`을 그대로 호출하거나, 외부 도메인 `https://ha.yourname.synology.me/api/webhook/kids_time_alert` 사용 가능)*
-3. **`[테스트 전송]`** 또는 상단 **`소리 테스트`**를 누르면 아래와 같은 JSON payload가 전달되므로 HA 메시지/음성 자동화에 바로 활용할 수 있습니다:
-   ```json
-   {
-     "event": "overtime_repeat",
-     "child_id": 1,
-     "child_name": "정지우",
-     "title": "🚨 정지우 · 초과 5분 (10:35 종료)",
-     "message": "예정 시간(30분, 10:35 종료)보다 5분 초과했습니다. 총 35분 경과.",
-     "timestamp": "2026-12-26T01:40:00.000Z",
-     "overtime_minutes": 5
-   }
+   *(같은 NAS 내부 포트 `8123`을 그대로 호출하거나, 외부 도메인 `https://ha.yourname.synology.me/api/webhook/kids_time_alert` 사용 가능. 원하면 `대상별 개별 Webhook URL`에서 부모/지우/준우용 Webhook을 따로 분리할 수도 있습니다.)*
+3. 아래 YAML의 `media_player.*`, `tts.*`, `notify.mobile_app_*` 엔티티 이름만 본인 HA 환경에 맞게 바꾸면 **`소리 · 알림 테스트`에서 누른 사람/기기만 정확히 울립니다**:
+   ```yaml
+   alias: 주말 시간 관리 알림 (대상별 분기)
+   description: kids-time-manager 웹훅을 받아 대상(전체/정지우/정준우/부모)에 맞게 소리·푸시 전송
+   mode: queued
+   max: 10
+   triggers:
+     - trigger: webhook
+       webhook_id: kids_time_alert
+       allowed_methods:
+         - POST
+       local_only: false
+   actions:
+     - variables:
+         payload: "{{ trigger.json }}"
+         evt: "{{ payload.event | default('') }}"
+         target: "{{ payload.target | default('') }}"
+         child_name: "{{ payload.child_name | default('') }}"
+         title: "{{ payload.title | default('주말 시간 관리 알림') }}"
+         message: "{{ payload.message | default('') }}"
+         is_test: "{{ evt == 'test_webhook' }}"
+         is_urgent: "{{ evt in ['overtime_reached', 'overtime_repeat'] }}"
+         notify_parents: "{{ payload.notify_parents | default(true) }}"
+         notify_child: "{{ payload.notify_child | default(true) }}"
+     - choose:
+         # 1) 부모 전용 테스트 또는 부모 전용 이벤트(이월 안내/주간 리셋)
+         - conditions:
+             - condition: template
+               value_template: "{{ target == 'parent' }}"
+           sequence:
+             - action: notify.mobile_app_galaxy_fold8
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+             - action: notify.mobile_app_iphone_16_pro
+               data:
+                 title: "{{ title }}"
+                 message: "{{ message }}"
+
+         # 2) 정지우 대상 (정지우 버튼 테스트 + 정지우 타이머 이벤트)
+         - conditions:
+             - condition: template
+               value_template: "{{ child_name == '정지우' }}"
+           sequence:
+             - if:
+                 - condition: template
+                   value_template: "{{ is_test or notify_child }}"
+               then:
+                 - action: notify.mobile_app_jiwoo_iphone
+                   data:
+                     title: "{{ title }}"
+                     message: "{{ message }}"
+                     data:
+                       push:
+                         sound:
+                           name: default
+                           critical: "{{ 1 if is_urgent else 0 }}"
+                           volume: 1.0
+                 # 정지우 방 스피커가 있다면 아래 주석 해제
+                 # - action: tts.speak
+                 #   target:
+                 #     entity_id: tts.google_translate_ko_kr
+                 #   data:
+                 #     media_player_entity_id: media_player.jiwoo_room_speaker
+                 #     message: "{{ message }}"
+             - if:
+                 - condition: template
+                   value_template: "{{ (not is_test) and notify_parents }}"
+               then:
+                 - action: notify.mobile_app_galaxy_fold8
+                   data:
+                     title: "{{ title }}"
+                     message: "{{ message }}"
+                 - action: notify.mobile_app_iphone_16_pro
+                   data:
+                     title: "{{ title }}"
+                     message: "{{ message }}"
+
+         # 3) 정준우 대상 (정준우 버튼 테스트 + 정준우 타이머 이벤트)
+         - conditions:
+             - condition: template
+               value_template: "{{ child_name == '정준우' }}"
+           sequence:
+             - if:
+                 - condition: template
+                   value_template: "{{ is_test or notify_child }}"
+               then:
+                 - action: notify.mobile_app_junwoo_iphone
+                   data:
+                     title: "{{ title }}"
+                     message: "{{ message }}"
+                     data:
+                       push:
+                         sound:
+                           name: default
+                           critical: "{{ 1 if is_urgent else 0 }}"
+                           volume: 1.0
+                 # 정준우 방 스피커가 있다면 아래 주석 해제
+                 # - action: tts.speak
+                 #   target:
+                 #     entity_id: tts.google_translate_ko_kr
+                 #   data:
+                 #     media_player_entity_id: media_player.junwoo_room_speaker
+                 #     message: "{{ message }}"
+             - if:
+                 - condition: template
+                   value_template: "{{ (not is_test) and notify_parents }}"
+               then:
+                 - action: notify.mobile_app_galaxy_fold8
+                   data:
+                     title: "{{ title }}"
+                     message: "{{ message }}"
+                 - action: notify.mobile_app_iphone_16_pro
+                   data:
+                     title: "{{ title }}"
+                     message: "{{ message }}"
+
+       # 4) 기본값: '전체 가족 기기 소리 테스트' (target == 'all')
+       default:
+         - action: notify.notify
+           data:
+             title: "{{ title }}"
+             message: "{{ message }}"
+         # 거실 공용 스피커가 있다면 아래 주석 해제
+         # - action: tts.speak
+         #   target:
+         #     entity_id: tts.google_translate_ko_kr
+         #   data:
+         #     media_player_entity_id: media_player.living_room_speaker
+         #     message: "{{ message }}"
    ```
 
 ---

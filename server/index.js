@@ -30,8 +30,12 @@ import {
   getTargetPushSubscriptionsForChildAlert,
 } from './db.js';
 import {
+  DAY_MS,
   getKstParts,
   getWeekStart,
+  addDaysToDateStr,
+  parseDateStrUtcMidnightKst,
+  formatWeekRangeKo,
   formatMinutesKo,
   formatDurationKo,
   computeOvertimeSeconds,
@@ -1196,6 +1200,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, {
           exists: true,
           week_start: weekStart,
+          week_label: formatWeekRangeKo(weekStart),
           ledger,
           total_allowed_minutes: totalAllowedMinutes,
           holiday_bonus_minutes: holidayBonus,
@@ -1205,6 +1210,148 @@ const server = http.createServer(async (req, res) => {
           holidays,
           adjustments,
           sessions,
+        });
+      }
+
+      if (method === 'GET' && pathname === '/api/parent/records/calendar') {
+        const fromStr = parsedUrl.searchParams.get('from') || '';
+        const toStr = parsedUrl.searchParams.get('to') || '';
+        const rawChild = parsedUrl.searchParams.get('child_id') || '';
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(fromStr) || !/^\d{4}-\d{2}-\d{2}$/.test(toStr) || fromStr > toStr) {
+          return sendError(res, 400, '유효한 조회 기간(from/to)이 필요합니다.');
+        }
+        const fromMs = parseDateStrUtcMidnightKst(fromStr);
+        const toEndMs = parseDateStrUtcMidnightKst(addDaysToDateStr(toStr, 1));
+        const hasChild = rawChild && rawChild !== 'all' && Number.isInteger(Number(rawChild));
+        const childIdNum = hasChild ? Number(rawChild) : null;
+
+        const sessions = hasChild
+          ? db
+              .prepare(
+                `SELECT s.*, c.name AS child_name
+                 FROM sessions s
+                 JOIN children c ON c.id = s.child_id
+                 WHERE s.child_id = ? AND s.started_at >= ? AND s.started_at < ?
+                 ORDER BY s.started_at DESC, s.id DESC`
+              )
+              .all(childIdNum, fromMs, toEndMs)
+          : db
+              .prepare(
+                `SELECT s.*, c.name AS child_name
+                 FROM sessions s
+                 JOIN children c ON c.id = s.child_id
+                 WHERE s.started_at >= ? AND s.started_at < ?
+                 ORDER BY s.started_at DESC, s.id DESC`
+              )
+              .all(fromMs, toEndMs);
+
+        const holidays = hasChild
+          ? db
+              .prepare(
+                `SELECT h.*, c.name AS child_name
+                 FROM holidays h
+                 JOIN children c ON c.id = h.child_id
+                 WHERE h.child_id = ? AND h.created_at >= ? AND h.created_at < ?
+                 ORDER BY h.created_at DESC, h.id DESC`
+              )
+              .all(childIdNum, fromMs, toEndMs)
+          : db
+              .prepare(
+                `SELECT h.*, c.name AS child_name
+                 FROM holidays h
+                 JOIN children c ON c.id = h.child_id
+                 WHERE h.created_at >= ? AND h.created_at < ?
+                 ORDER BY h.created_at DESC, h.id DESC`
+              )
+              .all(fromMs, toEndMs);
+
+        const adjustments = hasChild
+          ? db
+              .prepare(
+                `SELECT a.*, c.name AS child_name
+                 FROM adjustments a
+                 JOIN children c ON c.id = a.child_id
+                 WHERE a.child_id = ? AND a.created_at >= ? AND a.created_at < ?
+                 ORDER BY a.created_at DESC, a.id DESC`
+              )
+              .all(childIdNum, fromMs, toEndMs)
+          : db
+              .prepare(
+                `SELECT a.*, c.name AS child_name
+                 FROM adjustments a
+                 JOIN children c ON c.id = a.child_id
+                 WHERE a.created_at >= ? AND a.created_at < ?
+                 ORDER BY a.created_at DESC, a.id DESC`
+              )
+              .all(fromMs, toEndMs);
+
+        const dayMap = new Map();
+        const ensureDay = (dateKey) => {
+          if (!dayMap.has(dateKey)) {
+            dayMap.set(dateKey, {
+              check_date: dateKey,
+              session_count: 0,
+              normal_count: 0,
+              overtime_count: 0,
+              adjust_count: 0,
+              used_seconds: 0,
+              achieved_count: 0,
+              missed_count: 0,
+              settled_count: 0,
+              total_count: 0,
+            });
+          }
+          return dayMap.get(dateKey);
+        };
+
+        for (const s of sessions) {
+          const dk = getKstParts(s.started_at).dateStr;
+          const entry = ensureDay(dk);
+          entry.session_count += 1;
+          entry.used_seconds += Number(s.duration_seconds || 0);
+          const over = s.status !== 'running' ? computeOvertimeSeconds(s.duration_seconds, s.planned_minutes) : 0;
+          if (over > 0) entry.overtime_count += 1;
+          else entry.normal_count += 1;
+        }
+        for (const h of holidays) {
+          const dk = getKstParts(h.created_at).dateStr;
+          ensureDay(dk).adjust_count += 1;
+        }
+        for (const a of adjustments) {
+          const dk = getKstParts(a.created_at).dateStr;
+          ensureDay(dk).adjust_count += 1;
+        }
+
+        // Map timer stats onto weeklyCalendar's color classes:
+        // normal -> green (state-ok), overtime -> red (state-miss), mixed -> amber, adjust-only -> blue (state-settled)
+        const days = Array.from(dayMap.values()).map((d) => {
+          if (d.session_count > 0) {
+            return {
+              ...d,
+              achieved_count: d.normal_count,
+              missed_count: d.overtime_count,
+              settled_count: 0,
+              total_count: d.session_count + d.adjust_count,
+            };
+          }
+          return {
+            ...d,
+            achieved_count: d.adjust_count,
+            missed_count: 0,
+            settled_count: d.adjust_count,
+            total_count: d.adjust_count,
+          };
+        });
+
+        return sendJson(res, 200, {
+          from: fromStr,
+          to: toStr,
+          child_id: childIdNum,
+          days,
+          sessions,
+          holidays,
+          adjustments,
+          span_days: Math.round((toEndMs - fromMs) / DAY_MS),
         });
       }
 

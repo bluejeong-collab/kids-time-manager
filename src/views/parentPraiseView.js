@@ -1624,6 +1624,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     const valid = ['inbox', 'items', 'history', 'allowance'];
     state.subTab = valid.includes(tab) ? tab : 'inbox';
     state.focusCardId = null;
+    getRender()();
     await loadTabData(state.subTab);
   }
 

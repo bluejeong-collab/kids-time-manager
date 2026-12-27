@@ -1092,8 +1092,8 @@ export function mountChildView(root, token) {
   root.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
-    if (await praiseCtrl.handleClick(btn, e)) return;
-    const action = btn.dataset.action;
+    const action = btn.dataset.action || '';
+    if (action.startsWith('cp-') && (await praiseCtrl.handleClick(btn, e))) return;
 
     if (action === 'open-theme-modal') {
       ui.modal = 'theme';

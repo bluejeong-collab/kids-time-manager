@@ -151,7 +151,20 @@ function animateSelectionTile(coreEl, dx, dy) {
   );
 }
 
-export function createWeeklyCalendarController({ idPrefix = 'wcal', initialDate, getTodayStr, onSelectDate }) {
+export function createWeeklyCalendarController({
+  idPrefix = 'wcal',
+  initialDate,
+  getTodayStr,
+  onSelectDate,
+  summaryFormatter = null,
+  legendLabels = null,
+}) {
+  const legend = {
+    ok: legendLabels?.ok || '달성',
+    miss: legendLabels?.miss || '미달성',
+    mixed: legendLabels?.mixed || '혼합',
+    settled: legendLabels?.settled || '정산완료',
+  };
   const initToday = typeof getTodayStr === 'function' ? getTodayStr() : initialDate;
   const state = {
     selectedDate: initialDate || initToday,
@@ -193,6 +206,9 @@ export function createWeeklyCalendarController({ idPrefix = 'wcal', initialDate,
 
   function formatDefaultDaySummary(ymd = state.selectedDate) {
     const info = state.dayStatsMap.get(ymd);
+    if (typeof summaryFormatter === 'function') {
+      return summaryFormatter(info, ymd);
+    }
     if (!info) return '기록 없음';
     const ach = Number(info.achieved_count || 0);
     const miss = Number(info.missed_count || 0);
@@ -269,10 +285,10 @@ export function createWeeklyCalendarController({ idPrefix = 'wcal', initialDate,
             </button>
           </div>
           <div class="wcal-legend">
-            <span class="wcal-leg-ok">● 달성</span>
-            <span class="wcal-leg-miss">● 미달성</span>
-            <span class="wcal-leg-mixed">● 혼합</span>
-            <span class="wcal-leg-settled">● 정산완료</span>
+            <span class="wcal-leg-ok">● ${escapeHtml(legend.ok)}</span>
+            <span class="wcal-leg-miss">● ${escapeHtml(legend.miss)}</span>
+            <span class="wcal-leg-mixed">● ${escapeHtml(legend.mixed)}</span>
+            <span class="wcal-leg-settled">● ${escapeHtml(legend.settled)}</span>
             ${extraControlsHtml}
           </div>
         </div>

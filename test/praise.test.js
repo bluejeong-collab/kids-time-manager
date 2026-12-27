@@ -479,5 +479,43 @@ describe('Phase 2: 10-item notification pagination, 6-week calendar API, and new
       assert.ok((modRes.headers.get('content-type') || '').includes('javascript'));
     }
   });
+
+  test('serves timer records calendar (/api/parent/records/calendar) with KST day color aggregations and week_label', async () => {
+    const startNormal = Date.parse('2026-12-26T10:00:00+09:00'); // Sat KST
+    const startOver = Date.parse('2026-12-27T11:00:00+09:00'); // Sun KST
+    const adjTs = Date.parse('2026-12-25T09:00:00+09:00'); // Fri KST
+
+    dbMod.db.prepare(
+      `INSERT INTO sessions (child_id, week_start, category, planned_minutes, planned_detail, started_at, planned_end_at, ended_at, duration_seconds, status)
+       VALUES (?, '2026-12-21', 'game', 30, '정상 테스트', ?, ?, ?, 1500, 'completed')`
+    ).run(jiwoo.id, startNormal, startNormal + 1800_000, startNormal + 1500_000);
+    dbMod.db.prepare(
+      `INSERT INTO sessions (child_id, week_start, category, planned_minutes, planned_detail, started_at, planned_end_at, ended_at, duration_seconds, status)
+       VALUES (?, '2026-12-21', 'media', 20, '초과 테스트', ?, ?, ?, 1800, 'completed')`
+    ).run(jiwoo.id, startOver, startOver + 1200_000, startOver + 1800_000);
+    dbMod.db.prepare(
+      `INSERT INTO adjustments (child_id, week_start, kind, delta_minutes, reason, created_by, created_at)
+       VALUES (?, '2026-12-21', 'manual', 15, '칭찬 시간', '아빠', ?)`
+    ).run(jiwoo.id, adjTs);
+    dbMod.ensureWeekLedger(jiwoo.id, '2026-12-21', adjTs);
+
+    const cal = await api(
+      `/api/parent/records/calendar?from=2026-11-30&to=2027-01-10&child_id=${jiwoo.id}`,
+      { cookie: parentCookie }
+    );
+    assert.equal(cal.status, 200);
+    const sat = cal.json.days.find((d) => d.check_date === '2026-12-26');
+    const sun = cal.json.days.find((d) => d.check_date === '2026-12-27');
+    const fri = cal.json.days.find((d) => d.check_date === '2026-12-25');
+    assert.ok(sat && sat.normal_count >= 1 && sat.overtime_count === 0);
+    assert.ok(sun && sun.overtime_count >= 1);
+    assert.ok(fri && fri.adjust_count >= 1 && fri.settled_count === fri.adjust_count);
+    assert.ok(cal.json.sessions.length >= 2);
+
+    const wk = await api(`/api/parent/children/${jiwoo.id}/week/2026-12-21`, { cookie: parentCookie });
+    assert.equal(wk.status, 200);
+    assert.equal(wk.json.exists, true);
+    assert.ok(typeof wk.json.week_label === 'string' && wk.json.week_label.includes('12/21'));
+  });
 });
 

@@ -59,6 +59,7 @@ import {
 } from '../utils/brothTimer.js';
 import { ICONS } from '../utils/icons.js';
 import { createParentPraiseController } from './parentPraiseView.js';
+import { createWeeklyCalendarController, parseYmdUtc } from './weeklyCalendar.js';
 
 export function mountParentView(root) {
   root.className = 'app-shell parent-shell';
@@ -101,9 +102,17 @@ export function mountParentView(root) {
     animateSection: true,
     weekMode: 'current', // 'current' | 'previous'
     prevWeekData: {}, // { [childId]: weekResp }
+    prevWeeksLoading: false,
+    prevWeeksLoaded: false,
+    prevWeeksError: '',
     recordsChildFilter: 'all', // 'all' | childId
     recordsTypeFilter: 'all', // 'all' | 'session' | 'adjust'
-    recordsViewMode: 'table', // 'table' | 'grouped'
+    recordsViewMode: 'table', // 'table' | 'grouped' | 'calendar'
+    recCalDays: [],
+    recCalData: null, // { sessions, holidays, adjustments }
+    recCalLoading: false,
+    recCalError: '',
+    recCalLastKey: '',
     modal: null, // null | { type: 'adjust', childId } | { type: 'holiday', childId } | { type: 'child_settings', childId } | { type: 'sound_test', childId: null } | { type: 'tablet_settings', tabletId }
     adjustDraft: { delta_minutes: 30, sign: 1, reason: '' },
     holidayDraft: { child_ids: [], holiday_date: getTodayKstDateStr(), title: '', bonus_minutes: 60 },
@@ -119,6 +128,42 @@ export function mountParentView(root) {
     onReloadOverview: () => loadOverview(),
   });
   const unbindPraiseDrag = praiseCtrl.bindRoot(root);
+
+  const recCalCtrl = createWeeklyCalendarController({
+    idPrefix: 'rec-wcal',
+    initialDate: getTodayKstDateStr(),
+    getTodayStr: getTodayKstDateStr,
+    legendLabels: { ok: '정상', miss: '초과', mixed: '혼합', settled: '가감·휴일' },
+    summaryFormatter: (info) => {
+      if (!info) return '기록 없음';
+      const sc = Number(info.session_count || 0);
+      const ov = Number(info.overtime_count || 0);
+      const adj = Number(info.adjust_count || 0);
+      const parts = [];
+      if (sc > 0) parts.push(`사용 ${sc}회${ov > 0 ? ` (초과 ${ov})` : ''}`);
+      if (adj > 0) parts.push(`가감·휴일 ${adj}건`);
+      return parts.length > 0 ? parts.join(' · ') : '기록 없음';
+    },
+    onSelectDate: async (nextDate, { monthChanged, patchedInPlace }) => {
+      if (monthChanged) {
+        ui.recCalLastKey = '';
+        await loadRecordsCalendar(true);
+        return;
+      }
+      if (patchedInPlace) {
+        const listEl = root.querySelector('#rec-wcal-day-list');
+        if (listEl) {
+          listEl.innerHTML = buildRecCalendarDayListHtml(nextDate);
+          listEl.classList.remove('rb-panel-enter');
+          void listEl.offsetWidth;
+          listEl.classList.add('rb-panel-enter');
+        }
+      } else {
+        render();
+      }
+    },
+  });
+  const unbindRecCalDrag = recCalCtrl.bindDragEvents(root);
 
   function setSettingsSubTab(subtab) {
     const valid = ['alerts', 'ha', 'devices', 'security', 'display'];
@@ -298,7 +343,10 @@ export function mountParentView(root) {
         .filter(Boolean);
       ui.pushStatus = await getCurrentPushStatus(parentHashes);
       if (ui.weekMode === 'previous') {
-        await loadPreviousWeeks();
+        await loadPreviousWeeks(true);
+      }
+      if (ui.appMode === 'timer' && ui.timerTab === 'records' && ui.recordsViewMode === 'calendar') {
+        await loadRecordsCalendar(true);
       }
       if (ui.pendingDeepLinkUrl) {
         const deepUrl = ui.pendingDeepLinkUrl;
@@ -318,17 +366,56 @@ export function mountParentView(root) {
     }
   }
 
-  async function loadPreviousWeeks() {
+  async function loadPreviousWeeks(force = false) {
     if (!ui.overview) return;
-    const tasks = ui.overview.previous_weeks.map(async (pw) => {
-      if (!pw.summary?.week_start) {
-        ui.prevWeekData[pw.child_id] = { exists: false };
-        return;
-      }
-      const res = await apiFetch(`/api/parent/children/${pw.child_id}/week/${pw.summary.week_start}`);
-      ui.prevWeekData[pw.child_id] = res;
-    });
-    await Promise.all(tasks);
+    if (!force && ui.prevWeeksLoaded && !ui.prevWeeksError) return;
+    ui.prevWeeksLoading = true;
+    ui.prevWeeksError = '';
+    try {
+      const tasks = ui.overview.previous_weeks.map(async (pw) => {
+        if (!pw.summary?.week_start) {
+          ui.prevWeekData[pw.child_id] = { exists: false };
+          return;
+        }
+        const res = await apiFetch(`/api/parent/children/${pw.child_id}/week/${pw.summary.week_start}`);
+        ui.prevWeekData[pw.child_id] = res;
+      });
+      await Promise.all(tasks);
+      ui.prevWeeksLoaded = true;
+    } catch (err) {
+      ui.prevWeeksError = err.message || '지난주 기록을 불러오지 못했습니다.';
+      showToast(ui.prevWeeksError, true);
+    } finally {
+      ui.prevWeeksLoading = false;
+    }
+  }
+
+  async function loadRecordsCalendar(force = false) {
+    const { gridStart, gridEnd } = recCalCtrl.getGridRange();
+    const childKey = ui.recordsChildFilter || 'all';
+    const key = `${gridStart}|${gridEnd}|${childKey}`;
+    if (!force && ui.recCalLastKey === key && ui.recCalData) return;
+    ui.recCalLoading = true;
+    ui.recCalError = '';
+    try {
+      const qs = new URLSearchParams({ from: gridStart, to: gridEnd });
+      if (childKey !== 'all') qs.set('child_id', String(childKey));
+      const res = await apiFetch(`/api/parent/records/calendar?${qs.toString()}`);
+      ui.recCalDays = res.days || [];
+      ui.recCalData = {
+        sessions: res.sessions || [],
+        holidays: res.holidays || [],
+        adjustments: res.adjustments || [],
+      };
+      recCalCtrl.setCalendarDays(ui.recCalDays);
+      ui.recCalLastKey = key;
+    } catch (err) {
+      ui.recCalError = err.message || '달력 기록을 불러오지 못했습니다.';
+      showToast(ui.recCalError, true);
+    } finally {
+      ui.recCalLoading = false;
+      render();
+    }
   }
 
   function connectSse() {
@@ -904,6 +991,26 @@ export function mountParentView(root) {
   function renderChildCardPrevious(pw) {
     const data = ui.prevWeekData[pw.child_id];
     const summary = pw.summary;
+    if (ui.prevWeeksLoading && !data) {
+      return `
+        <article class="card">
+          <div style="display:flex; align-items:center; gap:6px; margin-bottom:8px;">
+            <h2 class="child-name" style="margin:0;">${escapeHtml(pw.child_name)}</h2>
+          </div>
+          <div class="empty-state">지난주 기록을 불러오는 중...</div>
+        </article>
+      `;
+    }
+    if (ui.prevWeeksError && !data) {
+      return `
+        <article class="card">
+          <div style="display:flex; align-items:center; gap:6px; margin-bottom:8px;">
+            <h2 class="child-name" style="margin:0;">${escapeHtml(pw.child_name)}</h2>
+          </div>
+          <div class="empty-state" style="color:var(--danger);">${escapeHtml(ui.prevWeeksError)}</div>
+        </article>
+      `;
+    }
     if (!summary || !data?.exists) {
       return `
         <article class="card card-clickable" data-action="open-child-records" data-child-id="${pw.child_id}">
@@ -976,120 +1083,262 @@ export function mountParentView(root) {
     `;
   }
 
+  function badgeClsForTone(tone) {
+    return tone === 'danger' ? 'badge-danger' : tone === 'warn' ? 'badge-warn' : tone === 'ok' ? 'badge-ok' : 'badge-accent';
+  }
+
+  function buildTimelineItemsFromRows({ sessions = [], holidays = [], adjustments = [] }, isPrevious = false) {
+    const allItems = [];
+    for (const sess of sessions) {
+      const cName = sess.child_name || '';
+      const cat = sess.final_category || sess.category;
+      const detail = sess.final_detail || sess.planned_detail || '-';
+      const over = sess.status !== 'running' ? computeOvertimeSeconds(sess.duration_seconds, sess.planned_minutes) : 0;
+      const isGame = cat === 'game';
+      const statusText = sess.status === 'running' ? '진행 중' : over > 0 ? `+${formatSecondsSummary(over)} 초과` : '정상 종료';
+      const tone = sess.status === 'running' ? 'accent' : over > 0 ? 'danger' : 'ok';
+      const devStr = sess.started_device_label
+        ? ` · ${sess.started_device_label}${sess.ended_device_label && sess.ended_device_label !== sess.started_device_label && sess.ended_by === 'child' ? `→${sess.ended_device_label}` : ''}`
+        : '';
+      allItems.push({
+        ts: sess.started_at,
+        dayKey: formatKstDateKey(sess.started_at),
+        dayLabel: formatKstDayLabel(sess.started_at),
+        timeStr: `${formatKstTime(sess.started_at)}~${sess.ended_at ? formatKstTime(sess.ended_at) : '진행중'}`,
+        kind: 'session',
+        type: 'session',
+        id: sess.id,
+        childName: cName,
+        catLabel: isGame ? '게임' : '미디어',
+        icon: isGame ? ICONS.gamepad : ICONS.tv,
+        iconBg: isGame ? 'var(--game-soft)' : 'var(--media-soft)',
+        iconFg: isGame ? 'var(--game)' : 'var(--media)',
+        detail,
+        subMeta: `예정 ${sess.planned_minutes}분${devStr}${sess.ended_by && sess.ended_by !== 'child' ? ` · ${sess.ended_by} 종료` : ''}`,
+        deltaText: sess.status === 'running' ? '사용 중' : `-${formatSecondsSummary(sess.duration_seconds)}`,
+        deltaPositive: false,
+        usedSeconds: sess.duration_seconds || 0,
+        adjustMinutes: 0,
+        statusText,
+        tone,
+        deletable: false,
+      });
+    }
+    for (const h of holidays) {
+      allItems.push({
+        ts: h.created_at,
+        dayKey: formatKstDateKey(h.created_at),
+        dayLabel: formatKstDayLabel(h.created_at),
+        timeStr: formatKstTime(h.created_at),
+        kind: 'adjust',
+        type: 'holiday',
+        id: h.id,
+        childName: h.child_name || '',
+        catLabel: '공휴일',
+        icon: ICONS.calendarPlus,
+        iconBg: 'var(--accent-soft)',
+        iconFg: 'var(--accent)',
+        detail: `${h.title} (${h.holiday_date})`,
+        subMeta: h.created_by,
+        deltaText: `+${h.bonus_minutes}분`,
+        deltaPositive: true,
+        usedSeconds: 0,
+        adjustMinutes: h.bonus_minutes,
+        statusText: '공휴일 추가',
+        tone: 'accent',
+        deletable: !isPrevious,
+      });
+    }
+    for (const a of adjustments) {
+      const isPos = a.delta_minutes > 0;
+      const isCarry = a.kind === 'carryover';
+      allItems.push({
+        ts: a.created_at,
+        dayKey: formatKstDateKey(a.created_at),
+        dayLabel: formatKstDayLabel(a.created_at),
+        timeStr: formatKstTime(a.created_at),
+        kind: 'adjust',
+        type: 'adjustment',
+        id: a.id,
+        childName: a.child_name || '',
+        catLabel: isCarry ? '이월' : isPos ? '추가' : '차감',
+        icon: isCarry ? ICONS.calendar : ICONS.sliders,
+        iconBg: isPos ? 'var(--ok-soft)' : 'var(--warn-bg)',
+        iconFg: isPos ? 'var(--ok)' : 'var(--warn)',
+        detail: a.reason,
+        subMeta: a.created_by,
+        deltaText: `${isPos ? '+' : ''}${a.delta_minutes}분`,
+        deltaPositive: isPos,
+        usedSeconds: 0,
+        adjustMinutes: a.delta_minutes,
+        statusText: isCarry ? '주간 이월' : isPos ? '수동 추가' : '수동 차감',
+        tone: isCarry ? 'accent' : isPos ? 'ok' : 'warn',
+        deletable: !isPrevious && a.kind === 'manual',
+      });
+    }
+    allItems.sort((a, b) => b.ts - a.ts);
+    return allItems;
+  }
+
+  function buildRecCalendarDayListHtml(selDate) {
+    const selObj = parseYmdUtc(selDate);
+    if (ui.recCalLoading && !ui.recCalData) {
+      return `<div style="padding:20px 16px; text-align:center;" class="helper-text">달력 기록을 불러오는 중...</div>`;
+    }
+    if (ui.recCalError && !ui.recCalData) {
+      return `<div style="padding:20px 16px; text-align:center; color:var(--danger);" class="helper-text">${escapeHtml(ui.recCalError)}</div>`;
+    }
+    const items = buildTimelineItemsFromRows(ui.recCalData || {}, true).filter(
+      (it) => it.dayKey === selDate && (ui.recordsTypeFilter === 'all' || it.kind === ui.recordsTypeFilter)
+    );
+    if (items.length === 0) {
+      return `<div style="padding:20px 16px; text-align:center;" class="helper-text">${selObj.getUTCMonth() + 1}월 ${selObj.getUTCDate()}일에는 조건에 맞는 시간 관리 기록이 없습니다.</div>`;
+    }
+    return items
+      .map(
+        (it) => `
+          <div class="rec-day-row">
+            <div style="display:flex; align-items:flex-start; gap:10px; min-width:0; flex:1;">
+              <span class="rec-cat-icon" style="background:${it.iconBg}; color:${it.iconFg};">${it.icon}</span>
+              <div style="min-width:0;">
+                <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:13.5px;">
+                  <strong>${escapeHtml(it.childName)}</strong>
+                  <span style="font-weight:600;">${escapeHtml(it.detail)}</span>
+                </div>
+                <div class="list-item-meta tabular">${escapeHtml(it.timeStr)} · ${escapeHtml(it.subMeta)}</div>
+              </div>
+            </div>
+            <div class="list-item-right">
+              <strong class="tabular" style="color:${it.deltaPositive ? 'var(--ok)' : 'var(--ink)'};">${escapeHtml(it.deltaText)}</strong>
+              <span class="badge ${badgeClsForTone(it.tone)}" style="font-size:11px; padding:2px 7px;">${escapeHtml(it.statusText)}</span>
+            </div>
+          </div>
+        `
+      )
+      .join('');
+  }
+
   function renderRecordsTab() {
     const filter = ui.recordsChildFilter;
     const typeFilter = ui.recordsTypeFilter;
     const viewMode = ui.recordsViewMode;
-    const snaps = ui.overview.children.filter((s) => filter === 'all' || s.child.id === Number(filter));
+    const isPrev = ui.weekMode === 'previous';
 
-    const allItems = [];
-    for (const s of snaps) {
-      const cName = s.child.name;
-      for (const sess of s.sessions) {
-        const cat = sess.final_category || sess.category;
-        const detail = sess.final_detail || sess.planned_detail || '-';
-        const over = sess.status !== 'running' ? computeOvertimeSeconds(sess.duration_seconds, sess.planned_minutes) : 0;
-        const isGame = cat === 'game';
-        const statusText = sess.status === 'running' ? '진행 중' : over > 0 ? `+${formatSecondsSummary(over)} 초과` : '정상 종료';
-        const tone = sess.status === 'running' ? 'accent' : over > 0 ? 'danger' : 'ok';
-        const devStr = sess.started_device_label
-          ? ` · ${sess.started_device_label}${sess.ended_device_label && sess.ended_device_label !== sess.started_device_label && sess.ended_by === 'child' ? `→${sess.ended_device_label}` : ''}`
-          : '';
-        allItems.push({
-          ts: sess.started_at,
-          dayKey: formatKstDateKey(sess.started_at),
-          dayLabel: formatKstDayLabel(sess.started_at),
-          timeStr: `${formatKstTime(sess.started_at)}~${sess.ended_at ? formatKstTime(sess.ended_at) : '진행중'}`,
-          kind: 'session',
-          type: 'session',
-          id: sess.id,
-          childName: cName,
-          catLabel: isGame ? '게임' : '미디어',
-          icon: isGame ? ICONS.gamepad : ICONS.tv,
-          iconBg: isGame ? 'var(--game-soft)' : 'var(--media-soft)',
-          iconFg: isGame ? 'var(--game)' : 'var(--media)',
-          detail,
-          subMeta: `예정 ${sess.planned_minutes}분${devStr}${sess.ended_by && sess.ended_by !== 'child' ? ` · ${sess.ended_by} 종료` : ''}`,
-          deltaText: sess.status === 'running' ? '사용 중' : `-${formatSecondsSummary(sess.duration_seconds)}`,
-          deltaPositive: false,
-          usedSeconds: sess.duration_seconds || 0,
-          adjustMinutes: 0,
-          statusText,
-          tone,
-          deletable: false,
-        });
+    const weekLabel = isPrev
+      ? ui.overview.previous_weeks.find((pw) => pw.summary?.week_label)?.summary?.week_label || '지난주'
+      : ui.overview.children[0]?.week?.week_label || '이번 주';
+
+    const filterBarHtml = `
+      <div class="records-toolbar">
+        <div class="chip-row" style="margin:0;">
+          <button type="button" class="chip ${filter === 'all' ? 'active' : ''}" data-action="filter-records" data-val="all">전체</button>
+          ${ui.overview.children
+            .map(
+              (s) => `
+            <button type="button" class="chip ${Number(filter) === s.child.id ? 'active' : ''}" data-action="filter-records" data-val="${s.child.id}">
+              ${escapeHtml(s.child.name)}
+            </button>
+          `
+            )
+            .join('')}
+        </div>
+
+        <div class="seg-switch" role="group" aria-label="기록 보기 방식">
+          <button type="button" class="seg-switch-btn ${viewMode === 'table' ? 'active' : ''}" data-action="switch-records-view" data-val="table">
+            ${ICONS.table}<span>전체 표</span>
+          </button>
+          <button type="button" class="seg-switch-btn ${viewMode === 'grouped' ? 'active' : ''}" data-action="switch-records-view" data-val="grouped">
+            ${ICONS.sliders}<span>날짜별 요약</span>
+          </button>
+          <button type="button" class="seg-switch-btn ${viewMode === 'calendar' ? 'active' : ''}" data-action="switch-records-view" data-val="calendar">
+            ${ICONS.calendar}<span>달력 조회</span>
+          </button>
+        </div>
+      </div>
+
+      ${
+        viewMode !== 'calendar'
+          ? `
+        <div class="records-toolbar" style="margin-bottom: 10px;">
+          <div class="chip-row" style="margin:0;">
+            <button type="button" class="chip ${!isPrev ? 'active' : ''}" data-action="switch-week" data-val="current">이번 주</button>
+            <button type="button" class="chip ${isPrev ? 'active' : ''}" data-action="switch-week" data-val="previous">지난주 기록</button>
+          </div>
+          <span class="helper-text tabular" style="margin:0;">${escapeHtml(weekLabel)}</span>
+        </div>
+      `
+          : ''
       }
-      for (const h of s.holidays) {
-        allItems.push({
-          ts: h.created_at,
-          dayKey: formatKstDateKey(h.created_at),
-          dayLabel: formatKstDayLabel(h.created_at),
-          timeStr: formatKstTime(h.created_at),
-          kind: 'adjust',
-          type: 'holiday',
-          id: h.id,
-          childName: cName,
-          catLabel: '공휴일',
-          icon: ICONS.calendarPlus,
-          iconBg: 'var(--accent-soft)',
-          iconFg: 'var(--accent)',
-          detail: `${h.title} (${h.holiday_date})`,
-          subMeta: h.created_by,
-          deltaText: `+${h.bonus_minutes}분`,
-          deltaPositive: true,
-          usedSeconds: 0,
-          adjustMinutes: h.bonus_minutes,
-          statusText: '공휴일 추가',
-          tone: 'accent',
-          deletable: true,
-        });
+
+      <div class="chip-row" style="margin-bottom: 12px;">
+        <button type="button" class="chip ${typeFilter === 'all' ? 'active' : ''}" data-action="filter-records-type" data-val="all">모든 내역</button>
+        <button type="button" class="chip ${typeFilter === 'session' ? 'active' : ''}" data-action="filter-records-type" data-val="session">${ICONS.gamepad}<span>사용 기록만</span></button>
+        <button type="button" class="chip ${typeFilter === 'adjust' ? 'active' : ''}" data-action="filter-records-type" data-val="adjust">${ICONS.sliders}<span>가감 · 공휴일만</span></button>
+      </div>
+    `;
+
+    if (viewMode === 'calendar') {
+      const selDate = recCalCtrl.getSelectedDate();
+      const selObj = parseYmdUtc(selDate);
+      return `
+        <div class="${ui.animateSection ? 'rb-panel-enter' : ''}">
+          ${filterBarHtml}
+          <div class="praise-stack">
+            ${recCalCtrl.render()}
+            <section class="card records-card">
+              <div class="records-card-head">
+                <strong style="font-size:14.5px;">${selObj.getUTCMonth() + 1}월 ${selObj.getUTCDate()}일 사용 · 가감 · 공휴일 기록</strong>
+                <span class="helper-text" style="margin:0;">날짜 클릭 시 즉시 전환</span>
+              </div>
+              <div id="rec-wcal-day-list" class="rb-panel-enter">
+                ${buildRecCalendarDayListHtml(selDate)}
+              </div>
+            </section>
+          </div>
+        </div>
+      `;
+    }
+
+    const sessions = [];
+    const holidays = [];
+    const adjustments = [];
+    if (isPrev) {
+      const pws = ui.overview.previous_weeks.filter((pw) => filter === 'all' || pw.child_id === Number(filter));
+      for (const pw of pws) {
+        const d = ui.prevWeekData[pw.child_id];
+        if (!d?.exists) continue;
+        for (const s of d.sessions || []) sessions.push({ ...s, child_name: pw.child_name });
+        for (const h of d.holidays || []) holidays.push({ ...h, child_name: pw.child_name });
+        for (const a of d.adjustments || []) adjustments.push({ ...a, child_name: pw.child_name });
       }
-      for (const a of s.adjustments) {
-        const isPos = a.delta_minutes > 0;
-        const isCarry = a.kind === 'carryover';
-        allItems.push({
-          ts: a.created_at,
-          dayKey: formatKstDateKey(a.created_at),
-          dayLabel: formatKstDayLabel(a.created_at),
-          timeStr: formatKstTime(a.created_at),
-          kind: 'adjust',
-          type: 'adjustment',
-          id: a.id,
-          childName: cName,
-          catLabel: isCarry ? '이월' : isPos ? '추가' : '차감',
-          icon: isCarry ? ICONS.calendar : ICONS.sliders,
-          iconBg: isPos ? 'var(--ok-soft)' : 'var(--warn-bg)',
-          iconFg: isPos ? 'var(--ok)' : 'var(--warn)',
-          detail: a.reason,
-          subMeta: a.created_by,
-          deltaText: `${isPos ? '+' : ''}${a.delta_minutes}분`,
-          deltaPositive: isPos,
-          usedSeconds: 0,
-          adjustMinutes: a.delta_minutes,
-          statusText: isCarry ? '주간 이월' : isPos ? '수동 추가' : '수동 차감',
-          tone: isCarry ? 'accent' : isPos ? 'ok' : 'warn',
-          deletable: a.kind === 'manual',
-        });
+    } else {
+      const snaps = ui.overview.children.filter((s) => filter === 'all' || s.child.id === Number(filter));
+      for (const s of snaps) {
+        const cName = s.child.name;
+        for (const sess of s.sessions || []) sessions.push({ ...sess, child_name: cName });
+        for (const h of s.holidays || []) holidays.push({ ...h, child_name: cName });
+        for (const a of s.adjustments || []) adjustments.push({ ...a, child_name: cName });
       }
     }
-    allItems.sort((a, b) => b.ts - a.ts);
 
+    const allItems = buildTimelineItemsFromRows({ sessions, holidays, adjustments }, isPrev);
     const timeline = allItems.filter((item) => typeFilter === 'all' || item.kind === typeFilter);
     const sessionCount = allItems.filter((i) => i.kind === 'session').length;
     const totalUsedSec = allItems.reduce((acc, i) => acc + i.usedSeconds, 0);
     const totalAdjMin = allItems.reduce((acc, i) => acc + i.adjustMinutes, 0);
 
-    const badgeClsForTone = (tone) =>
-      tone === 'danger' ? 'badge-danger' : tone === 'warn' ? 'badge-warn' : tone === 'ok' ? 'badge-ok' : 'badge-accent';
-
     let bodyHtml = '';
-    if (timeline.length === 0) {
-      bodyHtml = '<div class="empty-state" style="margin-bottom:16px;">선택한 조건에 해당하는 이번 주 내역이 없습니다.</div>';
+    if (isPrev && ui.prevWeeksLoading && !ui.prevWeeksLoaded) {
+      bodyHtml = '<div class="empty-state" style="margin-bottom:16px;">지난주 기록을 불러오는 중...</div>';
+    } else if (isPrev && ui.prevWeeksError && !ui.prevWeeksLoaded) {
+      bodyHtml = `<div class="empty-state" style="margin-bottom:16px; color:var(--danger);">${escapeHtml(ui.prevWeeksError)}</div>`;
+    } else if (timeline.length === 0) {
+      bodyHtml = `<div class="empty-state" style="margin-bottom:16px;">선택한 조건에 해당하는 ${isPrev ? '지난주' : '이번 주'} 내역이 없습니다.</div>`;
     } else if (viewMode === 'table') {
       bodyHtml = `
         <section class="card records-card" style="margin-bottom: 16px;">
           <div class="records-card-head">
-            <strong style="font-size: 14.5px;">이번 주 사용 · 가감 · 공휴일 표</strong>
+            <strong style="font-size: 14.5px;">${isPrev ? '지난주' : '이번 주'} 사용 · 가감 · 공휴일 표 (${escapeHtml(weekLabel)})</strong>
             <span class="helper-text" style="margin:0;">${timeline.length}건</span>
           </div>
 
@@ -1245,39 +1494,11 @@ export function mountParentView(root) {
 
     return `
       <div class="${ui.animateSection ? 'rb-panel-enter' : ''}">
-        <div class="records-toolbar">
-          <div class="chip-row" style="margin:0;">
-            <button type="button" class="chip ${filter === 'all' ? 'active' : ''}" data-action="filter-records" data-val="all">전체</button>
-            ${ui.overview.children
-              .map(
-                (s) => `
-              <button type="button" class="chip ${Number(filter) === s.child.id ? 'active' : ''}" data-action="filter-records" data-val="${s.child.id}">
-                ${escapeHtml(s.child.name)}
-              </button>
-            `
-              )
-              .join('')}
-          </div>
-
-          <div class="seg-switch" role="group" aria-label="기록 보기 방식">
-            <button type="button" class="seg-switch-btn ${viewMode === 'table' ? 'active' : ''}" data-action="switch-records-view" data-val="table">
-              ${ICONS.table}<span>전체 표</span>
-            </button>
-            <button type="button" class="seg-switch-btn ${viewMode === 'grouped' ? 'active' : ''}" data-action="switch-records-view" data-val="grouped">
-              ${ICONS.calendar}<span>날짜별 요약</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="chip-row" style="margin-bottom: 12px;">
-          <button type="button" class="chip ${typeFilter === 'all' ? 'active' : ''}" data-action="filter-records-type" data-val="all">모든 내역</button>
-          <button type="button" class="chip ${typeFilter === 'session' ? 'active' : ''}" data-action="filter-records-type" data-val="session">${ICONS.gamepad}<span>사용 기록만</span></button>
-          <button type="button" class="chip ${typeFilter === 'adjust' ? 'active' : ''}" data-action="filter-records-type" data-val="adjust">${ICONS.sliders}<span>가감 · 공휴일만</span></button>
-        </div>
+        ${filterBarHtml}
 
         <div class="records-kpi-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
           <div class="records-kpi-card">
-            <div class="records-kpi-label">총 사용</div>
+            <div class="records-kpi-label">${isPrev ? '지난주 총 사용' : '총 사용'}</div>
             <div class="records-kpi-val tabular">${sessionCount}회 · ${formatSecondsSummary(totalUsedSec)}</div>
           </div>
           <div class="records-kpi-card">
@@ -2725,8 +2946,9 @@ export function mountParentView(root) {
   root.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
-    if (await praiseCtrl.handleClick(btn, e)) return;
-    const action = btn.dataset.action;
+    const action = btn.dataset.action || '';
+    if (action.startsWith('rec-wcal-') && (await recCalCtrl.handleClick(btn, root))) return;
+    if (action.startsWith('pp-') && (await praiseCtrl.handleClick(btn, e))) return;
 
     if (action === 'pick-login-actor') {
       ui.loginActor = btn.dataset.val;
@@ -2780,10 +3002,17 @@ export function mountParentView(root) {
       ui.appMode = 'timer';
       ui.timerTab = nextTab;
       if (btn.dataset.subtab) setSettingsSubTab(btn.dataset.subtab);
-      if (nextTab === 'notifications') {
-        await loadNotificationsPage(ui.notifPage || 1, false);
-      }
       render();
+      if (nextTab === 'notifications') {
+        await loadNotificationsPage(ui.notifPage || 1, true);
+      } else if (nextTab === 'records') {
+        if (ui.recordsViewMode === 'calendar') {
+          await loadRecordsCalendar(false);
+        } else if (ui.weekMode === 'previous' && !ui.prevWeeksLoaded) {
+          await loadPreviousWeeks(false);
+          render();
+        }
+      }
       return;
     }
 
@@ -2805,6 +3034,9 @@ export function mountParentView(root) {
 
     if (action === 'notif-page') {
       const targetPage = Math.max(1, Number(btn.dataset.page || 1));
+      ui.notifPage = targetPage;
+      ui.notifLoading = true;
+      render();
       await loadNotificationsPage(targetPage);
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
@@ -2812,6 +3044,9 @@ export function mountParentView(root) {
 
     if (action === 'filter-notifs') {
       ui.notifChildFilter = btn.dataset.val || 'all';
+      ui.notifPage = 1;
+      ui.notifLoading = true;
+      render();
       await loadNotificationsPage(1);
       return;
     }
@@ -2858,26 +3093,38 @@ export function mountParentView(root) {
 
     if (action === 'open-child-records') {
       const cid = btn.dataset.childId ? String(btn.dataset.childId) : 'all';
+      ui.animateSection = true;
       ui.appMode = 'timer';
       ui.timerTab = 'records';
       ui.recordsChildFilter = cid;
       render();
       window.scrollTo({ top: 0, behavior: 'smooth' });
+      if (ui.recordsViewMode === 'calendar') {
+        await loadRecordsCalendar(false);
+      } else if (ui.weekMode === 'previous' && !ui.prevWeeksLoaded) {
+        await loadPreviousWeeks(false);
+        render();
+      }
       return;
     }
 
     if (action === 'switch-week') {
-      ui.weekMode = btn.dataset.val;
-      if (ui.weekMode === 'previous') {
-        await loadPreviousWeeks();
-      }
+      const nextWeek = btn.dataset.val === 'previous' ? 'previous' : 'current';
+      ui.weekMode = nextWeek;
       render();
+      if (nextWeek === 'previous') {
+        await loadPreviousWeeks(false);
+        if (ui.weekMode === 'previous') render();
+      }
       return;
     }
 
     if (action === 'filter-records') {
       ui.recordsChildFilter = btn.dataset.val;
       render();
+      if (ui.recordsViewMode === 'calendar') {
+        await loadRecordsCalendar(false);
+      }
       return;
     }
 
@@ -2888,8 +3135,15 @@ export function mountParentView(root) {
     }
 
     if (action === 'switch-records-view') {
-      ui.recordsViewMode = btn.dataset.val;
+      const nextView = btn.dataset.val || 'table';
+      ui.recordsViewMode = nextView;
       render();
+      if (nextView === 'calendar') {
+        await loadRecordsCalendar(false);
+      } else if (ui.weekMode === 'previous' && !ui.prevWeeksLoaded) {
+        await loadPreviousWeeks(false);
+        render();
+      }
       return;
     }
 

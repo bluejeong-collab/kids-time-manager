@@ -455,10 +455,10 @@ export function mountParentView(root) {
     if (prompts.length === 0) return '';
 
     return `
-      <div class="card" style="margin-bottom: 14px; border-color: #93c5fd; background: #f8fbff;">
+      <div class="card card-carryover">
         <div class="flex-between" style="margin-bottom: 10px;">
           <div>
-            <strong style="font-size: 15px; color: #1e3a8a;">📅 일요일 저녁 정산 · 다음 주 이월 선택</strong>
+            <strong class="carryover-title">${ICONS.calendar}<span>일요일 저녁 정산 · 다음 주 이월 선택</span></strong>
             <div class="helper-text" style="margin-top:2px;">월요일 00:00 리셋 시 최종 잔여/초과 시간 기준으로 반영됩니다. (미선택 시 이월 안 함)</div>
           </div>
         </div>
@@ -469,7 +469,7 @@ export function mountParentView(root) {
               const choice = s.sunday_carryover.current_choice;
               const label = proj > 0 ? `+${proj}분 남음` : `${proj}분 초과`;
               return `
-                <div class="list-item" style="align-items: center;">
+                <div class="list-item carryover-row">
                   <div class="list-item-main">
                     <div class="list-item-title">
                       <span>${escapeHtml(s.child.name)}</span>

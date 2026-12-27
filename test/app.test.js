@@ -2255,11 +2255,16 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.ok(appCss.includes(".rb-checkbox-switch:checked"));
     assert.ok(appCss.includes(":root[data-style='puck'][data-theme='dark'] .card-carryover"));
     assert.ok(appCss.includes(":root[data-style='liquid'][data-theme='dark'] .card-carryover"));
+    assert.ok(appCss.includes(":root[data-style='dot'][data-theme='dark'] .card"));
+    assert.ok(appCss.includes(":root[data-style='dot'] .btn-primary:active:not(:disabled)"));
+    assert.ok(appCss.includes(":root[data-style='dot'] .chip.active"));
+    assert.ok(appCss.includes("var(--dot-bezel-inset)"));
+    assert.ok(appCss.includes("var(--dot-puck-shadow)"));
 
     const indexHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const swCode = fs.readFileSync(path.join(process.cwd(), 'public', 'sw.js'), 'utf8');
-    assert.ok(indexHtml.includes('/src/styles/app.css?v=22'));
-    assert.ok(swCode.includes("ktm-assets-v22"));
+    assert.ok(indexHtml.includes('/src/styles/app.css?v=23'));
+    assert.ok(swCode.includes("ktm-assets-v23"));
   });
 });
 

@@ -1479,9 +1479,9 @@ export function mountParentView(root) {
             </div>
 
             <div class="settings-kv-row">
-              <label style="display:flex; align-items:center; gap:9px; font-weight:700; font-size:14px; cursor:pointer; width:100%;">
-                <input type="checkbox" id="ha-enabled-chk" ${settings.ha_webhook_enabled ? 'checked' : ''} style="width:18px; height:18px;" />
+              <label style="display:flex; align-items:center; justify-content:space-between; gap:10px; font-weight:700; font-size:14px; cursor:pointer; width:100%;">
                 <span>Webhook 연동 활성화</span>
+                <input type="checkbox" id="ha-enabled-chk" class="rb-checkbox-switch" ${settings.ha_webhook_enabled ? 'checked' : ''} />
               </label>
             </div>
 
@@ -1859,15 +1859,15 @@ export function mountParentView(root) {
               <input type="number" id="cs-min-input" class="input tabular" min="0" max="3000" value="${ui.childSettingsDraft.default_weekly_minutes}" inputmode="numeric" />
             </div>
             <div class="form-group">
-              <label style="display:flex; align-items:center; gap:8px; font-weight:650; font-size:14px; cursor:pointer;">
-                <input type="checkbox" id="cs-apply-week" ${ui.childSettingsDraft.apply_to_current_week ? 'checked' : ''} style="width:18px; height:18px;" />
-                이번 주 기본 시간에도 즉시 반영
+              <label style="display:flex; align-items:center; justify-content:space-between; gap:10px; font-weight:650; font-size:14px; cursor:pointer; width:100%;">
+                <span>이번 주 기본 시간에도 즉시 반영</span>
+                <input type="checkbox" id="cs-apply-week" class="rb-checkbox-switch" ${ui.childSettingsDraft.apply_to_current_week ? 'checked' : ''} />
               </label>
             </div>
             <div class="form-group">
-              <label style="display:flex; align-items:center; gap:8px; font-weight:650; font-size:14px; cursor:pointer;">
-                <input type="checkbox" id="cs-weekday-allowed" ${ui.childSettingsDraft.weekday_allowed ? 'checked' : ''} style="width:18px; height:18px;" />
-                평일 사용 예외 허용 (켜면 평일에도 시작 가능)
+              <label style="display:flex; align-items:center; justify-content:space-between; gap:10px; font-weight:650; font-size:14px; cursor:pointer; width:100%;">
+                <span>평일 사용 예외 허용 (켜면 평일에도 시작 가능)</span>
+                <input type="checkbox" id="cs-weekday-allowed" class="rb-checkbox-switch" ${ui.childSettingsDraft.weekday_allowed ? 'checked' : ''} />
               </label>
             </div>
             <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; border-radius:12px; background:var(--surface-subtle); border:1px solid var(--border); margin-bottom:14px;">
@@ -2069,9 +2069,9 @@ export function mountParentView(root) {
               </div>
             </div>
             <div class="form-group">
-              <label style="display:flex; align-items:center; gap:8px; font-weight:650; font-size:14px; cursor:pointer;">
-                <input type="checkbox" id="ts-allow-switch" ${ui.tabletSettingsDraft.allow_switch ? 'checked' : ''} style="width:18px; height:18px;" />
-                공용 전환 허용 (꺼두면 기본 사용자만 사용 가능)
+              <label style="display:flex; align-items:center; justify-content:space-between; gap:10px; font-weight:650; font-size:14px; cursor:pointer; width:100%;">
+                <span>공용 전환 허용 (꺼두면 기본 사용자만 사용 가능)</span>
+                <input type="checkbox" id="ts-allow-switch" class="rb-checkbox-switch" ${ui.tabletSettingsDraft.allow_switch ? 'checked' : ''} />
               </label>
             </div>
             ${

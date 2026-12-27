@@ -2245,10 +2245,15 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.ok(momSec.includes('is_urgent and notify_mom'));
     assert.ok(ipadSec.includes('is_urgent and notify_ipad'));
 
+    const appCss = fs.readFileSync(path.join(process.cwd(), 'src', 'styles', 'app.css'), 'utf8');
+    assert.ok(appCss.includes(":root[data-style='liquid'][data-theme='dark'] .rb-switch[aria-checked='true']"));
+    assert.ok(appCss.includes(":root[data-style='pop'] .rb-switch[aria-checked='true']"));
+    assert.ok(appCss.includes(".rb-checkbox-switch:checked"));
+
     const indexHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const swCode = fs.readFileSync(path.join(process.cwd(), 'public', 'sw.js'), 'utf8');
-    assert.ok(indexHtml.includes('/src/styles/app.css?v=20'));
-    assert.ok(swCode.includes("ktm-assets-v20"));
+    assert.ok(indexHtml.includes('/src/styles/app.css?v=21'));
+    assert.ok(swCode.includes("ktm-assets-v21"));
   });
 });
 

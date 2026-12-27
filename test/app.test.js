@@ -2241,6 +2241,7 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     const ipadSec = readmeMd.split('# 5) 아이패드')[1].split('# 6) 안드로이드 패드')[0];
     assert.ok(jiwooSec.includes('critical: 1') && !jiwooSec.includes('is_urgent'));
     assert.ok(junwooSec.includes('critical: 1') && !junwooSec.includes('is_urgent'));
+    assert.ok(momSec.includes('notify.mobile_app_eun_hoe_limyi_iphone'));
     assert.ok(momSec.includes('is_urgent and notify_mom'));
     assert.ok(ipadSec.includes('is_urgent and notify_ipad'));
 

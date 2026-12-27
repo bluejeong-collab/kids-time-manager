@@ -141,7 +141,7 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
    http://NAS_내부_IP:8123/api/webhook/kids_time_alert
    ```
    *(같은 NAS 내부 포트 `8123`을 그대로 호출하거나, 외부 도메인 `https://ha.yourname.synology.me/api/webhook/kids_time_alert` 사용 가능. 원하면 `대상별 개별 Webhook URL`에서 부모 공용/아빠/엄마/지우폰/준우폰/태블릿용 Webhook을 따로 분리할 수도 있습니다.)*
-3. 아래 YAML에는 확인된 기기 ID(`notify.mobile_app_fold8`, `notify.mobile_app_jiu_iphone`, `notify.mobile_app_junu_iphone`, `notify.mobile_app_jeonghongsigyi_ipad`, `notify.mobile_app_t65_row`), 폴드8·안드로이드 패드 **TTS 음성**, 이벤트별 iOS 커스텀 사운드(`01_start.wav` ~ `05_overtime.wav`), **지우·준우 핸드폰 전용 `critical: 1` 사운드 볼륨 적용**, 그리고 **엄마·아이패드 일반 `critical: 0` 유지** 규칙이 반영되어 있습니다. 엄마 기기(`notify.mobile_app_iphone_16_pro`)만 HA 앱 설치·엔티티명과 일치하는지 확인해 주세요:
+3. 아래 YAML에는 확인된 6개 기기 ID(`notify.mobile_app_fold8`, `notify.mobile_app_eun_hoe_limyi_iphone`, `notify.mobile_app_jiu_iphone`, `notify.mobile_app_junu_iphone`, `notify.mobile_app_jeonghongsigyi_ipad`, `notify.mobile_app_t65_row`), 폴드8·안드로이드 패드 **TTS 음성**, 이벤트별 iOS 커스텀 사운드(`01_start.wav` ~ `05_overtime.wav`), **지우·준우 핸드폰 전용 `critical: 1` 사운드 볼륨 적용**, 그리고 **엄마·아이패드 일반 `critical: 0` 유지** 규칙이 반영되어 있습니다:
    ```yaml
    alias: 주말 시간 관리 알림 (6개 기기 · 앱/HA 알림/HA 소리 독립 제어)
    description: kids-time-manager 웹훅을 받아 아빠·엄마·지우폰·준우폰·아이패드·안드로이드패드 알림 및 소리/TTS 독립 제어
@@ -241,7 +241,7 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
                    media_stream: alarm_stream
                    tts_text: "{{ tts_msg }}"
 
-     # 2) 엄마 (iOS - HA 앱 등록 후 실제 mobile_app_* 이름 확인 필요)
+     # 2) 엄마 (iOS - notify.mobile_app_eun_hoe_limyi_iphone)
      - if:
          - condition: template
            value_template: "{{ sound_mom }}"
@@ -251,7 +251,7 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
              - condition: template
                value_template: "{{ is_urgent and notify_mom }}"
            then:
-             - action: notify.mobile_app_iphone_16_pro
+             - action: notify.mobile_app_eun_hoe_limyi_iphone
                data:
                  title: "{{ title }}"
                  message: "{{ message }}"
@@ -262,7 +262,7 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
                        critical: 1
                        volume: "{{ ios_volume | float }}"
            else:
-             - action: notify.mobile_app_iphone_16_pro
+             - action: notify.mobile_app_eun_hoe_limyi_iphone
                data:
                  title: "{{ title }}"
                  message: "{{ message }}"
@@ -274,7 +274,7 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
              - condition: template
                value_template: "{{ notify_mom }}"
            then:
-             - action: notify.mobile_app_iphone_16_pro
+             - action: notify.mobile_app_eun_hoe_limyi_iphone
                data:
                  title: "{{ title }}"
                  message: "{{ message }}"

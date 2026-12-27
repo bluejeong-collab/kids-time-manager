@@ -1023,10 +1023,10 @@ export function mountTabletView(root, token) {
     root.innerHTML = `
       <header class="top-bar">
         <div class="top-bar-left">
-          <img src="/icons/child-180.png" alt="아이콘" class="brand-mark" />
+          <img src="/icons/child-180.png?v=26" alt="아이콘" class="brand-mark" />
           <div>
             <h1 class="top-title" style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
-              <span>${escapeHtml(child.name)} 시간표</span>
+              <span>${escapeHtml(child.name)} 약속 수첩</span>
               <span class="badge badge-neutral" style="font-size:11px; padding:2px 8px;">${ICONS.tablet}<span>${escapeHtml(tablet.name)}</span></span>
               ${tablet.allow_switch ? `<span class="badge badge-accent" style="font-size:11px; padding:2px 8px;">${ICONS.users}<span>공용 ON</span></span>` : ''}
             </h1>

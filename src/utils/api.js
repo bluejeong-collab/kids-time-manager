@@ -160,8 +160,8 @@ export async function sendLocalTestNotification(label = '이 기기') {
       tag,
       renotify: true,
       vibrate: [180, 80, 180],
-      icon: '/icons/child-192.png',
-      badge: '/icons/child-192.png',
+      icon: '/icons/child-192.png?v=26',
+      badge: '/icons/child-192.png?v=26',
       data: { url: window.location.pathname || '/' },
     });
   } catch (err) {

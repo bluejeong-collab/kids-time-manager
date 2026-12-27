@@ -718,12 +718,12 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         </div>
 
         <div class="card records-card">
-          <div class="praise-req-top" style="flex-wrap:wrap; gap:8px; margin-bottom:10px;">
-            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-              <h3 class="card-title">정기 · 비정기 · 지출 원장</h3>
-              <input type="month" class="input" style="max-width:148px;" value="${escapeHtml(state.allowanceMonth)}" data-pp-allow="month" />
+          <div class="records-card-head praise-ledger-head">
+            <div class="praise-ledger-title-group">
+              <h3 class="card-title" style="margin:0;">정기 · 비정기 · 지출 원장</h3>
+              <input type="month" class="input praise-compact-select" style="max-width:152px;" value="${escapeHtml(state.allowanceMonth)}" data-pp-allow="month" />
             </div>
-            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <div class="praise-ledger-actions">
               <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-open-entry" data-type="gift">${ICONS.plus}<span>비정기 용돈</span></button>
               <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-entry" data-type="expense">${ICONS.minus}<span>지출 기록</span></button>
             </div>
@@ -743,7 +743,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
               <tbody>
                 ${
                   entries.length === 0
-                    ? `<tr><td colspan="6" style="text-align:center; padding:22px;" class="helper-text">해당 월의 용돈·지출 내역이 없습니다.</td></tr>`
+                    ? `<tr><td colspan="6" style="text-align:center; padding:24px 16px;" class="helper-text">해당 월의 용돈·지출 내역이 없습니다.</td></tr>`
                     : entries
                         .map(
                           (e) => `
@@ -771,7 +771,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
               </tbody>
             </table>
           </div>
-          <p class="helper-text" style="margin-top:8px;">※ 열 순서: 일자(요일 제외) · 자녀 · 정산 · 금액 · 내용 · 구분/출처 (모바일에서 좌우 스크롤 가능)</p>
+          <p class="helper-text records-card-foot">※ 열 순서: 일자(요일 제외) · 자녀 · 정산 · 금액 · 내용 · 구분/출처 (모바일에서 좌우 스크롤 가능)</p>
         </div>
       </div>
     `;

@@ -2320,11 +2320,17 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.ok(appCss.includes("var(--dot-puck-shadow)"));
     assert.ok(appCss.includes(":root[data-style='broth']"));
     assert.ok(appCss.includes(":root[data-font='google']"));
+    assert.ok(appCss.includes('.records-card-foot'));
+    assert.ok(appCss.includes('.praise-ledger-head'));
+    assert.ok(appCss.includes('padding: 13px 16px;'));
+
+    assert.ok(parentViewJs.includes('우리 아이 약속 수첩 (부모)'));
 
     const indexHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const swCode = fs.readFileSync(path.join(process.cwd(), 'public', 'sw.js'), 'utf8');
-    assert.ok(indexHtml.includes('/src/styles/app.css?v=25'));
-    assert.ok(swCode.includes("ktm-assets-v25"));
+    assert.ok(indexHtml.includes('/src/styles/app.css?v=26'));
+    assert.ok(indexHtml.includes('/src/main.js?v=26'));
+    assert.ok(swCode.includes("ktm-assets-v26"));
   });
 });
 

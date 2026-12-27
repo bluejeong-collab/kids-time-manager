@@ -121,7 +121,7 @@ export async function runWeeklyRolloverIfNeeded(nowMs = Date.now(), broadcast = 
     await dispatchEventAlerts({
       childId: null,
       eventType: 'weekly_reset',
-      title: '새 주간 시간표가 시작되었어요',
+      title: '새 주간 약속 수첩이 시작되었어요',
       body: summaryLines.join(' · '),
       targetParents: true,
       targetChild: false,

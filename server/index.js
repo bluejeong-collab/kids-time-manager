@@ -496,9 +496,9 @@ const server = http.createServer(async (req, res) => {
         200,
         {
           id: '/parent',
-          name: '주말 시간 관리 (부모)',
-          short_name: '시간관리',
-          description: '지우·준우 주말 미디어/게임 사용 시간 관리 대시보드',
+          name: '우리 아이 약속 수첩 (부모)',
+          short_name: '약속수첩',
+          description: '우리 아이 미디어·게임 시간 관리 · 칭찬 보상 · 용돈 대시보드',
           start_url: '/parent',
           scope: '/',
           display: 'standalone',
@@ -506,8 +506,8 @@ const server = http.createServer(async (req, res) => {
           background_color: '#F6F5F1',
           theme_color: '#1E40AF',
           icons: [
-            { src: '/icons/parent-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
-            { src: '/icons/parent-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+            { src: '/icons/parent-192.png?v=26', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
+            { src: '/icons/parent-512.png?v=26', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
           ],
         },
         { 'Content-Type': 'application/manifest+json; charset=utf-8' }
@@ -523,9 +523,9 @@ const server = http.createServer(async (req, res) => {
         200,
         {
           id: `/c/${child.access_token}`,
-          name: `${child.name} 시간표`,
-          short_name: `${child.name}`,
-          description: `${child.name}의 주말 미디어·게임 시간 타이머`,
+          name: `${child.name} 약속 수첩`,
+          short_name: `${child.name} 수첩`,
+          description: `${child.name}의 미디어·게임 시간과 칭찬 · 용돈 약속 수첩`,
           start_url: `/c/${child.access_token}`,
           scope: '/',
           display: 'standalone',
@@ -533,8 +533,8 @@ const server = http.createServer(async (req, res) => {
           background_color: '#F6F5F1',
           theme_color: child.avatar_color || '#0D9488',
           icons: [
-            { src: '/icons/child-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
-            { src: '/icons/child-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+            { src: '/icons/child-192.png?v=26', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
+            { src: '/icons/child-512.png?v=26', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
           ],
         },
         { 'Content-Type': 'application/manifest+json; charset=utf-8' }
@@ -551,9 +551,9 @@ const server = http.createServer(async (req, res) => {
         200,
         {
           id: `/t/${tablet.access_token}`,
-          name: `${tablet.name} · 시간 관리`,
+          name: `${tablet.name} · 약속 수첩`,
           short_name: shortName,
-          description: `${tablet.name} 주말 미디어·게임 시간 타이머 (기본: ${tablet.default_child_name || '공용'})`,
+          description: `${tablet.name} 미디어·게임 시간 · 칭찬 · 용돈 수첩 (기본: ${tablet.default_child_name || '공용'})`,
           start_url: `/t/${tablet.access_token}`,
           scope: `/t/${tablet.access_token}`,
           display: 'standalone',
@@ -561,8 +561,8 @@ const server = http.createServer(async (req, res) => {
           background_color: '#F6F5F1',
           theme_color: tablet.default_child_avatar_color || '#2563EB',
           icons: [
-            { src: '/icons/child-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
-            { src: '/icons/child-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+            { src: '/icons/child-192.png?v=26', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
+            { src: '/icons/child-512.png?v=26', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
           ],
         },
         { 'Content-Type': 'application/manifest+json; charset=utf-8' }
@@ -864,8 +864,8 @@ const server = http.createServer(async (req, res) => {
               body: '시간 경고 알림이 정상적으로 연결되었습니다!',
               tag: `test-child-${child.id}`,
               url: `/c/${child.access_token}`,
-              icon: '/icons/child-192.png',
-              badge: '/icons/child-192.png',
+              icon: '/icons/child-192.png?v=26',
+              badge: '/icons/child-192.png?v=26',
               timestamp: Date.now(),
             })
           )
@@ -1014,8 +1014,8 @@ const server = http.createServer(async (req, res) => {
               body: `기본(${tablet.default_child_name || '공용'}) 및 공용 사용 시 시간 경고가 이 태블릿으로 울립니다!`,
               tag: `test-tablet-${tablet.id}`,
               url: `/t/${tablet.access_token}`,
-              icon: '/icons/child-192.png',
-              badge: '/icons/child-192.png',
+              icon: '/icons/child-192.png?v=26',
+              badge: '/icons/child-192.png?v=26',
               timestamp: Date.now(),
             })
           )
@@ -2035,8 +2035,8 @@ const server = http.createServer(async (req, res) => {
               child_name: '',
               actor: session.actor,
               ...buildTestWebhookTargetsPayload({ target: 'all' }),
-              title: '🔔 [소리 테스트] 주말 시간 관리 전체 기기',
-              message: '주말 시간 관리 앱에서 보낸 전체 기기 소리 테스트입니다.',
+              title: '🔔 [소리 테스트] 우리 아이 약속 수첩 전체 기기',
+              message: '우리 아이 약속 수첩 앱에서 보낸 전체 기기 소리 테스트입니다.',
               timestamp: new Date().toISOString(),
             });
             return sendJson(res, 200, {
@@ -2062,8 +2062,8 @@ const server = http.createServer(async (req, res) => {
                 child_name: '',
                 actor: session.actor,
                 ...buildTestWebhookTargetsPayload({ target: 'parent' }),
-                title: '🔔 [소리 테스트] 주말 시간 관리 전체 기기',
-                message: '주말 시간 관리 앱에서 보낸 전체 기기 소리 테스트입니다.',
+                title: '🔔 [소리 테스트] 우리 아이 약속 수첩 전체 기기',
+                message: '우리 아이 약속 수첩 앱에서 보낸 전체 기기 소리 테스트입니다.',
                 timestamp: new Date().toISOString(),
               })
             );
@@ -2086,7 +2086,7 @@ const server = http.createServer(async (req, res) => {
                   actor: session.actor,
                   ...buildTestWebhookTargetsPayload({ target: 'parent', targetParentMember: pm }),
                   title: `🔔 [소리 테스트] ${pm.name} 기기`,
-                  message: '주말 시간 관리 앱에서 보낸 전체 기기 소리 테스트입니다.',
+                  message: '우리 아이 약속 수첩 앱에서 보낸 전체 기기 소리 테스트입니다.',
                   timestamp: new Date().toISOString(),
                 })
               );
@@ -2108,7 +2108,7 @@ const server = http.createServer(async (req, res) => {
                   actor: session.actor,
                   ...buildTestWebhookTargetsPayload({ target: 'child', targetChild: ch }),
                   title: `🔔 [소리 테스트] ${ch.name} 핸드폰`,
-                  message: '주말 시간 관리 앱에서 보낸 전체 기기 소리 테스트입니다.',
+                  message: '우리 아이 약속 수첩 앱에서 보낸 전체 기기 소리 테스트입니다.',
                   timestamp: new Date().toISOString(),
                 })
               );
@@ -2132,7 +2132,7 @@ const server = http.createServer(async (req, res) => {
                   actor: session.actor,
                   ...buildTestWebhookTargetsPayload({ target: 'tablet', targetTablet: tb }),
                   title: `🔔 [소리 테스트] ${tb.name}`,
-                  message: '주말 시간 관리 앱에서 보낸 전체 기기 소리 테스트입니다.',
+                  message: '우리 아이 약속 수첩 앱에서 보낸 전체 기기 소리 테스트입니다.',
                   timestamp: new Date().toISOString(),
                 })
               );
@@ -2305,7 +2305,7 @@ const server = http.createServer(async (req, res) => {
                 : sub.child_token
                   ? `/c/${sub.child_token}`
                   : '/';
-            const icon = isParent ? '/icons/parent-192.png' : '/icons/child-192.png';
+            const icon = isParent ? '/icons/parent-192.png?v=26' : '/icons/child-192.png?v=26';
             const tag =
               target === 'all'
                 ? `test-all-${sub.role}-${sub.id}`
@@ -2385,10 +2385,10 @@ const server = http.createServer(async (req, res) => {
     // -------------------- HTML SPA Routes --------------------
     if (method === 'GET' && pathname === '/') {
       const html = renderIndexHtml({
-        title: '주말 시간 관리',
+        title: '우리 아이 약속 수첩',
         manifestHref: '/manifest-parent.webmanifest',
-        appleIconHref: '/icons/parent-180.png',
-        appleAppTitle: '시간관리',
+        appleIconHref: '/icons/parent-180.png?v=26',
+        appleAppTitle: '약속수첩',
         bootData: { mode: 'landing' },
       });
       return sendHtml(res, 200, html);
@@ -2396,10 +2396,10 @@ const server = http.createServer(async (req, res) => {
 
     if (method === 'GET' && (pathname === '/parent' || pathname.startsWith('/parent/'))) {
       const html = renderIndexHtml({
-        title: '주말 시간 관리 (부모)',
+        title: '우리 아이 약속 수첩 (부모)',
         manifestHref: '/manifest-parent.webmanifest',
-        appleIconHref: '/icons/parent-180.png',
-        appleAppTitle: '시간관리(부모)',
+        appleIconHref: '/icons/parent-180.png?v=26',
+        appleAppTitle: '약속수첩(부모)',
         bootData: { mode: 'parent' },
       });
       return sendHtml(res, 200, html);
@@ -2413,18 +2413,18 @@ const server = http.createServer(async (req, res) => {
         const html = renderIndexHtml({
           title: '잘못된 링크',
           manifestHref: '/manifest-parent.webmanifest',
-          appleIconHref: '/icons/child-180.png',
-          appleAppTitle: '시간관리',
+          appleIconHref: '/icons/child-180.png?v=26',
+          appleAppTitle: '약속수첩',
           bootData: { mode: 'invalid_child' },
         });
         return sendHtml(res, 404, html);
       }
 
       const html = renderIndexHtml({
-        title: `${child.name} 시간표`,
+        title: `${child.name} 약속 수첩`,
         manifestHref: `/c/${child.access_token}/manifest.webmanifest`,
-        appleIconHref: '/icons/child-180.png',
-        appleAppTitle: `${child.name} 시간`,
+        appleIconHref: '/icons/child-180.png?v=26',
+        appleAppTitle: `${child.name} 수첩`,
         bootData: { mode: 'child', childToken: child.access_token, childName: child.name },
       });
       return sendHtml(res, 200, html);
@@ -2438,8 +2438,8 @@ const server = http.createServer(async (req, res) => {
         const html = renderIndexHtml({
           title: '잘못된 태블릿 링크',
           manifestHref: '/manifest-parent.webmanifest',
-          appleIconHref: '/icons/child-180.png',
-          appleAppTitle: '시간관리',
+          appleIconHref: '/icons/child-180.png?v=26',
+          appleAppTitle: '약속수첩',
           bootData: { mode: 'invalid_child' },
         });
         return sendHtml(res, 404, html);
@@ -2447,9 +2447,9 @@ const server = http.createServer(async (req, res) => {
 
       const appleTitle = tablet.default_child_name ? `${tablet.default_child_name} 패드` : tablet.name;
       const html = renderIndexHtml({
-        title: `${tablet.name} · 시간 관리`,
+        title: `${tablet.name} · 약속 수첩`,
         manifestHref: `/t/${tablet.access_token}/manifest.webmanifest`,
-        appleIconHref: '/icons/child-180.png',
+        appleIconHref: '/icons/child-180.png?v=26',
         appleAppTitle: appleTitle,
         bootData: {
           mode: 'tablet',

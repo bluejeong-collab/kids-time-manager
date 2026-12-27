@@ -1,11 +1,11 @@
-const CACHE_NAME = 'ktm-assets-v25';
+const CACHE_NAME = 'ktm-assets-v26';
 const STATIC_ASSETS = [
   '/src/styles/app.css',
   '/src/utils/dotMatrix.js',
-  '/icons/parent-180.png',
-  '/icons/parent-192.png',
-  '/icons/child-180.png',
-  '/icons/child-192.png',
+  '/icons/parent-180.png?v=26',
+  '/icons/parent-192.png?v=26',
+  '/icons/child-180.png?v=26',
+  '/icons/child-192.png?v=26',
 ];
 
 async function broadcastPushDiag(payload) {
@@ -95,11 +95,11 @@ self.addEventListener('fetch', (event) => {
 
 self.addEventListener('push', (event) => {
   let data = {
-    title: '주말 시간 관리 알림',
+    title: '우리 아이 약속 수첩 알림',
     body: '새로운 상태 변경이 있습니다.',
     url: '/',
-    icon: '/icons/parent-192.png',
-    badge: '/icons/parent-192.png',
+    icon: '/icons/parent-192.png?v=26',
+    badge: '/icons/parent-192.png?v=26',
     tag: 'kids-time-alert',
     timestamp: Date.now(),
     requireInteraction: false,
@@ -118,7 +118,7 @@ self.addEventListener('push', (event) => {
     }
   }
 
-  const notifTitle = String(data.title || '주말 시간 관리 알림');
+  const notifTitle = String(data.title || '우리 아이 약속 수첩 알림');
   const notifTag = String(data.tag || 'kids-time-alert').trim() || 'kids-time-alert';
   const notifTimestamp = Number(data.timestamp) || Date.now();
 

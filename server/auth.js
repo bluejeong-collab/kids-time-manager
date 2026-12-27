@@ -270,7 +270,7 @@ export function createRegistrationOptions(req, actorName, deviceLabel = '') {
   return {
     challenge,
     rp: {
-      name: '주말 시간 관리 (부모)',
+      name: '우리 아이 약속 수첩 (부모)',
       id: rpID,
     },
     user: {

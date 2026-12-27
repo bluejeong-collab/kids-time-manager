@@ -862,9 +862,9 @@ export function mountChildView(root, token) {
     root.innerHTML = `
       <header class="top-bar">
         <div class="top-bar-left">
-          <img src="/icons/child-180.png" alt="아이콘" class="brand-mark" />
+          <img src="/icons/child-180.png?v=26" alt="아이콘" class="brand-mark" />
           <div>
-            <h1 class="top-title">${escapeHtml(child.name)} 시간표</h1>
+            <h1 class="top-title">${escapeHtml(child.name)} 약속 수첩</h1>
             <div class="top-subtitle">
               <span class="live-dot${ui.sseConnected ? '' : ' offline'}" data-conn-dot></span>
               <span>${escapeHtml(week.week_label)}</span>

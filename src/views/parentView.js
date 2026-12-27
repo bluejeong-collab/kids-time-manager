@@ -173,7 +173,7 @@ export function mountParentView(root) {
     try {
       if ('speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined') {
         window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance('주말 시간 관리 부모 앱 소리 테스트입니다.');
+        const utter = new SpeechSynthesisUtterance('우리 아이 약속 수첩 부모 앱 소리 테스트입니다.');
         utter.lang = 'ko-KR';
         utter.rate = 1.0;
         window.speechSynthesis.speak(utter);
@@ -499,9 +499,9 @@ export function mountParentView(root) {
             </button>
           </div>
           <div style="text-align:center; margin-bottom: 18px;">
-            <img src="/icons/parent-180.png" alt="부모 앱 아이콘" class="brand-mark" style="width:56px; height:56px; border-radius:16px; margin-bottom: 10px;" />
-            <h1 class="top-title" style="font-size: 21px;">주말 시간 관리 (부모)</h1>
-            <p class="helper-text">지우 · 준우의 주말 미디어·게임 시간을 관리합니다.</p>
+            <img src="/icons/parent-180.png?v=26" alt="부모 앱 아이콘" class="brand-mark" style="width:56px; height:56px; border-radius:16px; margin-bottom: 10px;" />
+            <h1 class="top-title" style="font-size: 21px;">우리 아이 약속 수첩 (부모)</h1>
+            <p class="helper-text">미디어·게임 시간과 칭찬 보상 · 용돈을 함께 관리합니다.</p>
           </div>
 
           ${
@@ -2455,9 +2455,9 @@ export function mountParentView(root) {
     root.innerHTML = `
       <header class="top-bar">
         <div class="top-bar-left">
-          <img src="/icons/parent-180.png" alt="부모 앱 아이콘" class="brand-mark" />
+          <img src="/icons/parent-180.png?v=26" alt="부모 앱 아이콘" class="brand-mark" />
           <div>
-            <h1 class="top-title">주말 시간 관리 (부모)</h1>
+            <h1 class="top-title">우리 아이 약속 수첩 (부모)</h1>
             <div class="top-subtitle">
               <span class="live-dot${ui.sseConnected ? '' : ' offline'}" data-conn-dot></span>
               <span>${escapeHtml(ui.auth.actor)} 접속 중</span>

@@ -1504,9 +1504,16 @@ body.is-overtime-screen .tab-btn.active {
   align-items: center;
   gap: 3px;
   padding: 3px;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
   border-radius: 12px;
   background: var(--nav-glass);
   border: 1px solid var(--border);
+}
+.seg-switch::-webkit-scrollbar {
+  display: none;
 }
 
 .seg-switch-btn {
@@ -1518,6 +1525,8 @@ body.is-overtime-screen .tab-btn.active {
   font-size: 12px;
   font-weight: 700;
   color: var(--ink-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: all 0.15s ease;
 }
 
@@ -1545,6 +1554,7 @@ body.is-overtime-screen .tab-btn.active {
 }
 
 .records-kpi-card {
+  min-width: 0;
   background: var(--surface);
   backdrop-filter: var(--card-backdrop);
   -webkit-backdrop-filter: var(--card-backdrop);
@@ -1552,6 +1562,7 @@ body.is-overtime-screen .tab-btn.active {
   border-radius: var(--radius-md);
   padding: 11px 12px;
   box-shadow: var(--card-inset);
+  overflow-wrap: anywhere;
 }
 
 .records-kpi-label {
@@ -1561,7 +1572,7 @@ body.is-overtime-screen .tab-btn.active {
 }
 
 .records-kpi-val {
-  font-size: 16px;
+  font-size: clamp(14px, 3.8vw, 16px);
   font-weight: 850;
   margin-top: 2px;
   color: var(--ink);
@@ -1576,9 +1587,19 @@ body.is-overtime-screen .tab-btn.active {
   padding: 13px 16px;
   border-bottom: var(--divider-style);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 8px 10px;
+}
+
+.records-card-foot {
+  padding: 10px 16px 13px;
+  margin: 0 !important;
+  border-top: var(--divider-style);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-muted);
 }
 
 .records-table-desktop {
@@ -1634,10 +1655,27 @@ body.is-overtime-screen .tab-btn.active {
   vertical-align: middle;
 }
 
+.rec-table.desktop th:first-child,
+.rec-table.desktop td:first-child {
+  padding-left: 16px;
+}
+.rec-table.desktop th:last-child,
+.rec-table.desktop td:last-child {
+  padding-right: 16px;
+}
+
 .rec-table.mobile th,
 .rec-table.mobile td {
   padding: 10px 9px;
   vertical-align: top;
+}
+.rec-table.mobile th:first-child,
+.rec-table.mobile td:first-child {
+  padding-left: 14px;
+}
+.rec-table.mobile th:last-child,
+.rec-table.mobile td:last-child {
+  padding-right: 14px;
 }
 
 .rec-table tbody tr:last-child td {
@@ -4724,9 +4762,15 @@ body.is-overtime-screen .dock-btn.active {
   gap: 6px;
 }
 .praise-quick-actions .btn {
-  padding: 0 6px;
-  font-size: 12px;
-  white-space: nowrap;
+  min-width: 0;
+  min-height: 40px;
+  padding: 6px 6px;
+  font-size: 11.5px;
+  line-height: 1.2;
+  gap: 4px;
+  white-space: normal;
+  word-break: keep-all;
+  text-align: center;
 }
 
 .praise-window-note.is-ok { color: var(--ok); font-weight: 650; }
@@ -4985,8 +5029,28 @@ body.is-overtime-screen .dock-btn.active {
 }
 
 .praise-table-scroll {
+  width: 100%;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+}
+
+.praise-ledger-head {
+  align-items: center;
+  gap: 10px 12px;
+}
+.praise-ledger-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
+}
+.praise-ledger-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .data-table {
@@ -4997,9 +5061,20 @@ body.is-overtime-screen .dock-btn.active {
 }
 .data-table th,
 .data-table td {
-  padding: 9px 10px;
+  padding: 10px 10px;
   border-bottom: var(--divider-style);
   vertical-align: middle;
+}
+.data-table th:first-child,
+.data-table td:first-child {
+  padding-left: 16px;
+}
+.data-table th:last-child,
+.data-table td:last-child {
+  padding-right: 16px;
+}
+.data-table tbody tr:last-child td {
+  border-bottom: none;
 }
 .data-table th {
   font-weight: 750;
@@ -5010,7 +5085,7 @@ body.is-overtime-screen .dock-btn.active {
 .praise-ledger-table { min-width: 520px; }
 
 .praise-mobile-card {
-  padding: 12px 0;
+  padding: 13px 16px;
   border-bottom: var(--divider-style);
 }
 .praise-mobile-card:last-child {
@@ -5029,9 +5104,10 @@ body.is-overtime-screen .dock-btn.active {
 }
 .praise-req-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
 }
 
 .praise-allowance-head {

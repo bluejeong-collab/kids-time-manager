@@ -28,10 +28,10 @@ if (boot.mode === 'parent') {
   root.className = 'app-shell child-shell';
   root.innerHTML = `
     <div class="card" style="margin-top: 8vh; text-align: center; padding: 28px 20px;">
-      <img src="/icons/parent-180.png" alt="주말 시간 관리" class="brand-mark" style="width:60px; height:60px; border-radius:16px; margin-bottom:12px;" />
-      <h1 class="top-title" style="font-size: 21px; margin-bottom: 6px;">주말 시간 관리</h1>
+      <img src="/icons/parent-180.png?v=26" alt="우리 아이 약속 수첩" class="brand-mark" style="width:60px; height:60px; border-radius:16px; margin-bottom:12px;" />
+      <h1 class="top-title" style="font-size: 21px; margin-bottom: 6px;">우리 아이 약속 수첩</h1>
       <p class="helper-text" style="margin-bottom: 20px;">
-        가족의 미디어 · 게임 사용 시간을 함께 관리하는 앱입니다.<br />
+        가족의 미디어 · 게임 시간과 칭찬 · 용돈을 함께 관리하는 앱입니다.<br />
         자녀는 부모님이 공유해 준 <strong>전용 링크</strong>로 접속하세요.
       </p>
       <a href="/parent" class="btn btn-lg btn-primary" style="text-decoration: none;">

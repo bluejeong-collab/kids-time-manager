@@ -1,5 +1,5 @@
 export const DESIGN_STYLES = [
-  { id: 'liquid', badge: 'A안', label: '리퀴드 글래스', desc: '반투명 유리 · 오로라' },
+  { id: 'liquid', badge: 'A안', label: '리퀴드 글래스', desc: '3D 입체 투명 유리 · 오로라' },
   { id: 'puck', badge: 'B안', label: '소프트 퍽', desc: '쿨그레이 입체 보더 · 음양각' },
   { id: 'pop', badge: 'C안', label: '네오 팝 블록', desc: '굵은 테두리 · 3D 아케이드' },
   { id: 'dot', badge: 'D안', label: '도트 매트릭스', desc: '크림 페이퍼 · LED 도트' },
@@ -34,12 +34,12 @@ export function getThemeColorMetaValue(styleId, resolvedTheme) {
     if (normalized === 'puck') return '#1c1f26';
     if (normalized === 'pop') return '#151821';
     if (normalized === 'dot') return '#171412';
-    return '#090d16';
+    return '#070b15';
   }
   if (normalized === 'puck') return '#e4e7ec';
   if (normalized === 'pop') return '#fffbeb';
   if (normalized === 'dot') return '#faf2e0';
-  return '#eef3fb';
+  return '#dce9fc';
 }
 
 export function getDesignStylePreference() {

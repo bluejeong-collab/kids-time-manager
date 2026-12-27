@@ -2178,6 +2178,8 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.equal(themeJs.normalizeDesignStyle('dot'), 'dot');
     assert.equal(themeJs.normalizeDesignStyle('unknown-style'), 'liquid');
 
+    assert.equal(themeJs.getThemeColorMetaValue('liquid', 'light'), '#dce9fc');
+    assert.equal(themeJs.getThemeColorMetaValue('liquid', 'dark'), '#070b15');
     assert.equal(themeJs.getThemeColorMetaValue('puck', 'light'), '#e4e7ec');
     assert.equal(themeJs.getThemeColorMetaValue('pop', 'light'), '#fffbeb');
     assert.equal(themeJs.getThemeColorMetaValue('dot', 'light'), '#faf2e0');
@@ -2205,8 +2207,8 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
 
     const indexHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const swCode = fs.readFileSync(path.join(process.cwd(), 'public', 'sw.js'), 'utf8');
-    assert.ok(indexHtml.includes('/src/styles/app.css?v=17'));
-    assert.ok(swCode.includes("ktm-assets-v17"));
+    assert.ok(indexHtml.includes('/src/styles/app.css?v=18'));
+    assert.ok(swCode.includes("ktm-assets-v18"));
   });
 });
 

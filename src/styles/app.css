@@ -36,32 +36,32 @@
   /* Baseline / Style A: Liquid Glass Light (3D Refractive Glass) */
   --bg: #dce9fc;
   --bg-gradient:
-    radial-gradient(circle at 14% 12%, rgba(56, 189, 248, 0.42), transparent 44%),
-    radial-gradient(circle at 86% 16%, rgba(129, 140, 248, 0.36), transparent 46%),
-    radial-gradient(circle at 78% 78%, rgba(45, 212, 191, 0.32), transparent 48%),
-    radial-gradient(circle at 18% 82%, rgba(96, 165, 250, 0.34), transparent 44%),
-    linear-gradient(155deg, #e5efff 0%, #d9e7fb 52%, #e0eef9 100%);
-  --surface: linear-gradient(148deg, rgba(255, 255, 255, 0.64) 0%, rgba(255, 255, 255, 0.34) 48%, rgba(235, 245, 255, 0.54) 100%);
-  --surface-solid: rgba(247, 250, 255, 0.92);
-  --surface-subtle: rgba(255, 255, 255, 0.38);
-  --surface-hover: rgba(255, 255, 255, 0.72);
-  --nav-glass: linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.34) 60%, rgba(236, 245, 255, 0.52) 100%);
-  --nav-border: rgba(255, 255, 255, 0.92);
-  --nav-pill: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.7) 58%, rgba(238, 247, 255, 0.92) 100%);
-  --card-backdrop: blur(26px) saturate(200%) brightness(1.03);
+    radial-gradient(circle at 14% 12%, rgba(56, 189, 248, 0.36), transparent 44%),
+    radial-gradient(circle at 86% 16%, rgba(129, 140, 248, 0.32), transparent 46%),
+    radial-gradient(circle at 78% 78%, rgba(45, 212, 191, 0.2), transparent 48%),
+    radial-gradient(circle at 18% 82%, rgba(96, 165, 250, 0.28), transparent 44%),
+    linear-gradient(155deg, #e7f0ff 0%, #dbe8fc 52%, #e3effb 100%);
+  --surface: linear-gradient(148deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.44) 48%, rgba(239, 247, 255, 0.64) 100%);
+  --surface-solid: rgba(247, 250, 255, 0.94);
+  --surface-subtle: rgba(255, 255, 255, 0.46);
+  --surface-hover: rgba(255, 255, 255, 0.78);
+  --nav-glass: linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.44) 60%, rgba(240, 247, 255, 0.62) 100%);
+  --nav-border: rgba(255, 255, 255, 0.94);
+  --nav-pill: linear-gradient(180deg, rgba(255, 255, 255, 0.97) 0%, rgba(255, 255, 255, 0.76) 58%, rgba(240, 248, 255, 0.94) 100%);
+  --card-backdrop: blur(26px) saturate(190%) brightness(1.03);
   --card-inset:
     inset 0 2px 3px rgba(255, 255, 255, 0.96),
     inset 1.5px 0 2px rgba(255, 255, 255, 0.72),
-    inset 0 -3px 8px rgba(96, 165, 250, 0.16),
+    inset 0 -3px 8px rgba(96, 165, 250, 0.14),
     inset 0 -1px 0 rgba(255, 255, 255, 0.85);
   --shadow-card:
     var(--card-inset),
-    0 18px 42px -12px rgba(30, 64, 175, 0.18),
+    0 18px 42px -12px rgba(30, 64, 175, 0.16),
     0 6px 16px -4px rgba(15, 23, 42, 0.08);
   --shadow-nav:
     inset 0 2px 2px rgba(255, 255, 255, 0.96),
-    inset 0 -2px 5px rgba(96, 165, 250, 0.16),
-    0 14px 32px -6px rgba(30, 64, 175, 0.16);
+    inset 0 -2px 5px rgba(96, 165, 250, 0.14),
+    0 14px 32px -6px rgba(30, 64, 175, 0.15);
   --shadow-modal:
     inset 0 2px 3px rgba(255, 255, 255, 0.92),
     0 28px 64px rgba(15, 23, 42, 0.28);
@@ -90,19 +90,19 @@
 :root[data-style='liquid'][data-theme='dark'] {
   --bg: #070b15;
   --bg-gradient:
-    radial-gradient(circle at 14% 12%, rgba(56, 189, 248, 0.34), transparent 44%),
-    radial-gradient(circle at 86% 16%, rgba(99, 102, 241, 0.36), transparent 46%),
-    radial-gradient(circle at 78% 82%, rgba(20, 184, 166, 0.28), transparent 48%),
-    radial-gradient(circle at 16% 84%, rgba(59, 130, 246, 0.28), transparent 46%),
+    radial-gradient(circle at 14% 12%, rgba(56, 189, 248, 0.28), transparent 44%),
+    radial-gradient(circle at 86% 16%, rgba(99, 102, 241, 0.34), transparent 46%),
+    radial-gradient(circle at 78% 82%, rgba(20, 184, 166, 0.18), transparent 48%),
+    radial-gradient(circle at 16% 84%, rgba(59, 130, 246, 0.24), transparent 46%),
     linear-gradient(160deg, #090e1c 0%, #050811 100%);
-  --surface: linear-gradient(148deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.055) 50%, rgba(125, 211, 252, 0.11) 100%);
-  --surface-solid: rgba(16, 24, 42, 0.9);
+  --surface: linear-gradient(148deg, rgba(255, 255, 255, 0.14) 0%, rgba(15, 23, 42, 0.34) 52%, rgba(96, 165, 250, 0.1) 100%);
+  --surface-solid: rgba(16, 24, 42, 0.92);
   --surface-subtle: rgba(255, 255, 255, 0.08);
   --surface-hover: rgba(255, 255, 255, 0.16);
-  --nav-glass: linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.065) 62%, rgba(125, 211, 252, 0.1) 100%);
+  --nav-glass: linear-gradient(180deg, rgba(15, 23, 42, 0.64) 0%, rgba(15, 23, 42, 0.46) 62%, rgba(30, 58, 138, 0.36) 100%);
   --nav-border: rgba(255, 255, 255, 0.28);
-  --nav-pill: linear-gradient(180deg, rgba(255, 255, 255, 0.32) 0%, rgba(255, 255, 255, 0.13) 56%, rgba(147, 197, 253, 0.22) 100%);
-  --card-backdrop: blur(28px) saturate(195%) brightness(1.06);
+  --nav-pill: linear-gradient(180deg, rgba(255, 255, 255, 0.3) 0%, rgba(147, 197, 253, 0.18) 58%, rgba(59, 130, 246, 0.24) 100%);
+  --card-backdrop: blur(28px) saturate(190%) brightness(1.04);
   --card-inset:
     inset 0 1.5px 2px rgba(255, 255, 255, 0.38),
     inset 1px 0 2px rgba(255, 255, 255, 0.2),
@@ -461,21 +461,21 @@ body {
   z-index: 0;
   pointer-events: none;
   background:
-    radial-gradient(circle at 18% 18%, rgba(56, 189, 248, 0.54) 0%, rgba(56, 189, 248, 0.14) 26%, transparent 52%),
-    radial-gradient(circle at 84% 22%, rgba(99, 102, 241, 0.44) 0%, rgba(129, 140, 248, 0.12) 28%, transparent 54%),
-    radial-gradient(circle at 76% 74%, rgba(20, 184, 166, 0.42) 0%, rgba(45, 212, 191, 0.1) 26%, transparent 52%),
-    radial-gradient(circle at 22% 82%, rgba(59, 130, 246, 0.44) 0%, rgba(147, 197, 253, 0.12) 26%, transparent 52%);
-  filter: blur(26px) saturate(135%);
+    radial-gradient(circle at 18% 18%, rgba(56, 189, 248, 0.44) 0%, rgba(56, 189, 248, 0.12) 26%, transparent 52%),
+    radial-gradient(circle at 84% 22%, rgba(99, 102, 241, 0.38) 0%, rgba(129, 140, 248, 0.1) 28%, transparent 54%),
+    radial-gradient(circle at 76% 74%, rgba(45, 212, 191, 0.22) 0%, rgba(45, 212, 191, 0.06) 26%, transparent 52%),
+    radial-gradient(circle at 22% 82%, rgba(59, 130, 246, 0.3) 0%, rgba(147, 197, 253, 0.08) 26%, transparent 52%);
+  filter: blur(28px) saturate(125%);
   transform: translate3d(0, 0, 0);
 }
 
 :root[data-style='liquid'][data-theme='dark'] body::before {
   background:
-    radial-gradient(circle at 18% 18%, rgba(56, 189, 248, 0.42) 0%, rgba(56, 189, 248, 0.1) 28%, transparent 52%),
-    radial-gradient(circle at 84% 24%, rgba(99, 102, 241, 0.46) 0%, rgba(79, 70, 229, 0.12) 30%, transparent 56%),
-    radial-gradient(circle at 74% 76%, rgba(20, 184, 166, 0.34) 0%, rgba(13, 148, 136, 0.08) 28%, transparent 54%),
-    radial-gradient(circle at 24% 84%, rgba(59, 130, 246, 0.38) 0%, rgba(37, 99, 235, 0.1) 26%, transparent 52%);
-  filter: blur(30px) saturate(145%);
+    radial-gradient(circle at 18% 18%, rgba(56, 189, 248, 0.34) 0%, rgba(56, 189, 248, 0.08) 28%, transparent 52%),
+    radial-gradient(circle at 84% 24%, rgba(99, 102, 241, 0.42) 0%, rgba(79, 70, 229, 0.1) 30%, transparent 56%),
+    radial-gradient(circle at 74% 76%, rgba(20, 184, 166, 0.2) 0%, rgba(13, 148, 136, 0.05) 28%, transparent 54%),
+    radial-gradient(circle at 24% 84%, rgba(59, 130, 246, 0.28) 0%, rgba(37, 99, 235, 0.07) 26%, transparent 52%);
+  filter: blur(32px) saturate(135%);
 }
 
 :root[data-style='liquid'] body.is-overtime-screen::before,
@@ -3094,6 +3094,7 @@ body.is-overtime-screen .dot-clock-pair .dot-clock-text {
 :root[data-style='liquid'] .tabs,
 :root[data-style='liquid'] .settings-subtabs,
 :root[data-style='liquid'] .parent-dock {
+  overflow: hidden;
   background: var(--nav-glass);
   backdrop-filter: blur(28px) saturate(210%);
   -webkit-backdrop-filter: blur(28px) saturate(210%);
@@ -3116,6 +3117,17 @@ body.is-overtime-screen .dot-clock-pair .dot-clock-text {
     0 18px 42px rgba(0, 0, 0, 0.52);
 }
 
+:root[data-style='liquid'][data-theme='dark'] .dock-btn,
+:root[data-style='liquid'][data-theme='dark'] .tab-btn,
+:root[data-style='liquid'][data-theme='dark'] .settings-subtab-btn {
+  color: rgba(226, 232, 240, 0.84);
+}
+
+:root[data-style='liquid'][data-theme='dark'] .card-records-hint {
+  color: #bae6fd;
+  opacity: 0.96;
+}
+
 :root[data-style='liquid'] .dock-slider,
 :root[data-style='liquid'] .nav-slider,
 :root[data-style='liquid'] .settings-subnav-slider {
@@ -3127,18 +3139,18 @@ body.is-overtime-screen .dot-clock-pair .dot-clock-text {
     inset 0 -2px 5px rgba(59, 130, 246, 0.14),
     0 6px 16px rgba(30, 64, 175, 0.16),
     0 2px 5px rgba(15, 23, 42, 0.08);
-  transition: transform 0.36s cubic-bezier(0.34, 1.48, 0.64, 1);
+  transition: transform 0.34s cubic-bezier(0.22, 1.08, 0.36, 1);
 }
 
 :root[data-style='liquid'][data-theme='dark'] .dock-slider,
 :root[data-style='liquid'][data-theme='dark'] .nav-slider,
 :root[data-style='liquid'][data-theme='dark'] .settings-subnav-slider {
-  border: 1px solid rgba(255, 255, 255, 0.38);
-  border-top-color: rgba(255, 255, 255, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  border-top-color: rgba(255, 255, 255, 0.65);
   box-shadow:
-    inset 0 1.5px 2px rgba(255, 255, 255, 0.46),
-    inset 0 -2px 6px rgba(56, 189, 248, 0.16),
-    0 6px 18px rgba(0, 0, 0, 0.42);
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.48),
+    inset 0 -2px 6px rgba(56, 189, 248, 0.18),
+    0 6px 18px rgba(0, 0, 0, 0.44);
 }
 
 :root[data-style='liquid'] .badge {

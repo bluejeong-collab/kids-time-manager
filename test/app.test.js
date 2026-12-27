@@ -2207,8 +2207,8 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
 
     const indexHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const swCode = fs.readFileSync(path.join(process.cwd(), 'public', 'sw.js'), 'utf8');
-    assert.ok(indexHtml.includes('/src/styles/app.css?v=18'));
-    assert.ok(swCode.includes("ktm-assets-v18"));
+    assert.ok(indexHtml.includes('/src/styles/app.css?v=19'));
+    assert.ok(swCode.includes("ktm-assets-v19"));
   });
 });
 

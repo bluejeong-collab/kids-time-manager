@@ -982,6 +982,11 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                 <span class="praise-pill is-muted">변경없음 ${s.unchanged_count || 0}건</span>
                 <span class="praise-pill is-danger">오류 ${s.error_count || 0}건 (반영 제외)</span>
               </div>
+              ${
+                (s.create_count || 0) + (s.update_count || 0) === 0 && (s.error_count || 0) > 0
+                  ? `<div class="praise-reject-box" style="margin:0;"><strong>반영 가능한 정상 행이 없습니다.</strong> 아래 오류 내용을 수정해 다시 업로드해 주세요.</div>`
+                  : ''
+              }
               <div class="praise-table-scroll" style="max-height:52vh;">
                 <table class="data-table">
                   <thead>
@@ -989,8 +994,10 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                   </thead>
                   <tbody>
                     ${rows
-                      .map(
-                        (r) => `
+                      .map((r) => {
+                        const startStr = r.payload?.start_date || '';
+                        const isFutureStart = startStr && startStr > getTodayKstDateStr();
+                        return `
                           <tr>
                             <td class="tabular muted nowrap">${r.row_num}</td>
                             <td class="nowrap">
@@ -1007,13 +1014,13 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                                   : r.mode === 'update'
                                     ? `<div class="praise-diff-wrap">${renderDiffSummary(r.diffs)}</div>`
                                     : r.mode === 'create'
-                                      ? `<span class="helper-text">신규 등록 예정</span>`
+                                      ? `<div class="helper-text">신규 등록 예정 · 시작일 <strong class="tabular">${escapeHtml(startStr)}</strong>${r.payload?.end_date ? ` ~ ${escapeHtml(r.payload.end_date)}` : ' (상시)'}</div>${isFutureStart ? `<div class="praise-warn-box" style="margin-top:4px;">시작일이 오늘 이후(${escapeHtml(startStr)})입니다. 연도를 잘못 입력하지 않았는지 확인해 주세요.</div>` : ''}`
                                       : `<span class="helper-text">변경 없음</span>`
                               }
                             </td>
                           </tr>
-                        `
-                      )
+                        `;
+                      })
                       .join('')}
                   </tbody>
                 </table>

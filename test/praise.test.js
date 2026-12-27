@@ -360,6 +360,16 @@ describe('Real .xlsx export, dry-run diff preview, and commit with audit logs', 
     assert.equal(logs.status, 200);
     assert.ok(logs.json.logs.length >= 2);
   });
+
+  test('normalizes Korean Excel date formats (dot, spaces, hangul, slash, compact) and serial numbers', () => {
+    assert.equal(excelMod.excelSerialToDateStr('2027.12.28'), '2027-12-28');
+    assert.equal(excelMod.excelSerialToDateStr('2026. 1. 5.'), '2026-01-05');
+    assert.equal(excelMod.excelSerialToDateStr('2026/1/5'), '2026-01-05');
+    assert.equal(excelMod.excelSerialToDateStr('2026-1-5'), '2026-01-05');
+    assert.equal(excelMod.excelSerialToDateStr('2026년 12월 28일'), '2026-12-28');
+    assert.equal(excelMod.excelSerialToDateStr('20261228'), '2026-12-28');
+    assert.equal(excelMod.excelSerialToDateStr('46384'), '2026-12-28');
+  });
 });
 
 describe('Tablet route permissions & periodic approval reminder scheduler', () => {

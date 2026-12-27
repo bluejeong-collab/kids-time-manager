@@ -342,7 +342,7 @@ export async function exportPraiseItemsXlsx() {
     ['보너스/벌금 금액(원)', '0 이상 정수 입력 (권장 500원 단위). 달성 시 보너스, 미달성 시 벌금.'],
     ['보너스/차감 시간(분)', '0 이상 정수 입력 (음수 불가! 차감 시간도 양수로 입력하면 자동 차감됩니다).'],
     ['주기', '일간 / 주간 / 월간 / 수시 중 선택 (체크는 일별 날짜 기준으로 기록됩니다).'],
-    ['적용시작일 / 종료일', 'YYYY-MM-DD 형식. 종료일을 비우면 상시 적용됩니다.'],
+    ['적용시작일 / 종료일', 'YYYY-MM-DD 권장 (2026.12.28, 2026/12/28, 2026년 12월 28일도 자동 인식). 종료일을 비우면 상시 적용됩니다.'],
     ['부모개별확인(Y/N)', 'Y: 체크 즉시 부모 승인 대기 / N: 체크 후 정산·시간 요청 시 묶음 확인 (기본 N).'],
     ['사용여부(Y/N)', '히스토리 보존을 위해 행 삭제 대신 N으로 변경해 보관(비활성화)하세요.'],
     ['변경 이력', '업로드 반영 시 모든 변경 내역이 source=excel_import로 감사 로그에 자동 저장됩니다.'],
@@ -407,7 +407,8 @@ function parseSharedStrings(xmlStr) {
   const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
   let m;
   while ((m = siRe.exec(xmlStr)) !== null) {
-    const inner = m[1];
+    // Strip phonetic ruby hints (<rPh>) inserted by East Asian Excel so readings aren't concatenated
+    const inner = m[1].replace(/<rPh\b[^>]*>[\s\S]*?<\/rPh>/g, '');
     const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
     let t;
     let text = '';
@@ -460,20 +461,32 @@ function parseSheetRows(sheetXml, sharedStrings) {
   return rows;
 }
 
-function excelSerialToDateStr(rawText) {
+export function excelSerialToDateStr(rawText) {
   const s = String(rawText || '').trim();
   if (!s) return '';
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  if (/^\d{4}\/\d{1,2}\/\d{1,2}$/.test(s)) {
-    const [y, m, d] = s.split('/').map(Number);
-    return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const pad2 = (n) => String(Number(n)).padStart(2, '0');
+
+  // Accepts YYYY-MM-DD, YYYY.MM.DD, YYYY. M. D., YYYY/MM/DD (with single-digit month/day & optional trailing dot)
+  const sepMatch = s.match(/^(\d{4})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})\s*\.?$/);
+  if (sepMatch) {
+    return `${sepMatch[1]}-${pad2(sepMatch[2])}-${pad2(sepMatch[3])}`;
+  }
+  // Accepts Korean format: YYYY년 MM월 DD일
+  const koMatch = s.match(/^(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일?$/);
+  if (koMatch) {
+    return `${koMatch[1]}-${pad2(koMatch[2])}-${pad2(koMatch[3])}`;
+  }
+  // Accepts compact 8 digits: YYYYMMDD
+  const compactMatch = s.match(/^(\d{4})(\d{2})(\d{2})$/);
+  if (compactMatch) {
+    return `${compactMatch[1]}-${compactMatch[2]}-${compactMatch[3]}`;
   }
   if (/^\d{5}(?:\.\d+)?$/.test(s)) {
     // Excel epoch serial number (1899-12-30 UTC)
     const serial = Math.floor(Number(s));
     const ms = Date.UTC(1899, 11, 30) + serial * 86400 * 1000;
     const d = new Date(ms);
-    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+    return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
   }
   return s;
 }

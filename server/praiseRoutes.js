@@ -130,6 +130,19 @@ export async function handleChildPraiseRoute({
       return sendJson(res, 200, { rows });
     }
 
+    if (method === 'GET' && subPath === '/praise/calendar') {
+      return sendJson(
+        res,
+        200,
+        getPraiseCalendarSummary({
+          childId: child.id,
+          month: parsedUrl.searchParams.get('month'),
+          fromDate: parsedUrl.searchParams.get('from'),
+          toDate: parsedUrl.searchParams.get('to'),
+        })
+      );
+    }
+
     // Child can ONLY submit new item addition requests
     if (method === 'POST' && subPath === '/praise/item-requests') {
       const body = await readJsonBody(req);
@@ -460,11 +473,15 @@ export async function handleParentPraiseRoute({
     if (method === 'GET' && pathname === '/api/parent/praise/calendar') {
       const cParam = parsedUrl.searchParams.get('child_id');
       const childId = cParam && cParam !== 'all' ? Number(cParam) : null;
-      const month = parsedUrl.searchParams.get('month');
       return sendJson(
         res,
         200,
-        getPraiseCalendarSummary({ childId: Number.isInteger(childId) ? childId : null, month })
+        getPraiseCalendarSummary({
+          childId: Number.isInteger(childId) ? childId : null,
+          month: parsedUrl.searchParams.get('month'),
+          fromDate: parsedUrl.searchParams.get('from'),
+          toDate: parsedUrl.searchParams.get('to'),
+        })
       );
     }
 

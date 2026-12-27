@@ -2,6 +2,7 @@ import { apiFetch } from '../utils/api.js';
 import { escapeHtml, formatKstDateTime, getTodayKstDateStr } from '../utils/format.js';
 import { showToast } from '../components/toast.js';
 import { ICONS } from '../utils/icons.js';
+import { createWeeklyCalendarController, parseYmdUtc } from './weeklyCalendar.js';
 import {
   CYCLE_LABELS,
   ENTRY_TYPE_LABELS,
@@ -26,20 +27,23 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
   const state = {
     initialized: false,
     loading: false,
-    subTab: 'inbox', // 'inbox' | 'items' | 'history' | 'allowance' | 'audit'
+    subTab: 'inbox', // 'inbox' | 'items' | 'history' | 'allowance'
+    inboxFilter: 'all', // 'all' | 'item_request' | 'money_settlement' | 'time_request' | 'check_confirm'
+    focusCardId: null,
     inbox: null,
     items: [],
     itemChildFilter: 'all',
     showInactiveItems: true,
     historyRows: [],
-    historyViewMode: 'table', // 'table' | 'calendar'
+    calendarCheckRows: [],
+    historyViewMode: 'calendar', // 'calendar' | 'table' | 'audit'
     historyFrom: shiftDateStr(today, -6),
     historyTo: today,
     historyChildFilter: 'all',
     historyCycleFilter: 'all',
     historySettlementFilter: 'all',
     historyQuery: '',
-    calendarMonth: today.slice(0, 7),
+    calendarRangeKey: '',
     calendarDays: [],
     allowance: null,
     allowanceMonth: today.slice(0, 7),
@@ -56,6 +60,62 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     ruleDraft: null,
     busy: false,
   };
+
+  let mountedRootEl = null;
+
+  function buildDayItemsHtml(selDate) {
+    const selObj = parseYmdUtc(selDate);
+    const dayItems = (state.calendarCheckRows || []).filter((r) => r.check_date === selDate);
+    if (dayItems.length === 0) {
+      return `<div style="padding:18px; text-align:center;" class="helper-text">${selObj.getUTCMonth() + 1}월 ${selObj.getUTCDate()}일에는 등록된 칭찬·벌금 기록이 없습니다.</div>`;
+    }
+    return dayItems
+      .map(
+        (r) => `
+          <div class="rec-day-row">
+            <div style="min-width:0; flex:1;">
+              <div style="font-size:13.5px; font-weight:800;">${escapeHtml(r.child_name)} · ${escapeHtml(r.snapshot_title)}</div>
+              <div class="helper-text tabular" style="margin-top:2px;">
+                <span class="${r.result === 'missed' ? 'praise-neg' : 'praise-pos'}" style="font-weight:750;">${r.result === 'achieved' ? '달성' : '미달성(벌금)'}</span>
+                · ${
+                  r.result === 'achieved'
+                    ? `+${Number(r.snapshot_bonus_amount).toLocaleString()}원 / +${r.snapshot_bonus_minutes}분`
+                    : `−${Number(r.snapshot_penalty_amount).toLocaleString()}원 / −${r.snapshot_penalty_minutes}분`
+                }
+              </div>
+            </div>
+            <div class="praise-pill-row" style="margin:0;">
+              ${r.money_status && r.money_status !== 'none' ? renderStatusBadge('금액', r.money_status) : ''}
+              ${r.time_status && r.time_status !== 'none' ? renderStatusBadge('시간', r.time_status) : ''}
+            </div>
+          </div>
+        `
+      )
+      .join('');
+  }
+
+  const calCtrl = createWeeklyCalendarController({
+    idPrefix: 'pp-wcal',
+    initialDate: today,
+    getTodayStr: getTodayKstDateStr,
+    onSelectDate: async (nextDate, { monthChanged, patchedInPlace }) => {
+      if (monthChanged) {
+        await loadTabData('history');
+        return;
+      }
+      if (patchedInPlace && mountedRootEl) {
+        const listEl = mountedRootEl.querySelector('#pp-wcal-day-list');
+        if (listEl) {
+          listEl.innerHTML = buildDayItemsHtml(nextDate);
+          listEl.classList.remove('rb-panel-enter');
+          void listEl.offsetWidth;
+          listEl.classList.add('rb-panel-enter');
+        }
+      } else {
+        getRender()();
+      }
+    },
+  });
 
   function defaultItemDraft(existing = null, reqOverride = null) {
     if (existing) {
@@ -121,10 +181,23 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         state.items = res.items || [];
       } else if (tab === 'history') {
         if (state.historyViewMode === 'calendar') {
-          const qs = new URLSearchParams({ month: state.calendarMonth });
+          const { gridStart, gridEnd } = calCtrl.getGridRange();
+          const qs = new URLSearchParams({ from: gridStart, to: gridEnd });
           if (state.historyChildFilter !== 'all') qs.set('child_id', state.historyChildFilter);
-          const cal = await apiFetch(`/api/parent/praise/calendar?${qs.toString()}`);
+          const [cal, hist] = await Promise.all([
+            apiFetch(`/api/parent/praise/calendar?${qs.toString()}`),
+            apiFetch(`/api/parent/praise/history?${qs.toString()}`),
+          ]);
           state.calendarDays = cal.days || [];
+          calCtrl.setCalendarDays(state.calendarDays);
+          state.calendarCheckRows = hist.rows || [];
+        } else if (state.historyViewMode === 'audit') {
+          const qs = new URLSearchParams();
+          if (state.auditEntityFilter !== 'all') qs.set('entity_type', state.auditEntityFilter);
+          if (state.auditSourceFilter !== 'all') qs.set('source', state.auditSourceFilter);
+          if (state.auditQuery.trim()) qs.set('q', state.auditQuery.trim());
+          const res = await apiFetch(`/api/parent/praise/audit-logs?${qs.toString()}`);
+          state.auditLogs = res.logs || [];
         } else {
           const qs = new URLSearchParams({
             from: state.historyFrom,
@@ -167,31 +240,6 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     if (state.initialized && !state.loading) {
       loadTabData(state.subTab);
     }
-  }
-
-  function renderSubTabs() {
-    const pendingCount = Number(state.inbox?.summary?.total ?? 0);
-    const tabs = [
-      { id: 'inbox', label: '승인 대기', badge: pendingCount },
-      { id: 'items', label: '항목·엑셀(.xlsx)' },
-      { id: 'history', label: '날짜별 조회' },
-      { id: 'allowance', label: '용돈·지출' },
-      { id: 'audit', label: '변경 이력' },
-    ];
-    return `
-      <div class="praise-chip-scroll praise-subnav">
-        ${tabs
-          .map(
-            (t) => `
-              <button type="button" class="chip praise-subtab-btn ${state.subTab === t.id ? 'active' : ''}" data-action="pp-subtab" data-val="${t.id}">
-                <span>${t.label}</span>
-                ${t.badge ? `<span class="praise-inline-badge tabular">${t.badge}</span>` : ''}
-              </button>
-            `
-          )
-          .join('')}
-      </div>
-    `;
   }
 
   function renderReminderBar() {
@@ -246,84 +294,105 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     if (!inbox) return `<div class="card" style="padding:20px; text-align:center;"><p class="helper-text">승인 대기 목록 불러오는 중...</p></div>`;
 
     const sum = inbox.summary || {};
+    const f = state.inboxFilter || 'all';
     const cards = [];
 
-    for (const r of inbox.item_requests || []) {
-      cards.push(`
-        <article class="card praise-inbox-card">
-          <div class="praise-req-top">
-            <span class="praise-pill is-accent">새 항목 요청</span>
-            <span class="helper-text">${escapeHtml(r.child_name)} · ${escapeHtml(formatKstDateTime(r.created_at))}</span>
-          </div>
-          <h4 class="praise-card-h">${escapeHtml(r.title)}</h4>
-          <div class="praise-pill-row">${renderRewardPills(r.proposed_bonus_amount, r.proposed_bonus_minutes, r.proposed_penalty_amount, r.proposed_penalty_minutes)}</div>
-          <p class="helper-text">주기: ${escapeHtml(CYCLE_LABELS[r.proposed_cycle] || r.proposed_cycle)} ${r.child_note ? `· 메모: "${escapeHtml(r.child_note)}"` : ''}</p>
-          <div class="praise-inbox-actions">
-            <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-approve-item-req" data-id="${r.id}">승인</button>
-            <button type="button" class="btn btn-sm" data-action="pp-edit-approve-req" data-id="${r.id}">조건 수정 후 승인</button>
-            <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="item_request" data-id="${r.id}">반려</button>
-          </div>
-        </article>
-      `);
+    if (f === 'all' || f === 'item_request') {
+      for (const r of inbox.item_requests || []) {
+        const fid = `req-${r.id}`;
+        cards.push(`
+          <article class="card praise-inbox-card ${state.focusCardId === fid ? 'focus-ring' : ''}" data-focus-id="${fid}">
+            <div class="praise-req-top">
+              <span class="praise-pill is-accent">새 항목 요청</span>
+              <span class="helper-text">${escapeHtml(r.child_name)} · ${escapeHtml(formatKstDateTime(r.created_at))}</span>
+            </div>
+            <h4 class="praise-card-h">${escapeHtml(r.title)}</h4>
+            <div class="praise-pill-row">${renderRewardPills(r.proposed_bonus_amount, r.proposed_bonus_minutes, r.proposed_penalty_amount, r.proposed_penalty_minutes)}</div>
+            <p class="helper-text">주기: ${escapeHtml(CYCLE_LABELS[r.proposed_cycle] || r.proposed_cycle)} ${r.child_note ? `· 메모: "${escapeHtml(r.child_note)}"` : ''}</p>
+            <div class="praise-inbox-actions">
+              <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-approve-item-req" data-id="${r.id}">승인</button>
+              <button type="button" class="btn btn-sm" data-action="pp-edit-approve-req" data-id="${r.id}">조건 수정 후 승인</button>
+              <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="item_request" data-id="${r.id}">반려</button>
+            </div>
+          </article>
+        `);
+      }
     }
 
-    for (const s of inbox.money_settlements || []) {
-      const isNeg = s.net_amount < 0;
-      const pendingReg = Number(s.pending_regular_amount || 0);
-      cards.push(`
-        <article class="card praise-inbox-card">
-          <div class="praise-req-top">
-            <span class="praise-pill is-ok">금액 정산 요청</span>
-            <span class="helper-text">${escapeHtml(s.child_name)} · ${escapeHtml(formatKstDateTime(s.requested_at))}</span>
-          </div>
-          <h4 class="praise-card-h">${escapeHtml(s.period_week_start)} 주차 정산 (${s.item_count}건)</h4>
-          <p class="helper-text tabular">보너스 +${Number(s.total_bonus_amount).toLocaleString('ko-KR')}원 − 벌금 ${Number(s.total_penalty_amount).toLocaleString('ko-KR')}원 = <strong class="${isNeg ? 'praise-neg' : 'praise-pos'}">${escapeHtml(formatWonSigned(s.net_amount))}</strong></p>
-          ${
-            isNeg
-              ? `<div class="praise-warn-box">벌금 초과분 ${Math.abs(s.net_amount).toLocaleString('ko-KR')}원은 정기 용돈${pendingReg > 0 ? `(대기 ${pendingReg.toLocaleString('ko-KR')}원)` : ''}에서 차감 반영됩니다.</div>`
-              : ''
-          }
-          <div class="praise-inbox-actions">
-            <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-review-settle" data-id="${s.id}" data-decision="approve">승인 · 용돈 반영</button>
-            <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="settlement" data-id="${s.id}">반려</button>
-          </div>
-        </article>
-      `);
+    if (f === 'all' || f === 'money_settlement') {
+      for (const s of inbox.money_settlements || []) {
+        const isNeg = s.net_amount < 0;
+        const pendingReg = Number(s.pending_regular_amount || 0);
+        const fid = `settle-${s.id}`;
+        cards.push(`
+          <article class="card praise-inbox-card ${state.focusCardId === fid ? 'focus-ring' : ''}" data-focus-id="${fid}">
+            <div class="praise-req-top">
+              <span class="praise-pill is-ok">금액 정산 요청</span>
+              <span class="helper-text">${escapeHtml(s.child_name)} · ${escapeHtml(formatKstDateTime(s.requested_at))}</span>
+            </div>
+            <h4 class="praise-card-h">${escapeHtml(s.period_week_start)} 주차 정산 (${s.item_count}건)</h4>
+            <p class="helper-text tabular">보너스 +${Number(s.total_bonus_amount).toLocaleString('ko-KR')}원 − 벌금 ${Number(s.total_penalty_amount).toLocaleString('ko-KR')}원 = <strong class="${isNeg ? 'praise-neg' : 'praise-pos'}">${escapeHtml(formatWonSigned(s.net_amount))}</strong></p>
+            ${
+              isNeg
+                ? `<div class="praise-warn-box">벌금 초과분 ${Math.abs(s.net_amount).toLocaleString('ko-KR')}원은 정기 용돈${pendingReg > 0 ? `(대기 ${pendingReg.toLocaleString('ko-KR')}원)` : ''}에서 차감 반영됩니다.</div>`
+                : ''
+            }
+            <div class="praise-inbox-actions">
+              <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-review-settle" data-id="${s.id}" data-decision="approve">승인 · 용돈 반영</button>
+              <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="settlement" data-id="${s.id}">반려</button>
+            </div>
+          </article>
+        `);
+      }
     }
 
-    for (const t of inbox.time_requests || []) {
-      cards.push(`
-        <article class="card praise-inbox-card">
-          <div class="praise-req-top">
-            <span class="praise-pill is-accent">시간 적용 요청</span>
-            <span class="helper-text">${escapeHtml(t.child_name)} · ${escapeHtml(formatKstDateTime(t.requested_at))}</span>
-          </div>
-          <h4 class="praise-card-h">미디어 시간 ${t.net_minutes >= 0 ? '+' : ''}${t.net_minutes}분 (${t.item_count}건)</h4>
-          <p class="helper-text tabular">희망 주차: <strong>${escapeHtml(t.target_week_start)}</strong> (+${t.total_bonus_minutes}분 / −${t.total_penalty_minutes}분)</p>
-          <div class="praise-inbox-actions">
-            <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-review-time" data-id="${t.id}" data-decision="approve">승인 · 시간 반영</button>
-            <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="time_request" data-id="${t.id}">반려</button>
-          </div>
-        </article>
-      `);
+    if (f === 'all' || f === 'time_request') {
+      for (const t of inbox.time_requests || []) {
+        const fid = `time-${t.id}`;
+        cards.push(`
+          <article class="card praise-inbox-card ${state.focusCardId === fid ? 'focus-ring' : ''}" data-focus-id="${fid}">
+            <div class="praise-req-top">
+              <span class="praise-pill is-accent">시간 적용 요청</span>
+              <span class="helper-text">${escapeHtml(t.child_name)} · ${escapeHtml(formatKstDateTime(t.requested_at))}</span>
+            </div>
+            <h4 class="praise-card-h">미디어 시간 ${t.net_minutes >= 0 ? '+' : ''}${t.net_minutes}분 (${t.item_count}건)</h4>
+            <p class="helper-text tabular">희망 주차: <strong>${escapeHtml(t.target_week_start)}</strong> (+${t.total_bonus_minutes}분 / −${t.total_penalty_minutes}분)</p>
+            <div class="praise-inbox-actions">
+              <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-review-time" data-id="${t.id}" data-decision="approve">승인 · 시간 반영</button>
+              <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="time_request" data-id="${t.id}">반려</button>
+            </div>
+          </article>
+        `);
+      }
     }
 
-    for (const ck of inbox.check_confirms || []) {
-      cards.push(`
-        <article class="card praise-inbox-card">
-          <div class="praise-req-top">
-            <span class="praise-pill is-warn">${ck.result === 'achieved' ? '달성 확인' : '벌금 확인'}</span>
-            <span class="helper-text">${escapeHtml(ck.child_name)} · ${escapeHtml(formatShortDateNoWeekday(ck.check_date))}</span>
-          </div>
-          <h4 class="praise-card-h">${escapeHtml(ck.snapshot_title)}</h4>
-          <div class="praise-pill-row">${renderRewardPills(ck.result === 'achieved' ? ck.snapshot_bonus_amount : 0, ck.result === 'achieved' ? ck.snapshot_bonus_minutes : 0, ck.result === 'missed' ? ck.snapshot_penalty_amount : 0, ck.result === 'missed' ? ck.snapshot_penalty_minutes : 0)}</div>
-          <div class="praise-inbox-actions">
-            <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-review-check" data-id="${ck.id}" data-decision="approve">확인 승인</button>
-            <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="check" data-id="${ck.id}">반려</button>
-          </div>
-        </article>
-      `);
+    if (f === 'all' || f === 'check_confirm') {
+      for (const ck of inbox.check_confirms || []) {
+        const fid = `check-${ck.id}`;
+        cards.push(`
+          <article class="card praise-inbox-card ${state.focusCardId === fid ? 'focus-ring' : ''}" data-focus-id="${fid}">
+            <div class="praise-req-top">
+              <span class="praise-pill is-warn">${ck.result === 'achieved' ? '달성 확인' : '벌금 확인'}</span>
+              <span class="helper-text">${escapeHtml(ck.child_name)} · ${escapeHtml(formatShortDateNoWeekday(ck.check_date))}</span>
+            </div>
+            <h4 class="praise-card-h">${escapeHtml(ck.snapshot_title)}</h4>
+            <div class="praise-pill-row">${renderRewardPills(ck.result === 'achieved' ? ck.snapshot_bonus_amount : 0, ck.result === 'achieved' ? ck.snapshot_bonus_minutes : 0, ck.result === 'missed' ? ck.snapshot_penalty_amount : 0, ck.result === 'missed' ? ck.snapshot_penalty_minutes : 0)}</div>
+            <div class="praise-inbox-actions">
+              <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-review-check" data-id="${ck.id}" data-decision="approve">확인 승인</button>
+              <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="check" data-id="${ck.id}">반려</button>
+            </div>
+          </article>
+        `);
+      }
     }
+
+    const filterChips = [
+      ['all', `전체 (${sum.total || 0})`],
+      ['item_request', `항목 요청 (${sum.item_requests || 0})`],
+      ['money_settlement', `금액 정산 (${sum.money_settlements || 0})`],
+      ['time_request', `시간 적용 (${sum.time_requests || 0})`],
+      ['check_confirm', `달성/벌금 확인 (${sum.check_confirms || 0})`],
+    ];
 
     return `
       <div class="praise-stack">
@@ -334,9 +403,17 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           <div class="records-kpi-card"><div class="records-kpi-label">정산 · 시간</div><div class="records-kpi-val tabular">${(sum.money_settlements || 0) + (sum.time_requests || 0)}건</div></div>
           <div class="records-kpi-card"><div class="records-kpi-label">달성/벌금 확인</div><div class="records-kpi-val tabular">${sum.check_confirms || 0}건</div></div>
         </div>
+        <div class="praise-chip-scroll">
+          ${filterChips
+            .map(
+              ([id, lbl]) =>
+                `<button type="button" class="chip ${f === id ? 'active' : ''}" data-action="pp-inbox-filter" data-val="${id}">${escapeHtml(lbl)}</button>`
+            )
+            .join('')}
+        </div>
         ${
           cards.length === 0
-            ? `<div class="card" style="text-align:center; padding:26px;"><p class="helper-text">현재 승인 대기 중인 요청이 없습니다. ✨</p></div>`
+            ? `<div class="card" style="text-align:center; padding:26px;"><p class="helper-text">${f === 'all' ? '현재 승인 대기 중인 요청이 없습니다. ✨' : '선택한 분류에 해당하는 대기 요청이 없습니다.'}</p></div>`
             : `<div class="praise-inbox-grid">${cards.join('')}</div>`
         }
       </div>
@@ -463,46 +540,78 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
 
   function renderHistory() {
     const children = getChildren();
-    let contentHtml = '';
+    const modeBarHtml = `
+      <div class="card praise-toolbar">
+        <div class="seg-switch" role="group" aria-label="조회·이력 보기 방식">
+          <button type="button" class="seg-switch-btn ${state.historyViewMode === 'calendar' ? 'active' : ''}" data-action="pp-hist-mode" data-val="calendar">주간·월간 달력</button>
+          <button type="button" class="seg-switch-btn ${state.historyViewMode === 'table' ? 'active' : ''}" data-action="pp-hist-mode" data-val="table">기간 검색 표</button>
+          <button type="button" class="seg-switch-btn ${state.historyViewMode === 'audit' ? 'active' : ''}" data-action="pp-hist-mode" data-val="audit">변경 이력</button>
+        </div>
+        ${
+          state.historyViewMode === 'calendar'
+            ? `<select class="input praise-compact-select" data-pp-hist="child">
+                 <option value="all" ${state.historyChildFilter === 'all' ? 'selected' : ''}>전체 자녀</option>
+                 ${children
+                   .map(
+                     (c) =>
+                       `<option value="${c.id}" ${String(state.historyChildFilter) === String(c.id) ? 'selected' : ''}>${escapeHtml(c.name)}</option>`
+                   )
+                   .join('')}
+               </select>`
+            : ''
+        }
+      </div>
+    `;
 
-    if (state.historyViewMode === 'calendar') {
-      const [yy, mm] = state.calendarMonth.split('-').map(Number);
-      const daysInMonth = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
-      const firstDow = new Date(Date.UTC(yy, mm - 1, 1)).getUTCDay(); // 0=Sun
-      const offset = firstDow === 0 ? 6 : firstDow - 1; // Mon start
-      const dayMap = new Map((state.calendarDays || []).map((d) => [d.check_date, d]));
-      const cells = [];
-      for (let i = 0; i < offset; i++) cells.push(`<div class="praise-cal-cell is-empty"></div>`);
-      for (let d = 1; d <= daysInMonth; d++) {
-        const key = `${yy}-${String(mm).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-        const info = dayMap.get(key);
-        cells.push(`
-          <div class="praise-cal-cell ${key === today ? 'is-today' : ''}">
-            <span class="tabular praise-cal-day">${d}</span>
-            ${
-              info
-                ? `<div class="praise-cal-marks">
-                     ${info.achieved_count > 0 ? `<span class="praise-pos">●${info.achieved_count}</span>` : ''}
-                     ${info.missed_count > 0 ? `<span class="praise-neg">○${info.missed_count}</span>` : ''}
-                     ${info.settled_count > 0 ? `<span class="praise-accent">★</span>` : ''}
-                   </div>`
-                : ''
-            }
-          </div>
-        `);
-      }
-      contentHtml = `
-        <div class="card">
-          <div class="praise-req-top" style="margin-bottom:10px;">
-            <input type="month" class="input" style="max-width:170px;" value="${escapeHtml(state.calendarMonth)}" data-pp-hist="month" />
-            <span class="helper-text">● 달성 · ○ 미달성 · ★ 정산완료</span>
-          </div>
-          <div class="praise-cal-head">${['월', '화', '수', '목', '금', '토', '일'].map((w) => `<div>${w}</div>`).join('')}</div>
-          <div class="praise-cal-grid">${cells.join('')}</div>
+    if (state.historyViewMode === 'audit') {
+      return `
+        <div class="praise-stack">
+          ${modeBarHtml}
+          ${renderAudit()}
         </div>
       `;
-    } else {
-      contentHtml = `
+    }
+
+    if (state.historyViewMode === 'calendar') {
+      return `
+        <div class="praise-stack">
+          ${modeBarHtml}
+          ${calCtrl.render()}
+          <section class="card records-card">
+            <div class="records-card-head">
+              <strong style="font-size:14px;">선택한 날짜의 칭찬 · 벌금 기록</strong>
+              <span class="helper-text" style="margin:0;">날짜 클릭 시 즉시 전환</span>
+            </div>
+            <div id="pp-wcal-day-list" class="rb-panel-enter">
+              ${buildDayItemsHtml(calCtrl.getSelectedDate())}
+            </div>
+          </section>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="praise-stack">
+        ${modeBarHtml}
+        <div class="card praise-toolbar">
+          <div class="praise-date-range">
+            <input type="date" class="input" data-pp-hist="from" value="${escapeHtml(state.historyFrom)}" />
+            <span class="helper-text">~</span>
+            <input type="date" class="input" data-pp-hist="to" value="${escapeHtml(state.historyTo)}" />
+            <select class="input praise-compact-select" data-pp-hist="child">
+              <option value="all" ${state.historyChildFilter === 'all' ? 'selected' : ''}>전체 자녀</option>
+              ${children.map((c) => `<option value="${c.id}" ${String(state.historyChildFilter) === String(c.id) ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
+            </select>
+            <select class="input praise-compact-select" data-pp-hist="settlement">
+              <option value="all" ${state.historySettlementFilter === 'all' ? 'selected' : ''}>정산 전체</option>
+              <option value="unsettled" ${state.historySettlementFilter === 'unsettled' ? 'selected' : ''}>미정산/미적용</option>
+              <option value="requested" ${state.historySettlementFilter === 'requested' ? 'selected' : ''}>요청됨</option>
+              <option value="settled" ${state.historySettlementFilter === 'settled' ? 'selected' : ''}>완료</option>
+            </select>
+            <input type="text" class="input" style="max-width:160px;" placeholder="항목명 검색" data-pp-hist="q" value="${escapeHtml(state.historyQuery)}" />
+            <button type="button" class="btn btn-sm btn-primary" data-action="pp-search-history">검색</button>
+          </div>
+        </div>
         <div class="card records-card">
           <div class="praise-table-scroll">
             <table class="data-table">
@@ -544,35 +653,6 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
             </table>
           </div>
         </div>
-      `;
-    }
-
-    return `
-      <div class="praise-stack">
-        <div class="card praise-toolbar">
-          <div class="praise-date-range">
-            <input type="date" class="input" data-pp-hist="from" value="${escapeHtml(state.historyFrom)}" />
-            <span class="helper-text">~</span>
-            <input type="date" class="input" data-pp-hist="to" value="${escapeHtml(state.historyTo)}" />
-            <select class="input praise-compact-select" data-pp-hist="child">
-              <option value="all" ${state.historyChildFilter === 'all' ? 'selected' : ''}>전체 자녀</option>
-              ${children.map((c) => `<option value="${c.id}" ${String(state.historyChildFilter) === String(c.id) ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
-            </select>
-            <select class="input praise-compact-select" data-pp-hist="settlement">
-              <option value="all" ${state.historySettlementFilter === 'all' ? 'selected' : ''}>정산 전체</option>
-              <option value="unsettled" ${state.historySettlementFilter === 'unsettled' ? 'selected' : ''}>미정산/미적용</option>
-              <option value="requested" ${state.historySettlementFilter === 'requested' ? 'selected' : ''}>요청됨</option>
-              <option value="settled" ${state.historySettlementFilter === 'settled' ? 'selected' : ''}>완료</option>
-            </select>
-            <input type="text" class="input" style="max-width:160px;" placeholder="항목명 검색" data-pp-hist="q" value="${escapeHtml(state.historyQuery)}" />
-            <button type="button" class="btn btn-sm btn-primary" data-action="pp-search-history">검색</button>
-          </div>
-          <div class="seg-switch">
-            <button type="button" class="seg-switch-btn ${state.historyViewMode === 'table' ? 'active' : ''}" data-action="pp-hist-mode" data-val="table">리스트</button>
-            <button type="button" class="seg-switch-btn ${state.historyViewMode === 'calendar' ? 'active' : ''}" data-action="pp-hist-mode" data-val="calendar">달력</button>
-          </div>
-        </div>
-        ${contentHtml}
       </div>
     `;
   }
@@ -765,8 +845,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     else body = renderInbox();
 
     return `
-      <div class="praise-wrap">
-        ${renderSubTabs()}
+      <div class="praise-wrap rb-panel-enter">
         ${body}
       </div>
     `;
@@ -1099,13 +1178,11 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     if (hField) {
       if (hField === 'from') state.historyFrom = e.target.value;
       else if (hField === 'to') state.historyTo = e.target.value;
-      else if (hField === 'child') state.historyChildFilter = e.target.value;
-      else if (hField === 'settlement') state.historySettlementFilter = e.target.value;
+      else if (hField === 'child') {
+        state.historyChildFilter = e.target.value;
+        if (state.historyViewMode === 'calendar') loadTabData('history');
+      } else if (hField === 'settlement') state.historySettlementFilter = e.target.value;
       else if (hField === 'q') state.historyQuery = e.target.value;
-      else if (hField === 'month') {
-        state.calendarMonth = e.target.value;
-        loadTabData('history');
-      }
       return true;
     }
     if (e.target.dataset.ppAllow === 'month') {
@@ -1162,6 +1239,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
   }
 
   async function handleClick(btn, e) {
+    if (await calCtrl.handleClick(btn, mountedRootEl)) return true;
     const act = btn.dataset.action || '';
     if (!act.startsWith('pp-')) return false;
     if (act === 'pp-close-modal-bg' && e.target !== btn) return true;
@@ -1173,7 +1251,14 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     }
     if (act === 'pp-subtab') {
       state.subTab = btn.dataset.val;
+      state.focusCardId = null;
       await loadTabData(state.subTab);
+      return true;
+    }
+    if (act === 'pp-inbox-filter') {
+      state.inboxFilter = btn.dataset.val || 'all';
+      state.focusCardId = null;
+      getRender()();
       return true;
     }
     if (act === 'pp-toggle-remind') {
@@ -1425,7 +1510,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       return true;
     }
     if (act === 'pp-search-audit') {
-      await loadTabData('audit');
+      await loadTabData('history');
       return true;
     }
     if (act === 'pp-open-entry') {
@@ -1530,8 +1615,51 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     return false;
   }
 
+  function bindRoot(rootEl) {
+    mountedRootEl = rootEl;
+    return calCtrl.bindDragEvents(rootEl);
+  }
+
+  async function setSubTab(tab) {
+    const valid = ['inbox', 'items', 'history', 'allowance'];
+    state.subTab = valid.includes(tab) ? tab : 'inbox';
+    state.focusCardId = null;
+    await loadTabData(state.subTab);
+  }
+
+  async function navigateTo({ tab = 'inbox', filter = null, focus = null, date = null, historyMode = null } = {}) {
+    if (tab === 'audit') {
+      state.subTab = 'history';
+      state.historyViewMode = 'audit';
+    } else {
+      const valid = ['inbox', 'items', 'history', 'allowance'];
+      state.subTab = valid.includes(tab) ? tab : 'inbox';
+      if (historyMode && ['calendar', 'table', 'audit'].includes(historyMode)) {
+        state.historyViewMode = historyMode;
+      }
+    }
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      calCtrl.setSelectedDate(date);
+    }
+    state.inboxFilter =
+      filter && ['all', 'item_request', 'money_settlement', 'time_request', 'check_confirm'].includes(filter)
+        ? filter
+        : 'all';
+    state.focusCardId = focus || null;
+    await loadTabData(state.subTab);
+    if (state.focusCardId && mountedRootEl) {
+      requestAnimationFrame(() => {
+        const el = mountedRootEl?.querySelector(`[data-focus-id="${state.focusCardId}"]`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    }
+  }
+
   return {
     state,
+    bindRoot,
+    setSubTab,
+    navigateTo,
     loadTabData,
     refreshIfVisible,
     renderPanel,

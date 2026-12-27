@@ -890,6 +890,41 @@ export function getNotificationsLog(limit = 40) {
     .all(limit);
 }
 
+export function getNotificationsLogPaged({ page = 1, limit = 10, childId = null } = {}) {
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit) || 10)));
+  const hasChildFilter = childId != null && Number.isInteger(Number(childId));
+  const whereSql = hasChildFilter ? 'WHERE (n.child_id IS NULL OR n.child_id = ?)' : '';
+  const whereParams = hasChildFilter ? [Number(childId)] : [];
+
+  const totalRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM notifications_log n ${whereSql}`)
+    .get(...whereParams);
+  const total = Number(totalRow?.cnt || 0);
+  const totalPages = Math.max(1, Math.ceil(total / safeLimit));
+  const reqPage = Math.floor(Number(page) || 1);
+  const safePage = Math.max(1, Math.min(totalPages, reqPage));
+  const offset = (safePage - 1) * safeLimit;
+
+  const rows = db
+    .prepare(
+      `SELECT n.*, c.name AS child_name
+       FROM notifications_log n
+       LEFT JOIN children c ON c.id = n.child_id
+       ${whereSql}
+       ORDER BY n.created_at DESC, n.id DESC
+       LIMIT ? OFFSET ?`
+    )
+    .all(...whereParams, safeLimit, offset);
+
+  return {
+    rows,
+    total,
+    page: safePage,
+    limit: safeLimit,
+    total_pages: totalPages,
+  };
+}
+
 export function getChildById(id) {
   if (id == null) return null;
   return db.prepare('SELECT * FROM children WHERE id = ?').get(id);

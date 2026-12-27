@@ -2,13 +2,13 @@ import { apiFetch } from '../utils/api.js';
 import { escapeHtml, getTodayKstDateStr } from '../utils/format.js';
 import { showToast } from '../components/toast.js';
 import { ICONS } from '../utils/icons.js';
+import { createWeeklyCalendarController } from './weeklyCalendar.js';
 import {
   CYCLE_LABELS,
   ENTRY_TYPE_LABELS,
   formatWonSigned,
   formatWonPlain,
   formatShortDateNoWeekday,
-  formatDateWithWeekday,
   shiftDateStr,
   clampNonNegInt,
   renderRewardPills,
@@ -25,6 +25,7 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
     allowance: null,
     historyRows: [],
     section: 'checklist', // 'checklist' | 'requests' | 'allowance' | 'history'
+    focusCardId: null,
     cycleFilter: 'all', // 'all' | 'daily' | 'weekly' | 'monthly' | 'once'
     selectedDate: today,
     historyFrom: shiftDateStr(today, -6),
@@ -50,6 +51,8 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
     busy: false,
   };
 
+  let mountedRootEl = null;
+
   function buildUrl(path, params = {}) {
     const base = getApiBase();
     const childInfo = getChildInfo();
@@ -61,6 +64,135 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
     const qStr = qs.toString();
     return `${base}${path}${qStr ? `?${qStr}` : ''}`;
   }
+
+  function buildChecklistItemsHtml(d) {
+    const allItems = d.items || [];
+    const filteredItems = allItems.filter((it) => state.cycleFilter === 'all' || it.cycle === state.cycleFilter);
+    const achievedToday = allItems.filter((it) => it.today_check?.result === 'achieved').length;
+    const isFutureDate = Boolean(d.today_date && state.selectedDate > d.today_date);
+
+    return `
+      <div class="praise-filter-row">
+        <div class="praise-chip-scroll">
+          ${[['all', '전체'], ['daily', '일간'], ['weekly', '주간'], ['monthly', '월간'], ['once', '수시']]
+            .map(
+              ([val, lbl]) => `
+                <button type="button" class="chip ${state.cycleFilter === val ? 'active' : ''}" data-action="cp-cycle" data-val="${val}">${lbl}</button>
+              `
+            )
+            .join('')}
+        </div>
+        <span class="helper-text tabular" style="white-space:nowrap;">달성 ${achievedToday} / ${allItems.length}</span>
+      </div>
+
+      ${
+        isFutureDate
+          ? `<div class="praise-warn-box">미래 날짜(${escapeHtml(state.selectedDate)})는 항목 미리보기만 가능하며, 달성 체크는 오늘 이전 날짜에 할 수 있어요.</div>`
+          : ''
+      }
+
+      ${
+        filteredItems.length === 0
+          ? `<div class="card" style="text-align:center; padding:22px;"><p class="helper-text">이 날짜·주기에 등록된 칭찬 항목이 없어요.</p></div>`
+          : `<div class="praise-card-grid ${isTablet ? 'is-tablet' : ''}">
+              ${filteredItems
+                .map((it) => {
+                  const ck = it.today_check;
+                  const isAch = ck?.result === 'achieved';
+                  const isMiss = ck?.result === 'missed';
+                  const hasBonus = it.bonus_amount > 0 || it.bonus_minutes > 0;
+                  const hasPenalty = it.penalty_amount > 0 || it.penalty_minutes > 0;
+                  const locked =
+                    isFutureDate ||
+                    (ck &&
+                      (['requested', 'settled'].includes(ck.money_status) ||
+                        ['requested', 'applied'].includes(ck.time_status)));
+                  const cardStateClass = isAch ? 'is-achieved' : isMiss ? 'is-missed' : '';
+                  const extraCnt =
+                    it.cycle === 'weekly'
+                      ? `이번 주 ${it.week_achieved_count || 0}회`
+                      : it.cycle === 'monthly'
+                        ? `이번 달 ${it.month_achieved_count || 0}회`
+                        : '';
+                  return `
+                    <article class="card praise-item-card ${cardStateClass}">
+                      <div class="praise-item-head">
+                        <div class="praise-item-meta">
+                          <span class="praise-pill is-muted">${escapeHtml(CYCLE_LABELS[it.cycle] || it.cycle)}</span>
+                          ${extraCnt ? `<span class="helper-text tabular">${escapeHtml(extraCnt)}</span>` : ''}
+                        </div>
+                        <div class="praise-item-title">${escapeHtml(it.title)}</div>
+                        ${it.description ? `<p class="helper-text" style="margin-top:2px;">${escapeHtml(it.description)}</p>` : ''}
+                        <div class="praise-pill-row">
+                          ${renderRewardPills(it.bonus_amount, it.bonus_minutes, it.penalty_amount, it.penalty_minutes)}
+                        </div>
+                      </div>
+                      <div class="praise-item-actions">
+                        <div class="praise-check-row">
+                          ${
+                            hasBonus
+                              ? `<button type="button" class="btn praise-achieve-btn ${isAch ? 'is-done' : 'btn-primary'}" data-action="cp-check" data-item-id="${it.id}" data-check-id="${ck?.id || ''}" data-result="achieved" ${locked ? 'disabled' : ''}>
+                                   ${ICONS.check}<span>${isAch ? '달성 완료!' : '달성 체크'}</span>
+                                 </button>`
+                              : ''
+                          }
+                          ${
+                            hasPenalty
+                              ? `<button type="button" class="btn praise-miss-btn ${hasBonus ? 'is-secondary' : 'is-solo'} ${isMiss ? 'is-done' : ''}" data-action="cp-check" data-item-id="${it.id}" data-check-id="${ck?.id || ''}" data-result="missed" ${locked ? 'disabled' : ''}>
+                                   ${isMiss ? '미달성됨' : '미달성'}
+                                 </button>`
+                              : ''
+                          }
+                        </div>
+                        <div class="praise-item-foot">
+                          <span class="helper-text">${it.requires_parent_confirm ? '부모 개별 확인' : '정산 시 확인'}</span>
+                          <div class="praise-pill-row" style="margin-top:0;">
+                            ${ck?.money_status && ck.money_status !== 'none' ? renderStatusBadge('금액', ck.money_status) : ''}
+                            ${ck?.time_status && ck.time_status !== 'none' ? renderStatusBadge('시간', ck.time_status) : ''}
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+                  `;
+                })
+                .join('')}
+            </div>`
+      }
+    `;
+  }
+
+  const calCtrl = createWeeklyCalendarController({
+    idPrefix: 'cp-wcal',
+    initialDate: today,
+    getTodayStr: () => state.data?.today_date || getTodayKstDateStr(),
+    onSelectDate: async (nextDate, { patchedInPlace }) => {
+      state.selectedDate = nextDate;
+      const childInfo = getChildInfo();
+      if (!childInfo?.id) return;
+      if (patchedInPlace && mountedRootEl) {
+        const checklistContainer = mountedRootEl.querySelector('#cp-checklist-body');
+        if (checklistContainer) {
+          try {
+            const pData = await apiFetch(buildUrl('/praise/state', { date: nextDate }));
+            state.data = pData;
+            state.loadedForKey = `${childInfo.id}:${nextDate}`;
+            calCtrl.setCalendarDays(pData.calendar_days || []);
+            const allItems = pData.items || [];
+            const achievedCnt = allItems.filter((it) => it.today_check?.result === 'achieved').length;
+            calCtrl.patchDom(mountedRootEl, { summaryText: `달성 ${achievedCnt} / ${allItems.length}건` });
+            checklistContainer.innerHTML = buildChecklistItemsHtml(pData);
+            checklistContainer.classList.remove('rb-panel-enter');
+            void checklistContainer.offsetWidth;
+            checklistContainer.classList.add('rb-panel-enter');
+            return;
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        }
+      }
+      await loadAll(true);
+    },
+  });
 
   async function loadAll(force = false) {
     const childInfo = getChildInfo();
@@ -76,6 +208,8 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
       state.data = pData;
       state.allowance = aData;
       state.loadedForKey = key;
+      calCtrl.setSelectedDate(pData?.selected_date || state.selectedDate);
+      calCtrl.setCalendarDays(pData?.calendar_days || []);
       if (state.section === 'history') {
         await loadHistory(false);
       }
@@ -114,6 +248,8 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
     state.allowance = null;
     state.historyRows = [];
     state.modal = null;
+    state.focusCardId = null;
+    calCtrl.setCalendarDays([]);
   }
 
   function renderPanel() {
@@ -130,7 +266,6 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
       (d.item_requests || []).filter((r) => r.status === 'pending' || r.status === 'rejected').length;
 
     const allItems = d.items || [];
-    const filteredItems = allItems.filter((it) => state.cycleFilter === 'all' || it.cycle === state.cycleFilter);
     const achievedToday = allItems.filter((it) => it.today_check?.result === 'achieved').length;
     const netAmt = Number(sum.unsettled_net_amount || 0);
     const netMin = Number(sum.unapplied_net_minutes || 0);
@@ -138,91 +273,10 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
     let sectionHtml = '';
     if (state.section === 'checklist') {
       sectionHtml = `
-        <div class="praise-date-bar card">
-          <button type="button" class="btn btn-sm" data-action="cp-shift-date" data-delta="-1">${ICONS.chevronLeft}<span>이전 날</span></button>
-          <div class="praise-date-label tabular">${escapeHtml(formatDateWithWeekday(state.selectedDate))}${state.selectedDate === d.today_date ? ' 오늘' : ''}</div>
-          <button type="button" class="btn btn-sm" data-action="cp-shift-date" data-delta="1" ${state.selectedDate >= d.today_date ? 'disabled' : ''}><span>다음 날</span>${ICONS.chevronRight}</button>
+        ${calCtrl.render({ summaryText: `달성 ${achievedToday} / ${allItems.length}건` })}
+        <div id="cp-checklist-body" class="praise-stack">
+          ${buildChecklistItemsHtml(d)}
         </div>
-
-        <div class="praise-filter-row">
-          <div class="praise-chip-scroll">
-            ${[['all', '전체'], ['daily', '일간'], ['weekly', '주간'], ['monthly', '월간'], ['once', '수시']]
-              .map(
-                ([val, lbl]) => `
-                  <button type="button" class="chip ${state.cycleFilter === val ? 'active' : ''}" data-action="cp-cycle" data-val="${val}">${lbl}</button>
-                `
-              )
-              .join('')}
-          </div>
-          <span class="helper-text tabular" style="white-space:nowrap;">달성 ${achievedToday} / ${allItems.length}</span>
-        </div>
-
-        ${
-          filteredItems.length === 0
-            ? `<div class="card" style="text-align:center; padding:22px;"><p class="helper-text">이 날짜·주기에 등록된 칭찬 항목이 없어요.</p></div>`
-            : `<div class="praise-card-grid ${isTablet ? 'is-tablet' : ''}">
-                ${filteredItems
-                  .map((it) => {
-                    const ck = it.today_check;
-                    const isAch = ck?.result === 'achieved';
-                    const isMiss = ck?.result === 'missed';
-                    const hasBonus = it.bonus_amount > 0 || it.bonus_minutes > 0;
-                    const hasPenalty = it.penalty_amount > 0 || it.penalty_minutes > 0;
-                    const locked =
-                      ck &&
-                      (['requested', 'settled'].includes(ck.money_status) ||
-                        ['requested', 'applied'].includes(ck.time_status));
-                    const cardStateClass = isAch ? 'is-achieved' : isMiss ? 'is-missed' : '';
-                    const extraCnt =
-                      it.cycle === 'weekly'
-                        ? `이번 주 ${it.week_achieved_count || 0}회`
-                        : it.cycle === 'monthly'
-                          ? `이번 달 ${it.month_achieved_count || 0}회`
-                          : '';
-                    return `
-                      <article class="card praise-item-card ${cardStateClass}">
-                        <div class="praise-item-head">
-                          <div class="praise-item-meta">
-                            <span class="praise-pill is-muted">${escapeHtml(CYCLE_LABELS[it.cycle] || it.cycle)}</span>
-                            ${extraCnt ? `<span class="helper-text tabular">${escapeHtml(extraCnt)}</span>` : ''}
-                          </div>
-                          <div class="praise-item-title">${escapeHtml(it.title)}</div>
-                          ${it.description ? `<p class="helper-text" style="margin-top:2px;">${escapeHtml(it.description)}</p>` : ''}
-                          <div class="praise-pill-row">
-                            ${renderRewardPills(it.bonus_amount, it.bonus_minutes, it.penalty_amount, it.penalty_minutes)}
-                          </div>
-                        </div>
-                        <div class="praise-item-actions">
-                          <div class="praise-check-row">
-                            ${
-                              hasBonus
-                                ? `<button type="button" class="btn praise-achieve-btn ${isAch ? 'is-done' : 'btn-primary'}" data-action="cp-check" data-item-id="${it.id}" data-check-id="${ck?.id || ''}" data-result="achieved" ${locked ? 'disabled' : ''}>
-                                     ${ICONS.check}<span>${isAch ? '달성 완료!' : '달성 체크'}</span>
-                                   </button>`
-                                : ''
-                            }
-                            ${
-                              hasPenalty
-                                ? `<button type="button" class="btn praise-miss-btn ${hasBonus ? 'is-secondary' : 'is-solo'} ${isMiss ? 'is-done' : ''}" data-action="cp-check" data-item-id="${it.id}" data-check-id="${ck?.id || ''}" data-result="missed" ${locked ? 'disabled' : ''}>
-                                     ${isMiss ? '미달성됨' : '미달성'}
-                                   </button>`
-                                : ''
-                            }
-                          </div>
-                          <div class="praise-item-foot">
-                            <span class="helper-text">${it.requires_parent_confirm ? '부모 개별 확인' : '정산 시 확인'}</span>
-                            <div class="praise-pill-row" style="margin-top:0;">
-                              ${ck?.money_status && ck.money_status !== 'none' ? renderStatusBadge('금액', ck.money_status) : ''}
-                              ${ck?.time_status && ck.time_status !== 'none' ? renderStatusBadge('시간', ck.time_status) : ''}
-                            </div>
-                          </div>
-                        </div>
-                      </article>
-                    `;
-                  })
-                  .join('')}
-              </div>`
-        }
       `;
     } else if (state.section === 'requests') {
       const reqs = d.item_requests || [];
@@ -237,8 +291,10 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                 ? `<p class="helper-text">요청한 새 항목이 없어요. 위 [+ 새 항목 요청]으로 제안할 수 있어요.</p>`
                 : reqs
                     .map(
-                      (r) => `
-                        <div class="praise-req-item ${r.status === 'rejected' ? 'is-rejected' : ''}">
+                      (r) => {
+                        const fid = `c-req-${r.id}`;
+                        return `
+                        <div class="praise-req-item ${r.status === 'rejected' ? 'is-rejected' : ''} ${state.focusCardId === fid ? 'focus-ring' : ''}" data-focus-id="${fid}">
                           <div class="praise-req-top">
                             <strong>${escapeHtml(r.title)}</strong>
                             ${renderStatusBadge('', r.status)}
@@ -250,7 +306,8 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                               : ''
                           }
                         </div>
-                      `
+                      `;
+                      }
                     )
                     .join('')
             }
@@ -262,8 +319,10 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                 ? `<p class="helper-text">아직 보낸 정산/시간 요청이 없어요.</p>`
                 : [
                     ...settles.map(
-                      (s) => `
-                        <div class="praise-req-item ${s.status === 'rejected' ? 'is-rejected' : ''}">
+                      (s) => {
+                        const fid = `c-settle-${s.id}`;
+                        return `
+                        <div class="praise-req-item ${s.status === 'rejected' ? 'is-rejected' : ''} ${state.focusCardId === fid ? 'focus-ring' : ''}" data-focus-id="${fid}">
                           <div class="praise-req-top">
                             <strong>금액 정산 (${escapeHtml(formatWonSigned(s.net_amount))})</strong>
                             ${renderStatusBadge('', s.status)}
@@ -271,11 +330,14 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                           <div class="helper-text">${escapeHtml(s.period_week_start)} 주차 · ${s.item_count}건</div>
                           ${s.status === 'rejected' && s.rejection_reason ? `<div class="praise-reject-box"><strong>반려 사유:</strong> ${escapeHtml(s.rejection_reason)}</div>` : ''}
                         </div>
-                      `
+                      `;
+                      }
                     ),
                     ...times.map(
-                      (t) => `
-                        <div class="praise-req-item ${t.status === 'rejected' ? 'is-rejected' : ''}">
+                      (t) => {
+                        const fid = `c-time-${t.id}`;
+                        return `
+                        <div class="praise-req-item ${t.status === 'rejected' ? 'is-rejected' : ''} ${state.focusCardId === fid ? 'focus-ring' : ''}" data-focus-id="${fid}">
                           <div class="praise-req-top">
                             <strong>시간 적용 (${t.net_minutes >= 0 ? '+' : ''}${t.net_minutes}분)</strong>
                             ${renderStatusBadge('', t.status)}
@@ -283,7 +345,8 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                           <div class="helper-text">대상 주차: ${escapeHtml(t.target_week_start)} · ${t.item_count}건</div>
                           ${t.status === 'rejected' && t.rejection_reason ? `<div class="praise-reject-box"><strong>반려 사유:</strong> ${escapeHtml(t.rejection_reason)}</div>` : ''}
                         </div>
-                      `
+                      `;
+                      }
                     ),
                   ].join('')
             }
@@ -594,6 +657,7 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
   }
 
   async function handleClick(btn, e) {
+    if (await calCtrl.handleClick(btn, mountedRootEl)) return true;
     const act = btn.dataset.action || '';
     if (!act.startsWith('cp-')) return false;
     if (act === 'cp-close-modal-bg' && e.target !== btn) return true;
@@ -605,6 +669,7 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
     }
     if (act === 'cp-section') {
       state.section = btn.dataset.val;
+      state.focusCardId = null;
       if (state.section === 'history') await loadHistory(false);
       getRender()();
       return true;
@@ -616,8 +681,8 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
     }
     if (act === 'cp-shift-date') {
       const next = shiftDateStr(state.selectedDate, Number(btn.dataset.delta));
-      if (state.data?.today_date && next > state.data.today_date) return true;
       state.selectedDate = next;
+      calCtrl.setSelectedDate(next);
       await loadAll(true);
       return true;
     }
@@ -640,6 +705,7 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
             method: 'DELETE',
           });
           state.data = res.state;
+          calCtrl.setCalendarDays(res.state?.calendar_days || []);
           showToast('체크를 취소했습니다.');
         } else {
           const res = await apiFetch(buildUrl('/praise/checks'), {
@@ -647,6 +713,7 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
             body: { item_id: itemId, check_date: state.selectedDate, result: desired },
           });
           state.data = res.state;
+          calCtrl.setCalendarDays(res.state?.calendar_days || []);
           showToast(desired === 'achieved' ? '달성 체크했어요!' : '미달성(벌금)으로 기록했어요.');
         }
       } catch (err) {
@@ -788,8 +855,32 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
     return false;
   }
 
+  function bindRoot(rootEl) {
+    mountedRootEl = rootEl;
+    return calCtrl.bindDragEvents(rootEl);
+  }
+
+  async function navigateTo({ section = 'checklist', date = null, focus = null } = {}) {
+    const validSections = ['checklist', 'requests', 'allowance', 'history'];
+    state.section = validSections.includes(section) ? section : 'checklist';
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      state.selectedDate = date;
+      calCtrl.setSelectedDate(date);
+    }
+    state.focusCardId = focus || null;
+    await loadAll(true);
+    if (state.focusCardId && mountedRootEl) {
+      requestAnimationFrame(() => {
+        const el = mountedRootEl?.querySelector(`[data-focus-id="${state.focusCardId}"]`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    }
+  }
+
   return {
     state,
+    bindRoot,
+    navigateTo,
     loadAll,
     resetForChildChange,
     renderPanel,

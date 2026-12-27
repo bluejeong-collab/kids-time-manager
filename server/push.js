@@ -298,6 +298,7 @@ export async function dispatchEventAlerts({
   tag = 'kids-time-alert',
   parentUrl = '/parent',
   childToken = null,
+  childQuery = '',
   webhookPayload = null,
 }) {
   logNotification(childId, eventType, title, body);
@@ -334,16 +335,21 @@ export async function dispatchEventAlerts({
   if (targetChild && childId != null) {
     const targetSubs = getTargetPushSubscriptionsForChildAlert(childId, startedTabletId);
     if (targetSubs.length > 0) {
-      const childUrl = childToken ? `/c/${childToken}` : '/';
+      const cleanChildQuery = String(childQuery || '').replace(/^\?/, '');
+      const childUrl = childToken ? `/c/${childToken}${cleanChildQuery ? `?${cleanChildQuery}` : ''}` : '/';
       tasks.push(
         Promise.allSettled(
           targetSubs.map((sub) => {
             const isTablet = sub.role === 'tablet' && sub.tablet_token;
-            const targetUrl = isTablet
-              ? sub.tablet_default_child_id === childId
-                ? `/t/${sub.tablet_token}`
-                : `/t/${sub.tablet_token}?child=${childId}`
-              : childUrl;
+            let targetUrl = childUrl;
+            if (isTablet) {
+              const params = new URLSearchParams(cleanChildQuery);
+              if (sub.tablet_default_child_id !== childId) {
+                params.set('child', String(childId));
+              }
+              const qs = params.toString();
+              targetUrl = qs ? `/t/${sub.tablet_token}?${qs}` : `/t/${sub.tablet_token}`;
+            }
             const targetTag = isTablet ? `${tag}-tablet-${sub.tablet_id}-c${childId}` : `${tag}-child-${childId}`;
             return sendWebPush(sub, {
               title,

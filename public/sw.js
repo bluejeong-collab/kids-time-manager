@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ktm-assets-v24';
+const CACHE_NAME = 'ktm-assets-v25';
 const STATIC_ASSETS = [
   '/src/styles/app.css',
   '/src/utils/dotMatrix.js',
@@ -68,7 +68,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  if (event.request.method !== 'GET' || url.pathname.startsWith('/api/')) {
+  if (url.origin !== self.location.origin || event.request.method !== 'GET' || url.pathname.startsWith('/api/')) {
     return;
   }
 

@@ -13,18 +13,42 @@
   <link rel="manifest" href="__MANIFEST_HREF__" />
   <link rel="apple-touch-icon" href="__APPLE_ICON_HREF__" />
   <link rel="icon" type="image/png" href="__APPLE_ICON_HREF__" />
-  <link rel="stylesheet" href="/src/styles/app.css?v=24" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/wanteddev/wanted-sans@v1.0.3/packages/wanted-sans/fonts/webfonts/variable/split/WantedSansVariable.min.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/sun-typeface/SUITE@2/fonts/variable/woff2/SUITE-Variable.css" />
+  <link rel="stylesheet" href="https://hangeul.pstatic.net/hangeul_static/css/nanum-square-neo.css" />
+  <link rel="stylesheet" href="/src/styles/app.css?v=25" />
   <script>
     (function(){
       try {
         var raw = localStorage.getItem('ktm_design_style') || 'liquid';
         var legacy = { linear: 'puck', fintech: 'pop' };
         var st = legacy[raw] || raw;
-        if (st !== 'liquid' && st !== 'puck' && st !== 'pop' && st !== 'dot') st = 'liquid';
+        if (st !== 'liquid' && st !== 'puck' && st !== 'pop' && st !== 'dot' && st !== 'broth') st = 'liquid';
         document.documentElement.dataset.style = st;
         var m = localStorage.getItem('ktm_color_mode') || 'system';
         var dark = m === 'dark' || (m !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        var f = localStorage.getItem('ktm_font_family') || 'pretendard';
+        var gf = (localStorage.getItem('ktm_google_font_name') || '').replace(/["'<>;{}()]/g, '').trim();
+        if (f === 'google' && gf) {
+          document.documentElement.dataset.font = 'google';
+          document.documentElement.style.setProperty('--font-google-custom', '"' + gf + '", \'Pretendard Variable\', -apple-system, BlinkMacSystemFont, sans-serif');
+          var gl = document.createElement('link');
+          gl.id = 'ktm-google-font-link';
+          gl.rel = 'stylesheet';
+          gl.href = 'https://fonts.googleapis.com/css?family=' + encodeURIComponent(gf).replace(/%20/g, '+') + ':300,400,500,600,700,800,900&display=swap';
+          document.head.appendChild(gl);
+        } else {
+          if (['pretendard', 'wanted', 'suite', 'nanumneo', 'gmarket'].indexOf(f) === -1) f = 'pretendard';
+          document.documentElement.dataset.font = f;
+        }
+        var liq = localStorage.getItem('ktm_liquid_color') || '#f59e0b';
+        if (/^#[0-9a-f]{6}$/i.test(liq)) {
+          document.documentElement.style.setProperty('--liq-base', liq);
+        }
         var a = localStorage.getItem('ktm_button_theme') || 'cobalt';
         if (/^#[0-9a-f]{6}$/i.test(a)) {
           document.documentElement.dataset.accent = 'custom';
@@ -41,7 +65,8 @@
             liquid: dark ? '#070b15' : '#dce9fc',
             puck: dark ? '#1c1f26' : '#e4e7ec',
             pop: dark ? '#151821' : '#fffbeb',
-            dot: dark ? '#171412' : '#faf2e0'
+            dot: dark ? '#171412' : '#faf2e0',
+            broth: dark ? '#120f0d' : '#ede5da'
           };
           mt.setAttribute('content', bgMap[st]);
         }
@@ -57,6 +82,6 @@
       <p>불러오는 중...</p>
     </div>
   </div>
-  <script type="module" src="/src/main.js?v=24"></script>
+  <script type="module" src="/src/main.js?v=25"></script>
 </body>
 </html>

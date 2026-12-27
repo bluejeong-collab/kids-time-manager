@@ -126,6 +126,7 @@ export async function runWeeklyRolloverIfNeeded(nowMs = Date.now(), broadcast = 
       targetParents: true,
       targetChild: false,
       tag: `weekly-reset-${currentWeekStart}`,
+      parentUrl: '/parent?mode=timer&tab=overview',
       webhookPayload: { week_start: currentWeekStart, summary: summaryLines },
     });
   }
@@ -195,6 +196,8 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
           targetParents: true,
           targetChild: true,
           tag: `session-overtime-${s.id}`,
+          parentUrl: '/parent?mode=timer&tab=overview',
+          childQuery: 'mode=timer',
           webhookPayload: {
             category: s.category,
             planned_minutes: s.planned_minutes,
@@ -225,6 +228,8 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
           targetParents: true,
           targetChild: true,
           tag: `session-overtime-${s.id}`,
+          parentUrl: '/parent?mode=timer&tab=overview',
+          childQuery: 'mode=timer',
           webhookPayload: {
             category: s.category,
             planned_minutes: s.planned_minutes,
@@ -258,6 +263,8 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
         targetParents: true,
         targetChild: true,
         tag: `session-warn5-${s.id}`,
+        parentUrl: '/parent?mode=timer&tab=overview',
+        childQuery: 'mode=timer',
         webhookPayload: {
           category: s.category,
           planned_minutes: s.planned_minutes,
@@ -288,6 +295,8 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
         targetParents: true,
         targetChild: true,
         tag: `session-warn10-${s.id}`,
+        parentUrl: '/parent?mode=timer&tab=overview',
+        childQuery: 'mode=timer',
         webhookPayload: {
           category: s.category,
           planned_minutes: s.planned_minutes,
@@ -338,6 +347,7 @@ export async function checkSunday20CarryoverNotice(nowMs = Date.now(), broadcast
       targetParents: true,
       targetChild: false,
       tag: `sunday-carryover-${currentWeek}`,
+      parentUrl: '/parent?mode=timer&tab=overview',
       webhookPayload: { week_start: currentWeek, summary: lines },
     });
     if (broadcast) broadcast(null);

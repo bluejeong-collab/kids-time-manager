@@ -3,6 +3,54 @@ export const DESIGN_STYLES = [
   { id: 'puck', badge: 'B안', label: '소프트 퍽', desc: '쿨그레이 입체 보더 · 음양각' },
   { id: 'pop', badge: 'C안', label: '네오 팝 블록', desc: '굵은 테두리 · 3D 아케이드' },
   { id: 'dot', badge: 'D안', label: '도트 매트릭스', desc: '크림 페이퍼 · LED 도트' },
+  { id: 'broth', badge: 'E안', label: '스모크 브로스', desc: '스모크 글래스 · 보글보글 육수 타이머' },
+];
+
+export const KOREAN_FONTS = [
+  {
+    id: 'pretendard',
+    label: '프리텐다드',
+    badge: '기본 · 표준',
+    desc: '깔끔하고 가독성 높은 최신 앱 표준 고딕 (Pretendard)',
+    cssFam: "'Pretendard Variable', 'Pretendard', -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', sans-serif",
+  },
+  {
+    id: 'wanted',
+    label: '원티드 산스',
+    badge: '트렌디',
+    desc: '세련된 지오메트릭 균형감의 최신 UI 산스 (Wanted Sans)',
+    cssFam: "'Wanted Sans Variable', 'Wanted Sans', 'Pretendard Variable', -apple-system, sans-serif",
+  },
+  {
+    id: 'suite',
+    label: '스위트 (SUITE)',
+    badge: '부드러움',
+    desc: '반듯하고 친근한 인터페이스 전용 산스 (SUITE)',
+    cssFam: "'SUITE Variable', 'SUITE', -apple-system, 'Apple SD Gothic Neo', sans-serif",
+  },
+  {
+    id: 'nanumneo',
+    label: '나눔스퀘어 네오',
+    badge: '모던 네오',
+    desc: '단정하고 산뜻한 네이버 네오 스퀘어 (NanumSquare Neo)',
+    cssFam: "'NanumSquareNeoVariable', 'NanumSquareNeo', 'NanumSquare Neo', -apple-system, sans-serif",
+  },
+  {
+    id: 'gmarket',
+    label: 'G마켓 산스',
+    badge: '라운드 포인트',
+    desc: '시원하고 둥근 인상의 인기 오픈 산스 (Gmarket Sans)',
+    cssFam: "'GmarketSans', 'Pretendard Variable', -apple-system, sans-serif",
+  },
+];
+
+export const LIQUID_PRESETS = [
+  { id: 'amber', label: '골든 브로스', hex: '#F59E0B' },
+  { id: 'water', label: '오션 워터', hex: '#38BDF8' },
+  { id: 'matcha', label: '에메랄드 티', hex: '#10B981' },
+  { id: 'berry', label: '로즈 에이드', hex: '#F43F5E' },
+  { id: 'grape', label: '바이올렛 소다', hex: '#8B5CF6' },
+  { id: 'yuzu', label: '유자 시트러스', hex: '#EAB308' },
 ];
 
 export const BUTTON_THEMES = [
@@ -13,9 +61,11 @@ export const BUTTON_THEMES = [
   { id: 'rose', label: '로즈 핑크', color: '#E11D48' },
 ];
 
-const STYLE_KEY = 'ktm_design_style'; // 'liquid' | 'puck' | 'pop' | 'dot'
+const STYLE_KEY = 'ktm_design_style'; // 'liquid' | 'puck' | 'pop' | 'dot' | 'broth'
 const MODE_KEY = 'ktm_color_mode'; // 'system' | 'light' | 'dark'
 const ACCENT_KEY = 'ktm_button_theme';
+const FONT_KEY = 'ktm_font_family'; // 'pretendard' | 'wanted' | 'suite' | 'nanumneo' | 'gmarket'
+const LIQUID_KEY = 'ktm_liquid_color'; // hex color for E안 Smoked Broth timer water fill
 
 const LEGACY_STYLE_MAP = {
   linear: 'puck',
@@ -34,22 +84,40 @@ export function getThemeColorMetaValue(styleId, resolvedTheme) {
     if (normalized === 'puck') return '#1c1f26';
     if (normalized === 'pop') return '#151821';
     if (normalized === 'dot') return '#171412';
+    if (normalized === 'broth') return '#120f0d';
     return '#070b15';
   }
   if (normalized === 'puck') return '#e4e7ec';
   if (normalized === 'pop') return '#fffbeb';
   if (normalized === 'dot') return '#faf2e0';
+  if (normalized === 'broth') return '#ede5da';
   return '#dce9fc';
 }
 
+function safeStorageGet(key) {
+  try {
+    return globalThis.localStorage?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key, val) {
+  try {
+    globalThis.localStorage?.setItem(key, val);
+  } catch {
+    // Ignore storage quota or restricted-context errors
+  }
+}
+
 export function getDesignStylePreference() {
-  const raw = localStorage.getItem(STYLE_KEY);
+  const raw = safeStorageGet(STYLE_KEY);
   return normalizeDesignStyle(raw);
 }
 
 export function applyDesignStyle(styleId = getDesignStylePreference()) {
   const valid = normalizeDesignStyle(styleId);
-  localStorage.setItem(STYLE_KEY, valid);
+  safeStorageSet(STYLE_KEY, valid);
   document.documentElement.dataset.style = valid;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta && !document.body?.classList?.contains('is-overtime-screen')) {
@@ -311,7 +379,7 @@ export function updateAccentPickerDom(containerEl, accentVal) {
 }
 
 export function getColorModePreference() {
-  const val = localStorage.getItem(MODE_KEY);
+  const val = safeStorageGet(MODE_KEY);
   return ['system', 'light', 'dark'].includes(val) ? val : 'system';
 }
 
@@ -323,7 +391,7 @@ export function getResolvedColorScheme() {
 
 export function applyColorMode(pref = getColorModePreference()) {
   if (['system', 'light', 'dark'].includes(pref)) {
-    localStorage.setItem(MODE_KEY, pref);
+    safeStorageSet(MODE_KEY, pref);
   }
   const resolved =
     pref === 'light' || pref === 'dark'
@@ -347,13 +415,13 @@ export function toggleQuickDarkLight() {
 }
 
 export function getButtonThemePreference() {
-  const val = localStorage.getItem(ACCENT_KEY);
+  const val = safeStorageGet(ACCENT_KEY);
   return normalizeAccentColor(val);
 }
 
 export function applyButtonTheme(themeId = getButtonThemePreference()) {
   const valid = normalizeAccentColor(themeId);
-  localStorage.setItem(ACCENT_KEY, valid);
+  safeStorageSet(ACCENT_KEY, valid);
   const rootEl = document.documentElement;
   if (BUTTON_THEMES.some((t) => t.id === valid)) {
     rootEl.dataset.accent = valid;
@@ -370,10 +438,378 @@ export function applyButtonTheme(themeId = getButtonThemePreference()) {
   return valid;
 }
 
+const GOOGLE_FONT_KEY = 'ktm_google_font_name';
+
+const GOOGLE_KO_FONT_ALIASES = {
+  notosanskr: 'Noto Sans KR',
+  노토산스: 'Noto Sans KR',
+  노토산스kr: 'Noto Sans KR',
+  본고딕: 'Noto Sans KR',
+  notoserifkr: 'Noto Serif KR',
+  노토세리프: 'Noto Serif KR',
+  본명조: 'Noto Serif KR',
+  ibmplexsanskr: 'IBM Plex Sans KR',
+  아이비엠플렉스산스: 'IBM Plex Sans KR',
+  gowundodum: 'Gowun Dodum',
+  고운돋움: 'Gowun Dodum',
+  gowunbatang: 'Gowun Batang',
+  고운바탕: 'Gowun Batang',
+  gothica1: 'Gothic A1',
+  고딕a1: 'Gothic A1',
+  nanumgothic: 'Nanum Gothic',
+  나눔고딕: 'Nanum Gothic',
+  nanummyeongjo: 'Nanum Myeongjo',
+  나눔명조: 'Nanum Myeongjo',
+  nanumgothiccoding: 'Nanum Gothic Coding',
+  나눔고딕코딩: 'Nanum Gothic Coding',
+  nanumpenscript: 'Nanum Pen Script',
+  나눔펜: 'Nanum Pen Script',
+  나눔손글씨펜: 'Nanum Pen Script',
+  nanumbrushscript: 'Nanum Brush Script',
+  나눔붓: 'Nanum Brush Script',
+  나눔손글씨붓: 'Nanum Brush Script',
+  jua: 'Jua',
+  주아: 'Jua',
+  배달의민족주아: 'Jua',
+  dohyeon: 'Do Hyeon',
+  도현: 'Do Hyeon',
+  배달의민족도현: 'Do Hyeon',
+  yeonsung: 'Yeon Sung',
+  연성: 'Yeon Sung',
+  배달의민족연성: 'Yeon Sung',
+  kiranghaerang: 'Kirang Haerang',
+  기랑해랑: 'Kirang Haerang',
+  blackhansans: 'Black Han Sans',
+  검은고딕: 'Black Han Sans',
+  hahmlet: 'Hahmlet',
+  함렛: 'Hahmlet',
+  orbit: 'Orbit',
+  오빗: 'Orbit',
+  bagelfatone: 'Bagel Fat One',
+  베이글팻원: 'Bagel Fat One',
+  gasoekone: 'Gasoek One',
+  가석원: 'Gasoek One',
+  diphylleia: 'Diphylleia',
+  디필레이아: 'Diphylleia',
+  grandifloraone: 'Grandiflora One',
+  그란디플로라원: 'Grandiflora One',
+  moiraione: 'Moirai One',
+  모이라이원: 'Moirai One',
+  sunflower: 'Sunflower',
+  해바라기: 'Sunflower',
+  gaegu: 'Gaegu',
+  개구쟁이: 'Gaegu',
+  himelody: 'Hi Melody',
+  하이멜로디: 'Hi Melody',
+  gamjaflower: 'Gamja Flower',
+  감자꽃: 'Gamja Flower',
+  poorstory: 'Poor Story',
+  푸어스토리: 'Poor Story',
+  cutefont: 'Cute Font',
+  큐트폰트: 'Cute Font',
+  stylish: 'Stylish',
+  스타일리시: 'Stylish',
+  songmyung: 'Song Myung',
+  송명: 'Song Myung',
+  gugi: 'Gugi',
+  구기: 'Gugi',
+  dokdo: 'Dokdo',
+  독도: 'Dokdo',
+  eastseadokdo: 'East Sea Dokdo',
+  동해독도: 'East Sea Dokdo',
+  singleday: 'Single Day',
+  싱글데이: 'Single Day',
+  blackandwhitepicture: 'Black And White Picture',
+  흑백사진: 'Black And White Picture',
+  '42dotsans': '42dot Sans',
+  포티투닷산스: '42dot Sans',
+};
+
+const UPPER_ACRONYMS = new Set(['kr', 'jp', 'tc', 'sc', 'hk', 'ibm', 'dm', 'pt']);
+
+export function parseGoogleFontFamilyInput(rawInput) {
+  let s = String(rawInput || '').trim();
+  if (!s) return '';
+  const urlMatch = s.match(/family=([^&:;"'<>]+)/i);
+  if (urlMatch && urlMatch[1]) {
+    try {
+      s = decodeURIComponent(urlMatch[1].replace(/\+/g, ' ')).split(':')[0];
+    } catch {
+      s = urlMatch[1].replace(/\+/g, ' ').split(':')[0];
+    }
+  }
+  s = s.replace(/["'<>;{}()]/g, '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+
+  const compactKey = s.toLowerCase().replace(/[\s_-]+/g, '');
+  if (GOOGLE_KO_FONT_ALIASES[compactKey]) {
+    return GOOGLE_KO_FONT_ALIASES[compactKey];
+  }
+
+  // If typed in all-lowercase ASCII, normalize words to Title Case / acronyms so Google Fonts CSS matches
+  if (/^[a-z0-9\s-]+$/.test(s)) {
+    s = s
+      .split(' ')
+      .map((w) => {
+        if (!w) return w;
+        if (UPPER_ACRONYMS.has(w)) return w.toUpperCase();
+        return w.charAt(0).toUpperCase() + w.slice(1);
+      })
+      .join(' ');
+  }
+  return s;
+}
+
+export function getGoogleFontName() {
+  return parseGoogleFontFamilyInput(safeStorageGet(GOOGLE_FONT_KEY) || '');
+}
+
+function buildGoogleFontHref(familyName) {
+  return `https://fonts.googleapis.com/css?family=${encodeURIComponent(familyName).replace(/%20/g, '+')}:300,400,500,600,700,800,900&display=swap`;
+}
+
+export function loadGoogleFontStylesheet(familyName) {
+  return new Promise((resolve) => {
+    if (typeof document === 'undefined' || !familyName) {
+      resolve({ ok: false, family: familyName });
+      return;
+    }
+    const href = buildGoogleFontHref(familyName);
+    let link = document.getElementById('ktm-google-font-link');
+    if (link && link.getAttribute('href') === href && link.dataset.loaded === '1') {
+      resolve({ ok: true, family: familyName });
+      return;
+    }
+    if (!link) {
+      link = document.createElement('link');
+      link.id = 'ktm-google-font-link';
+      link.rel = 'stylesheet';
+      document.head.appendChild(link);
+    }
+    link.dataset.loaded = '0';
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      link.dataset.loaded = ok ? '1' : '0';
+      resolve({ ok, family: familyName });
+    };
+    const timer = setTimeout(() => finish(true), 5000);
+    link.onload = () => {
+      clearTimeout(timer);
+      finish(true);
+    };
+    link.onerror = () => {
+      clearTimeout(timer);
+      finish(false);
+    };
+    link.setAttribute('href', href);
+  });
+}
+
+export async function applyGoogleFontPreference(rawInput) {
+  const family = parseGoogleFontFamilyInput(rawInput);
+  if (!family) {
+    return { ok: false, family: '', error: '적용할 구글 폰트 이름을 입력해 주세요.' };
+  }
+  const prevHref = document.getElementById('ktm-google-font-link')?.getAttribute('href') || '';
+  const prevLoaded = document.getElementById('ktm-google-font-link')?.dataset?.loaded || '0';
+  const loaded = await loadGoogleFontStylesheet(family);
+  if (!loaded.ok) {
+    const link = document.getElementById('ktm-google-font-link');
+    if (link && prevHref) {
+      link.setAttribute('href', prevHref);
+      link.dataset.loaded = prevLoaded;
+    }
+    return {
+      ok: false,
+      family,
+      error: `구글 폰트 '${family}'을(를) 불러오지 못했습니다. 정확한 폰트명(예: Gowun Dodum, Noto Sans KR, Jua)을 확인해 주세요.`,
+    };
+  }
+  safeStorageSet(GOOGLE_FONT_KEY, family);
+  safeStorageSet(FONT_KEY, 'google');
+  document.documentElement.dataset.font = 'google';
+  document.documentElement.style.setProperty(
+    '--font-google-custom',
+    `"${family}", 'Pretendard Variable', -apple-system, BlinkMacSystemFont, sans-serif`
+  );
+  return { ok: true, family };
+}
+
+export function normalizeFontPreference(val, customGoogleName = getGoogleFontName()) {
+  const clean = String(val || '').trim().toLowerCase();
+  if (clean === 'google' && customGoogleName) return 'google';
+  return KOREAN_FONTS.some((f) => f.id === clean) ? clean : 'pretendard';
+}
+
+export function getFontPreference() {
+  return normalizeFontPreference(safeStorageGet(FONT_KEY));
+}
+
+export function applyFontPreference(fontId = getFontPreference()) {
+  const valid = normalizeFontPreference(fontId);
+  if (valid === 'google') {
+    const gf = getGoogleFontName();
+    if (gf) {
+      safeStorageSet(FONT_KEY, 'google');
+      document.documentElement.dataset.font = 'google';
+      document.documentElement.style.setProperty(
+        '--font-google-custom',
+        `"${gf}", 'Pretendard Variable', -apple-system, BlinkMacSystemFont, sans-serif`
+      );
+      loadGoogleFontStylesheet(gf);
+      return 'google';
+    }
+  }
+  const fallback = KOREAN_FONTS.some((f) => f.id === valid) ? valid : 'pretendard';
+  safeStorageSet(FONT_KEY, fallback);
+  document.documentElement.dataset.font = fallback;
+  document.documentElement.style.removeProperty('--font-google-custom');
+  return fallback;
+}
+
+export function renderFontFamilyPicker(curFont = getFontPreference(), customGoogleName = getGoogleFontName()) {
+  const savedGoogleName = parseGoogleFontFamilyInput(customGoogleName);
+  const activeId = normalizeFontPreference(curFont, savedGoogleName);
+  const isGoogleActive = activeId === 'google' && Boolean(savedGoogleName);
+  return `
+    <div class="font-picker-stack">
+      <div class="font-name-grid" role="group" aria-label="기본 제공 한글 글꼴 선택">
+        ${KOREAN_FONTS.map((f) => {
+          const isActive = activeId === f.id;
+          return `
+            <button
+              type="button"
+              class="font-name-btn ${isActive ? 'active' : ''}"
+              data-action="set-font-family"
+              data-val="${escapeAttr(f.id)}"
+              style="font-family: ${escapeAttr(f.cssFam)};"
+              aria-pressed="${isActive ? 'true' : 'false'}"
+            >${escapeAttr(f.label)}</button>
+          `;
+        }).join('')}
+      </div>
+      <div class="google-font-box ${isGoogleActive ? 'is-active' : ''}">
+        <div class="google-font-input-row">
+          <input
+            type="text"
+            class="input"
+            data-google-font-input="true"
+            placeholder="구글 폰트 이름 입력 (예: Gowun Dodum, Noto Sans KR, Jua)"
+            value="${escapeAttr(savedGoogleName)}"
+            aria-label="구글 폰트 이름 입력"
+          />
+          <button type="button" class="btn btn-sm btn-primary" data-action="apply-google-font" style="flex-shrink:0;">
+            적용
+          </button>
+        </div>
+        <div class="google-font-status">
+          ${
+            isGoogleActive
+              ? `✓ 구글 폰트 적용 중: <strong>${escapeAttr(savedGoogleName)}</strong>`
+              : 'Google Fonts 폰트명(영문 또는 한글 별칭)을 입력해 바로 적용할 수 있습니다.'
+          }
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function normalizeLiquidColor(val) {
+  const raw = String(val || '').trim().toLowerCase();
+  if (/^#[0-9a-f]{3}$/i.test(raw)) {
+    return `#${raw[1]}${raw[1]}${raw[2]}${raw[2]}${raw[3]}${raw[3]}`;
+  }
+  if (/^#[0-9a-f]{6}$/i.test(raw)) {
+    return raw;
+  }
+  const preset = LIQUID_PRESETS.find((p) => p.id === raw);
+  return preset ? preset.hex.toLowerCase() : '#f59e0b';
+}
+
+export function getLiquidColorPreference() {
+  return normalizeLiquidColor(safeStorageGet(LIQUID_KEY));
+}
+
+export function getLiquidColorMeta(val = getLiquidColorPreference()) {
+  const hex = normalizeLiquidColor(val);
+  const preset = LIQUID_PRESETS.find((p) => p.hex.toLowerCase() === hex);
+  return preset
+    ? { id: preset.id, label: preset.label, hex: hex.toUpperCase() }
+    : { id: 'custom', label: '사용자 지정 물 색상', hex: hex.toUpperCase() };
+}
+
+export function applyLiquidColor(val = getLiquidColorPreference()) {
+  const hex = normalizeLiquidColor(val);
+  safeStorageSet(LIQUID_KEY, hex);
+  document.documentElement.style.setProperty('--liq-base', hex);
+  return hex;
+}
+
+export function renderBrothLiquidColorPicker(curVal = getLiquidColorPreference()) {
+  const hex = normalizeLiquidColor(curVal);
+  const meta = getLiquidColorMeta(hex);
+  return `
+    <div class="liquid-picker-wrap">
+      <label class="accent-wheel-card">
+        <span class="accent-wheel-swatch" data-liquid-preview-dot style="background:${escapeAttr(hex)};"></span>
+        <span class="accent-wheel-meta">
+          <strong class="accent-wheel-title" data-liquid-preview-label>${escapeAttr(meta.label)}</strong>
+          <span class="accent-wheel-hex tabular" data-liquid-preview-hex>${escapeAttr(meta.hex)} · 브로스 타이머 물 색상 직접 선택</span>
+        </span>
+        <span class="accent-wheel-cta">물 색상표</span>
+        <input
+          type="color"
+          class="accent-native-input"
+          data-liquid-input="true"
+          value="${escapeAttr(hex)}"
+          aria-label="타이머 물 색상 직접 선택"
+        />
+      </label>
+      <div class="liquid-preset-row" role="group" aria-label="추천 타이머 물 색상">
+        ${LIQUID_PRESETS.map((p) => {
+          const isSelected = hex === p.hex.toLowerCase();
+          return `
+            <button
+              type="button"
+              class="chip liquid-preset-chip ${isSelected ? 'active' : ''}"
+              data-action="set-liquid-color"
+              data-val="${escapeAttr(p.hex.toLowerCase())}"
+            >
+              <span class="liquid-preset-dot" style="background:${escapeAttr(p.hex)};"></span>
+              <span>${escapeAttr(p.label)}</span>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
+export function updateBrothLiquidPickerDom(containerEl, val) {
+  if (!containerEl) return;
+  const hex = normalizeLiquidColor(val);
+  const meta = getLiquidColorMeta(hex);
+  const dot = containerEl.querySelector('[data-liquid-preview-dot]');
+  const label = containerEl.querySelector('[data-liquid-preview-label]');
+  const hexEl = containerEl.querySelector('[data-liquid-preview-hex]');
+  const input = containerEl.querySelector('[data-liquid-input]');
+  if (dot) dot.style.background = hex;
+  if (label) label.textContent = meta.label;
+  if (hexEl) hexEl.textContent = `${meta.hex} · 브로스 타이머 물 색상 직접 선택`;
+  if (input && input.value.toLowerCase() !== hex) input.value = hex;
+  containerEl.querySelectorAll('[data-action="set-liquid-color"]').forEach((chip) => {
+    chip.classList.toggle('active', String(chip.dataset.val || '').toLowerCase() === hex);
+  });
+}
+
 export function initTheme() {
   applyDesignStyle(getDesignStylePreference());
   applyColorMode(getColorModePreference());
   applyButtonTheme(getButtonThemePreference());
+  applyFontPreference(getFontPreference());
+  applyLiquidColor(getLiquidColorPreference());
 
   window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', () => {
     if (getColorModePreference() === 'system') {

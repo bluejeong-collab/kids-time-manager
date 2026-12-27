@@ -27,6 +27,7 @@ import {
 import { showToast } from '../components/toast.js';
 import {
   DESIGN_STYLES,
+  KOREAN_FONTS,
   applyDesignStyle,
   applyButtonTheme,
   applyColorMode,
@@ -39,8 +40,23 @@ import {
   getAccentDisplayMeta,
   renderAccentColorPicker,
   updateAccentPickerDom,
+  getFontPreference,
+  applyFontPreference,
+  applyGoogleFontPreference,
+  renderFontFamilyPicker,
+  getLiquidColorPreference,
+  getLiquidColorMeta,
+  applyLiquidColor,
+  renderBrothLiquidColorPicker,
+  updateBrothLiquidPickerDom,
 } from '../utils/theme.js';
 import { renderDotClockMarkup, updateDotClockBoard } from '../utils/dotMatrix.js';
+import {
+  isBrothStyleActive,
+  renderBrothActiveVessel,
+  renderBrothHeaderMiniPill,
+  updateBrothLiveDom,
+} from '../utils/brothTimer.js';
 import { ICONS } from '../utils/icons.js';
 import { createParentPraiseController } from './parentPraiseView.js';
 
@@ -54,7 +70,16 @@ export function mountParentView(root) {
     overview: null,
     serverOffsetMs: 0,
     sseConnected: false,
-    activeTab: 'overview', // 'overview' | 'praise' | 'records' | 'settings'
+    appMode: 'timer', // 'timer' | 'praise'
+    prevModeIdx: 0,
+    timerTab: 'overview', // 'overview' | 'records' | 'notifications' | 'settings'
+    notifPaged: null,
+    notifPage: 1,
+    notifChildFilter: 'all',
+    notifLoading: false,
+    brothFoldedByChild: {},
+    brothUnfoldedChildId: null,
+    pendingDeepLinkUrl: window.location.search ? `${window.location.pathname}${window.location.search}` : null,
     settingsSubTab: (() => {
       try {
         const saved = sessionStorage.getItem('ktm_settings_subtab');
@@ -93,6 +118,7 @@ export function mountParentView(root) {
     getRender: () => render,
     onReloadOverview: () => loadOverview(),
   });
+  const unbindPraiseDrag = praiseCtrl.bindRoot(root);
 
   function setSettingsSubTab(subtab) {
     const valid = ['alerts', 'ha', 'devices', 'security', 'display'];
@@ -164,6 +190,83 @@ export function mountParentView(root) {
     }
   }
 
+  async function loadNotificationsPage(page = ui.notifPage, doRender = true) {
+    ui.notifLoading = true;
+    try {
+      const qs = new URLSearchParams({
+        page: String(Math.max(1, Number(page || 1))),
+        limit: '10',
+      });
+      if (ui.notifChildFilter && ui.notifChildFilter !== 'all') {
+        qs.set('child_id', String(ui.notifChildFilter));
+      }
+      const res = await apiFetch(`/api/parent/notifications?${qs.toString()}`);
+      ui.notifPaged = res;
+      ui.notifPage = res.page || 1;
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      ui.notifLoading = false;
+      if (doRender) render();
+    }
+  }
+
+  async function applyDeepLinkUrl(urlStr) {
+    if (!urlStr) return;
+    let parsed;
+    try {
+      parsed = new URL(urlStr, window.location.origin);
+    } catch {
+      return;
+    }
+    const params = parsed.searchParams;
+    const mode = params.get('mode');
+    const tab = params.get('tab');
+    const subtab = params.get('subtab');
+    const filter = params.get('filter');
+    const focus = params.get('focus');
+    const date = params.get('date');
+    if (!mode && !tab && !filter && !focus) return;
+
+    try {
+      window.history.replaceState({}, '', '/parent');
+    } catch {
+      // ignore history errors
+    }
+
+    if (!ui.auth?.authenticated) {
+      ui.pendingDeepLinkUrl = urlStr;
+      return;
+    }
+
+    ui.modal = null;
+    ui.animateSection = true;
+
+    if (mode === 'praise' || tab === 'praise') {
+      ui.appMode = 'praise';
+      const targetPraiseTab = !tab || tab === 'praise' ? 'inbox' : tab;
+      await praiseCtrl.navigateTo({
+        tab: targetPraiseTab,
+        filter,
+        focus,
+        date,
+      });
+      render();
+      return;
+    }
+
+    ui.appMode = 'timer';
+    const validTimerTabs = ['overview', 'records', 'notifications', 'settings'];
+    ui.timerTab = validTimerTabs.includes(tab) ? tab : 'overview';
+    if (ui.timerTab === 'settings' && subtab) {
+      setSettingsSubTab(subtab);
+    }
+    if (ui.timerTab === 'notifications') {
+      await loadNotificationsPage(1, false);
+    }
+    render();
+  }
+
   async function refreshAuthAndData() {
     try {
       const auth = await apiFetch('/api/parent/auth/status');
@@ -184,6 +287,11 @@ export function mountParentView(root) {
       const data = await apiFetch('/api/parent/overview');
       ui.overview = data;
       ui.serverOffsetMs = (data.server_now_ms || Date.now()) - Date.now();
+      if (ui.notifChildFilter === 'all' && ui.notifPage === 1 && data.notifications_paged) {
+        ui.notifPaged = data.notifications_paged;
+      } else if (ui.appMode === 'timer' && ui.timerTab === 'notifications') {
+        await loadNotificationsPage(ui.notifPage, false);
+      }
       const parentHashes = (data.push_devices || [])
         .filter((d) => d.role === 'parent' && (!d.actor_name || d.actor_name === ui.auth.actor))
         .map((d) => d.endpoint_hash)
@@ -191,6 +299,12 @@ export function mountParentView(root) {
       ui.pushStatus = await getCurrentPushStatus(parentHashes);
       if (ui.weekMode === 'previous') {
         await loadPreviousWeeks();
+      }
+      if (ui.pendingDeepLinkUrl) {
+        const deepUrl = ui.pendingDeepLinkUrl;
+        ui.pendingDeepLinkUrl = null;
+        await applyDeepLinkUrl(deepUrl);
+        return;
       }
       render();
     } catch (err) {
@@ -227,7 +341,7 @@ export function mountParentView(root) {
     });
     eventSource.addEventListener('update', () => {
       loadOverview();
-      if (ui.activeTab === 'praise') praiseCtrl.refreshIfVisible();
+      if (ui.appMode === 'praise') praiseCtrl.refreshIfVisible();
     });
     eventSource.onerror = () => {
       ui.sseConnected = false;
@@ -288,7 +402,8 @@ export function mountParentView(root) {
   }
 
   function tickLiveTimers() {
-    if (!ui.auth?.authenticated || !ui.overview || ui.weekMode !== 'current') return;
+    if (!ui.auth?.authenticated || !ui.overview) return;
+    const brothOn = isBrothStyleActive();
 
     let phaseChanged = false;
     for (const snap of ui.overview.children) {
@@ -298,6 +413,26 @@ export function mountParentView(root) {
         phaseChanged = true;
       }
       lastPhaseMap[cid] = m.alertPhase;
+
+      if (brothOn && snap.active_session) {
+        if (ui.brothFoldedByChild[cid]) {
+          updateBrothLiveDom(root, {
+            idPrefix: `p-broth-mini-${cid}`,
+            session: snap.active_session,
+            metrics: m,
+            isMini: true,
+          });
+        } else if (ui.appMode === 'timer' && ui.timerTab === 'overview' && ui.weekMode === 'current') {
+          updateBrothLiveDom(root, {
+            idPrefix: `p-broth-${cid}`,
+            session: snap.active_session,
+            metrics: m,
+            isMini: false,
+          });
+        }
+      }
+
+      if (ui.weekMode !== 'current') continue;
 
       const setEl = (key, text) => {
         const el = root.querySelector(`[data-parent-live="${cid}-${key}"]`);
@@ -346,7 +481,7 @@ export function mountParentView(root) {
       }
     }
 
-    if (phaseChanged && !ui.modal && ui.activeTab === 'overview') {
+    if (phaseChanged && !ui.modal && ui.appMode === 'timer' && ui.timerTab === 'overview') {
       render();
     }
   }
@@ -558,7 +693,18 @@ export function mountParentView(root) {
         ? `<span class="badge badge-neutral" style="padding:2px 7px; font-size:11px;">${ICONS.tablet}<span>${escapeHtml(s.started_device_label)}</span></span>`
         : '';
 
-      if (isOver) {
+      if (isBrothStyleActive()) {
+        runningBox = ui.brothFoldedByChild[cid]
+          ? ''
+          : renderBrothActiveVessel({
+              idPrefix: `p-broth-${cid}`,
+              childName: child.name,
+              session: s,
+              metrics: m,
+              justUnfolded: ui.brothUnfoldedChildId === cid,
+              isParent: true,
+            });
+      } else if (isOver) {
         runningBox = `
           <div style="background:var(--danger-soft); border:1.5px solid var(--danger-border); border-radius:14px; padding:12px; margin-bottom:12px;">
             <div class="flex-between" style="flex-wrap:wrap; gap:6px;">
@@ -933,10 +1079,6 @@ export function mountParentView(root) {
     const totalUsedSec = allItems.reduce((acc, i) => acc + i.usedSeconds, 0);
     const totalAdjMin = allItems.reduce((acc, i) => acc + i.adjustMinutes, 0);
 
-    const notifs = ui.overview.notifications.filter(
-      (n) => filter === 'all' || n.child_id === null || n.child_id === Number(filter)
-    );
-
     const badgeClsForTone = (tone) =>
       tone === 'danger' ? 'badge-danger' : tone === 'warn' ? 'badge-warn' : tone === 'ok' ? 'badge-ok' : 'badge-accent';
 
@@ -1102,78 +1244,122 @@ export function mountParentView(root) {
     }
 
     return `
-      <div class="records-toolbar">
-        <div class="chip-row" style="margin:0;">
-          <button type="button" class="chip ${filter === 'all' ? 'active' : ''}" data-action="filter-records" data-val="all">전체</button>
-          ${ui.overview.children
-            .map(
-              (s) => `
-            <button type="button" class="chip ${Number(filter) === s.child.id ? 'active' : ''}" data-action="filter-records" data-val="${s.child.id}">
-              ${escapeHtml(s.child.name)}
+      <div class="${ui.animateSection ? 'rb-panel-enter' : ''}">
+        <div class="records-toolbar">
+          <div class="chip-row" style="margin:0;">
+            <button type="button" class="chip ${filter === 'all' ? 'active' : ''}" data-action="filter-records" data-val="all">전체</button>
+            ${ui.overview.children
+              .map(
+                (s) => `
+              <button type="button" class="chip ${Number(filter) === s.child.id ? 'active' : ''}" data-action="filter-records" data-val="${s.child.id}">
+                ${escapeHtml(s.child.name)}
+              </button>
+            `
+              )
+              .join('')}
+          </div>
+
+          <div class="seg-switch" role="group" aria-label="기록 보기 방식">
+            <button type="button" class="seg-switch-btn ${viewMode === 'table' ? 'active' : ''}" data-action="switch-records-view" data-val="table">
+              ${ICONS.table}<span>전체 표</span>
             </button>
-          `
-            )
-            .join('')}
+            <button type="button" class="seg-switch-btn ${viewMode === 'grouped' ? 'active' : ''}" data-action="switch-records-view" data-val="grouped">
+              ${ICONS.calendar}<span>날짜별 요약</span>
+            </button>
+          </div>
         </div>
 
-        <div class="seg-switch" role="group" aria-label="기록 보기 방식">
-          <button type="button" class="seg-switch-btn ${viewMode === 'table' ? 'active' : ''}" data-action="switch-records-view" data-val="table">
-            ${ICONS.table}<span>전체 표</span>
-          </button>
-          <button type="button" class="seg-switch-btn ${viewMode === 'grouped' ? 'active' : ''}" data-action="switch-records-view" data-val="grouped">
-            ${ICONS.calendar}<span>날짜별 요약</span>
-          </button>
+        <div class="chip-row" style="margin-bottom: 12px;">
+          <button type="button" class="chip ${typeFilter === 'all' ? 'active' : ''}" data-action="filter-records-type" data-val="all">모든 내역</button>
+          <button type="button" class="chip ${typeFilter === 'session' ? 'active' : ''}" data-action="filter-records-type" data-val="session">${ICONS.gamepad}<span>사용 기록만</span></button>
+          <button type="button" class="chip ${typeFilter === 'adjust' ? 'active' : ''}" data-action="filter-records-type" data-val="adjust">${ICONS.sliders}<span>가감 · 공휴일만</span></button>
         </div>
+
+        <div class="records-kpi-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
+          <div class="records-kpi-card">
+            <div class="records-kpi-label">총 사용</div>
+            <div class="records-kpi-val tabular">${sessionCount}회 · ${formatSecondsSummary(totalUsedSec)}</div>
+          </div>
+          <div class="records-kpi-card">
+            <div class="records-kpi-label">가감 · 공휴일</div>
+            <div class="records-kpi-val tabular">${totalAdjMin > 0 ? '+' : ''}${totalAdjMin}분</div>
+          </div>
+        </div>
+
+        ${bodyHtml}
       </div>
+    `;
+  }
 
-      <div class="chip-row" style="margin-bottom: 12px;">
-        <button type="button" class="chip ${typeFilter === 'all' ? 'active' : ''}" data-action="filter-records-type" data-val="all">모든 내역</button>
-        <button type="button" class="chip ${typeFilter === 'session' ? 'active' : ''}" data-action="filter-records-type" data-val="session">${ICONS.gamepad}<span>사용 기록만</span></button>
-        <button type="button" class="chip ${typeFilter === 'adjust' ? 'active' : ''}" data-action="filter-records-type" data-val="adjust">${ICONS.sliders}<span>가감 · 공휴일만</span></button>
-      </div>
+  function renderNotificationsTab() {
+    const paged = ui.notifPaged || ui.overview.notifications_paged || {
+      rows: (ui.overview.notifications || []).slice(0, 10),
+      total: (ui.overview.notifications || []).length,
+      page: 1,
+      limit: 10,
+      total_pages: Math.max(1, Math.ceil(((ui.overview.notifications || []).length || 1) / 10)),
+    };
+    const rows = paged.rows || [];
+    const page = Number(paged.page || 1);
+    const total = Number(paged.total || 0);
+    const totalPages = Math.max(1, Number(paged.total_pages || 1));
+    const filter = ui.notifChildFilter || 'all';
 
-      <div class="records-kpi-grid">
-        <div class="records-kpi-card">
-          <div class="records-kpi-label">총 사용</div>
-          <div class="records-kpi-val tabular">${sessionCount}회 · ${formatSecondsSummary(totalUsedSec)}</div>
-        </div>
-        <div class="records-kpi-card">
-          <div class="records-kpi-label">가감 · 공휴일</div>
-          <div class="records-kpi-val tabular">${totalAdjMin > 0 ? '+' : ''}${totalAdjMin}분</div>
-        </div>
-        <div class="records-kpi-card">
-          <div class="records-kpi-label">실시간 알림</div>
-          <div class="records-kpi-val tabular">${notifs.length}건</div>
-        </div>
-      </div>
-
-      ${bodyHtml}
-
-      <section class="card records-card">
-        <div class="records-card-head">
-          <strong style="font-size: 14.5px; display:inline-flex; align-items:center; gap:6px;">${ICONS.bell}<span>실시간 알림 발송 기록</span></strong>
-          <span class="helper-text" style="margin:0;">최근 ${notifs.length}건</span>
-        </div>
-        ${
-          notifs.length === 0
-            ? '<div class="empty-state" style="border:none; border-radius:0;">알림 기록이 없습니다.</div>'
-            : `<div>
-                ${notifs
-                  .map(
-                    (n) => `
-                  <div class="rec-day-row">
-                    <div style="min-width:0; flex:1;">
-                      <div style="font-size:13.5px; font-weight:750;">${escapeHtml(n.title)}</div>
-                      <div class="list-item-desc">${escapeHtml(n.body)}</div>
-                    </div>
-                    <div class="tabular" style="font-size:11.5px; color:var(--ink-muted); white-space:nowrap;">${formatKstDateTime(n.created_at)}</div>
-                  </div>
+    return `
+      <div class="${ui.animateSection ? 'rb-panel-enter' : ''}">
+        <div class="records-toolbar" style="margin-bottom: 12px;">
+          <div class="chip-row" style="margin:0;">
+            <button type="button" class="chip ${filter === 'all' ? 'active' : ''}" data-action="filter-notifs" data-val="all">전체</button>
+            ${ui.overview.children
+              .map(
+                (s) => `
+                  <button type="button" class="chip ${String(filter) === String(s.child.id) ? 'active' : ''}" data-action="filter-notifs" data-val="${s.child.id}">
+                    ${escapeHtml(s.child.name)}
+                  </button>
                 `
-                  )
-                  .join('')}
-              </div>`
-        }
-      </section>
+              )
+              .join('')}
+          </div>
+          <span class="helper-text tabular" style="margin:0;">페이지당 10건 · 총 ${total}건</span>
+        </div>
+
+        <section class="card records-card">
+          <div class="records-card-head">
+            <strong style="font-size: 14.5px; display:inline-flex; align-items:center; gap:6px;">${ICONS.bell}<span>실시간 알림 발송 기록</span></strong>
+            <span class="helper-text tabular" style="margin:0;">${page} / ${totalPages} 페이지</span>
+          </div>
+          ${
+            rows.length === 0
+              ? '<div class="empty-state" style="border:none; border-radius:0;">조건에 해당하는 알림 발송 기록이 없습니다.</div>'
+              : `<div>
+                  ${rows
+                    .map(
+                      (n) => `
+                    <div class="rec-day-row">
+                      <div style="min-width:0; flex:1;">
+                        <div style="font-size:13.5px; font-weight:750;">${escapeHtml(n.title)}</div>
+                        <div class="list-item-desc">${escapeHtml(n.body)}</div>
+                      </div>
+                      <div class="tabular" style="font-size:11.5px; color:var(--ink-muted); white-space:nowrap;">${formatKstDateTime(n.created_at)}</div>
+                    </div>
+                  `
+                    )
+                    .join('')}
+                </div>`
+          }
+          <div class="notif-pagination-bar">
+            <button type="button" class="btn btn-xs btn-outline" data-action="notif-page" data-page="${page - 1}" ${page <= 1 || ui.notifLoading ? 'disabled' : ''}>
+              ◀ 이전
+            </button>
+            <span class="helper-text tabular" style="margin:0; font-weight:750;">
+              ${page} / ${totalPages} 페이지 (총 ${total}건)
+            </span>
+            <button type="button" class="btn btn-xs btn-outline" data-action="notif-page" data-page="${page + 1}" ${page >= totalPages || ui.notifLoading ? 'disabled' : ''}>
+              다음 ▶
+            </button>
+          </div>
+        </section>
+      </div>
     `;
   }
 
@@ -1691,12 +1877,24 @@ export function mountParentView(root) {
         <section class="card">
           <h3 style="margin:0 0 6px; font-size:16px; display:flex; align-items:center; gap:7px;">${ICONS.palette}<span>화면 디자인 스타일 · 테마 (이 기기 전용)</span></h3>
           <p class="helper-text" style="margin-bottom:12px;">
-            선택한 스타일, 밝기, 버튼 색상은 <strong>현재 기기</strong>에만 저장되며 다른 가족 기기에는 영향을 주지 않습니다.
+            선택한 스타일, 글꼴, 밝기, 색상은 <strong>현재 기기</strong>에만 저장되며 다른 가족 기기에는 영향을 주지 않습니다.
           </p>
           <div class="form-group">
-            <label class="form-label">디자인 스타일 (4가지 중 선택)</label>
+            <label class="form-label">디자인 스타일 (5가지 중 선택 · A~E안)</label>
             ${renderDesignStylePicker(curStyle)}
           </div>
+          <div class="form-group">
+            <label class="form-label">글꼴(폰트) 설정</label>
+            ${renderFontFamilyPicker(getFontPreference())}
+          </div>
+          ${
+            curStyle === 'broth'
+              ? `<div class="form-group">
+                   <label class="form-label">E안 전용 · 브로스 타이머 물 색상</label>
+                   ${renderBrothLiquidColorPicker(getLiquidColorPreference())}
+                 </div>`
+              : ''
+          }
           <div class="form-group">
             <label class="form-label">화면 밝기</label>
             <div class="choice-grid-3">
@@ -2168,8 +2366,91 @@ export function mountParentView(root) {
 
     const weekLabel = ui.overview.children[0]?.week?.week_label || '';
     const isDark = getResolvedColorScheme() === 'dark';
-    const tabMap = { overview: 0, praise: 1, records: 2, settings: 3 };
-    const nextTabIdx = tabMap[ui.activeTab] ?? 0;
+    const brothOn = isBrothStyleActive();
+    const pendingPraiseTotal = Number(ui.overview.praise_pending_summary?.total || 0);
+    const modeIdx = ui.appMode === 'praise' ? 1 : 0;
+
+    const timerTabMap = { overview: 0, records: 1, notifications: 2, settings: 3 };
+    const praiseTabMap = { inbox: 0, items: 1, history: 2, allowance: 3 };
+    const nextTabIdx =
+      ui.appMode === 'praise'
+        ? praiseTabMap[praiseCtrl.state.subTab] ?? 0
+        : timerTabMap[ui.timerTab] ?? 0;
+
+    const foldedHeaderPillsHtml = brothOn
+      ? ui.overview.children
+          .filter((s) => s.active_session && ui.brothFoldedByChild[s.child.id])
+          .map((s) =>
+            renderBrothHeaderMiniPill({
+              idPrefix: `p-broth-mini-${s.child.id}`,
+              shortName: s.child.name,
+              session: s.active_session,
+              metrics: computeSnapLive(s),
+              brothKey: String(s.child.id),
+            })
+          )
+          .join('')
+      : '';
+
+    const timerDockHtml = `
+      <nav class="parent-dock" role="tablist" aria-label="시간 관리 주요 메뉴" style="--dock-count: 4;">
+        <div class="dock-slider" style="transform: translateX(${nextTabIdx * 100}%);"></div>
+        <button type="button" role="tab" aria-selected="${ui.timerTab === 'overview' ? 'true' : 'false'}" class="dock-btn ${ui.timerTab === 'overview' ? 'active' : ''}" data-action="switch-tab" data-tab="overview">
+          <span class="dock-ico">${ICONS.sliders}</span>
+          <span class="dock-label">현황</span>
+          <span class="dock-indicator" aria-hidden="true"></span>
+        </button>
+        <button type="button" role="tab" aria-selected="${ui.timerTab === 'records' ? 'true' : 'false'}" class="dock-btn ${ui.timerTab === 'records' ? 'active' : ''}" data-action="switch-tab" data-tab="records">
+          <span class="dock-ico">${ICONS.calendar}</span>
+          <span class="dock-label">사용 이력</span>
+          <span class="dock-indicator" aria-hidden="true"></span>
+        </button>
+        <button type="button" role="tab" aria-selected="${ui.timerTab === 'notifications' ? 'true' : 'false'}" class="dock-btn ${ui.timerTab === 'notifications' ? 'active' : ''}" data-action="switch-tab" data-tab="notifications">
+          <span class="dock-ico">${ICONS.bell}</span>
+          <span class="dock-label">알림 기록</span>
+          <span class="dock-indicator" aria-hidden="true"></span>
+        </button>
+        <button type="button" role="tab" aria-selected="${ui.timerTab === 'settings' ? 'true' : 'false'}" class="dock-btn ${ui.timerTab === 'settings' ? 'active' : ''}" data-action="switch-tab" data-tab="settings">
+          <span class="dock-ico">${ICONS.cog}${ui.overview.settings.pin_is_default ? '<span class="dock-warn-dot" title="초기 PIN 변경 필요"></span>' : ''}</span>
+          <span class="dock-label">설정</span>
+          <span class="dock-indicator" aria-hidden="true"></span>
+        </button>
+      </nav>
+    `;
+
+    const pSub = praiseCtrl.state.subTab;
+    const praiseDockHtml = `
+      <nav class="parent-dock" role="tablist" aria-label="칭찬·용돈 주요 메뉴" style="--dock-count: 4;">
+        <div class="dock-slider" style="transform: translateX(${nextTabIdx * 100}%);"></div>
+        <button type="button" role="tab" aria-selected="${pSub === 'inbox' ? 'true' : 'false'}" class="dock-btn ${pSub === 'inbox' ? 'active' : ''}" data-action="switch-praise-dock" data-tab="inbox">
+          <span class="dock-ico">
+            ${ICONS.bell}
+            ${
+              pendingPraiseTotal > 0
+                ? `<span class="dock-badge tabular" aria-label="대기 요청 ${pendingPraiseTotal}건">${pendingPraiseTotal}</span>`
+                : ''
+            }
+          </span>
+          <span class="dock-label">승인 대기</span>
+          <span class="dock-indicator" aria-hidden="true"></span>
+        </button>
+        <button type="button" role="tab" aria-selected="${pSub === 'items' ? 'true' : 'false'}" class="dock-btn ${pSub === 'items' ? 'active' : ''}" data-action="switch-praise-dock" data-tab="items">
+          <span class="dock-ico">${ICONS.table}</span>
+          <span class="dock-label">항목·엑셀</span>
+          <span class="dock-indicator" aria-hidden="true"></span>
+        </button>
+        <button type="button" role="tab" aria-selected="${pSub === 'history' ? 'true' : 'false'}" class="dock-btn ${pSub === 'history' ? 'active' : ''}" data-action="switch-praise-dock" data-tab="history">
+          <span class="dock-ico">${ICONS.calendar}</span>
+          <span class="dock-label">조회·이력</span>
+          <span class="dock-indicator" aria-hidden="true"></span>
+        </button>
+        <button type="button" role="tab" aria-selected="${pSub === 'allowance' ? 'true' : 'false'}" class="dock-btn ${pSub === 'allowance' ? 'active' : ''}" data-action="switch-praise-dock" data-tab="allowance">
+          <span class="dock-ico">${ICONS.star}</span>
+          <span class="dock-label">용돈·지출</span>
+          <span class="dock-indicator" aria-hidden="true"></span>
+        </button>
+      </nav>
+    `;
 
     root.innerHTML = `
       <header class="top-bar">
@@ -2186,9 +2467,15 @@ export function mountParentView(root) {
           </div>
         </div>
         <div class="top-actions">
+          ${foldedHeaderPillsHtml}
           <button type="button" class="btn btn-xs btn-outline" data-action="open-sound-test" style="white-space:nowrap;">
             ${ICONS.volume}<span>소리 테스트</span>
           </button>
+          ${
+            ui.appMode === 'praise'
+              ? `<button type="button" class="icon-btn-theme" data-action="open-top-settings" aria-label="설정 열기" title="설정 열기">${ICONS.cog}</button>`
+              : ''
+          }
           <button type="button" class="icon-btn-theme" data-action="toggle-theme" aria-label="화면 테마 전환" title="${isDark ? '라이트 모드로' : '다크 모드로'}">
             ${isDark ? ICONS.sun : ICONS.moon}
           </button>
@@ -2224,72 +2511,68 @@ export function mountParentView(root) {
         })
         .join('')}
 
-      ${renderSundayCarryoverSection()}
+      <div class="mode-switcher" role="tablist" aria-label="부모 앱 모드 전환">
+        <div class="mode-slider" style="transform: translateX(${modeIdx * 100}%);"></div>
+        <button type="button" role="tab" aria-selected="${ui.appMode === 'timer' ? 'true' : 'false'}" class="mode-btn ${ui.appMode === 'timer' ? 'is-active' : ''}" data-action="switch-app-mode" data-mode="timer">
+          ${ICONS.clock}<span>시간 관리</span>
+        </button>
+        <button type="button" role="tab" aria-selected="${ui.appMode === 'praise' ? 'true' : 'false'}" class="mode-btn ${ui.appMode === 'praise' ? 'is-active' : ''}" data-action="switch-app-mode" data-mode="praise">
+          ${ICONS.star}<span>칭찬 · 용돈</span>
+          ${pendingPraiseTotal > 0 ? `<span class="mode-badge tabular">${pendingPraiseTotal}</span>` : ''}
+        </button>
+      </div>
+
+      ${ui.appMode === 'timer' && ui.timerTab === 'overview' ? renderSundayCarryoverSection() : ''}
 
       ${
-        ui.activeTab === 'overview'
-          ? `
-            <div class="flex-between" style="margin-bottom: 10px;">
-              <div class="chip-row" style="margin:0;">
-                <button type="button" class="chip ${ui.weekMode === 'current' ? 'active' : ''}" data-action="switch-week" data-val="current">이번 주</button>
-                <button type="button" class="chip ${ui.weekMode === 'previous' ? 'active' : ''}" data-action="switch-week" data-val="previous">지난주 기록</button>
+        ui.appMode === 'praise'
+          ? praiseCtrl.renderPanel()
+          : ui.timerTab === 'overview'
+            ? `
+              <div class="${ui.animateSection ? 'rb-panel-enter' : ''}">
+                <div class="flex-between" style="margin-bottom: 10px;">
+                  <div class="chip-row" style="margin:0;">
+                    <button type="button" class="chip ${ui.weekMode === 'current' ? 'active' : ''}" data-action="switch-week" data-val="current">이번 주</button>
+                    <button type="button" class="chip ${ui.weekMode === 'previous' ? 'active' : ''}" data-action="switch-week" data-val="previous">지난주 기록</button>
+                  </div>
+                  ${
+                    ui.weekMode === 'current'
+                      ? `<button type="button" class="btn btn-xs btn-primary" data-action="open-holiday-all">${ICONS.calendarPlus}<span>두 아이 공휴일 추가</span></button>`
+                      : ''
+                  }
+                </div>
+                <div class="children-grid">
+                  ${
+                    ui.weekMode === 'current'
+                      ? ui.overview.children.map(renderChildCardCurrent).join('')
+                      : ui.overview.previous_weeks.map(renderChildCardPrevious).join('')
+                  }
+                </div>
+                ${ui.weekMode === 'current' ? renderTabletQuickSwitchBar() : ''}
               </div>
-              ${
-                ui.weekMode === 'current'
-                  ? `<button type="button" class="btn btn-xs btn-primary" data-action="open-holiday-all">${ICONS.calendarPlus}<span>두 아이 공휴일 추가</span></button>`
-                  : ''
-              }
-            </div>
-            <div class="children-grid">
-              ${
-                ui.weekMode === 'current'
-                  ? ui.overview.children.map(renderChildCardCurrent).join('')
-                  : ui.overview.previous_weeks.map(renderChildCardPrevious).join('')
-              }
-            </div>
-            ${ui.weekMode === 'current' ? renderTabletQuickSwitchBar() : ''}
-          `
-          : ui.activeTab === 'praise'
-            ? praiseCtrl.renderPanel()
-            : ui.activeTab === 'records'
+            `
+            : ui.timerTab === 'records'
               ? renderRecordsTab()
-              : renderSettingsTab()
+              : ui.timerTab === 'notifications'
+                ? renderNotificationsTab()
+                : renderSettingsTab()
       }
 
-      <nav class="parent-dock" role="tablist" aria-label="부모 주요 메뉴" style="--dock-count: 4;">
-        <div class="dock-slider" style="transform: translateX(${nextTabIdx * 100}%);"></div>
-        <button type="button" role="tab" aria-selected="${ui.activeTab === 'overview' ? 'true' : 'false'}" class="dock-btn ${ui.activeTab === 'overview' ? 'active' : ''}" data-action="switch-tab" data-tab="overview">
-          <span class="dock-ico">${ICONS.sliders}</span>
-          <span class="dock-label">현황</span>
-          <span class="dock-indicator" aria-hidden="true"></span>
-        </button>
-        <button type="button" role="tab" aria-selected="${ui.activeTab === 'praise' ? 'true' : 'false'}" class="dock-btn ${ui.activeTab === 'praise' ? 'active' : ''}" data-action="switch-tab" data-tab="praise">
-          <span class="dock-ico">
-            ${ICONS.star}
-            ${
-              Number(ui.overview.praise_pending_summary?.total || 0) > 0
-                ? `<span class="dock-badge tabular" aria-label="대기 요청 ${Number(ui.overview.praise_pending_summary.total)}건">${Number(ui.overview.praise_pending_summary.total)}</span>`
-                : ''
-            }
-          </span>
-          <span class="dock-label">칭찬·용돈</span>
-          <span class="dock-indicator" aria-hidden="true"></span>
-        </button>
-        <button type="button" role="tab" aria-selected="${ui.activeTab === 'records' ? 'true' : 'false'}" class="dock-btn ${ui.activeTab === 'records' ? 'active' : ''}" data-action="switch-tab" data-tab="records">
-          <span class="dock-ico">${ICONS.calendar}</span>
-          <span class="dock-label">기록</span>
-          <span class="dock-indicator" aria-hidden="true"></span>
-        </button>
-        <button type="button" role="tab" aria-selected="${ui.activeTab === 'settings' ? 'true' : 'false'}" class="dock-btn ${ui.activeTab === 'settings' ? 'active' : ''}" data-action="switch-tab" data-tab="settings">
-          <span class="dock-ico">${ICONS.cog}${ui.overview.settings.pin_is_default ? '<span class="dock-warn-dot" title="초기 PIN 변경 필요"></span>' : ''}</span>
-          <span class="dock-label">설정</span>
-          <span class="dock-indicator" aria-hidden="true"></span>
-        </button>
-      </nav>
+      ${ui.appMode === 'praise' ? praiseDockHtml : timerDockHtml}
 
       ${renderModals()}
       ${praiseCtrl.renderModal()}
     `;
+
+    const modeSlider = root.querySelector('.mode-slider');
+    if (modeSlider && ui.prevModeIdx !== modeIdx) {
+      modeSlider.style.transition = 'none';
+      modeSlider.style.transform = `translateX(${ui.prevModeIdx * 100}%)`;
+      void modeSlider.offsetWidth;
+      modeSlider.style.transition = '';
+      modeSlider.style.transform = `translateX(${modeIdx * 100}%)`;
+    }
+    ui.prevModeIdx = modeIdx;
 
     const dockSlider = root.querySelector('.dock-slider');
     if (dockSlider && ui.prevTabIdx !== nextTabIdx) {
@@ -2311,9 +2594,10 @@ export function mountParentView(root) {
       subSlider.style.transition = '';
       subSlider.style.transform = `translateX(${nextSubIdx * 100}%)`;
     }
-    if (ui.activeTab === 'settings') {
+    if (ui.appMode === 'timer' && ui.timerTab === 'settings') {
       ui.prevSubIdx = nextSubIdx;
     }
+    ui.brothUnfoldedChildId = null;
     ui.animateSection = false;
   }
 
@@ -2343,6 +2627,25 @@ export function mountParentView(root) {
         ui.busy = false;
         render();
       }
+    }
+  });
+
+  async function handleApplyGoogleFont() {
+    const inp = root.querySelector('[data-google-font-input]');
+    const raw = inp ? inp.value : '';
+    const res = await applyGoogleFontPreference(raw);
+    if (!res.ok) {
+      showToast(res.error, true);
+      return;
+    }
+    showToast(`구글 폰트 '${res.family}'을(를) 이 기기에 적용했습니다.`);
+    render();
+  }
+
+  root.addEventListener('keydown', async (e) => {
+    if (e.key === 'Enter' && e.target.matches?.('[data-google-font-input]')) {
+      e.preventDefault();
+      await handleApplyGoogleFont();
     }
   });
 
@@ -2395,6 +2698,9 @@ export function mountParentView(root) {
     } else if (e.target.matches('[data-accent-input]')) {
       const applied = applyButtonTheme(e.target.value);
       updateAccentPickerDom(root, applied);
+    } else if (e.target.matches('[data-liquid-input]')) {
+      const hex = applyLiquidColor(e.target.value);
+      updateBrothLiquidPickerDom(root, hex);
     }
   });
 
@@ -2407,6 +2713,11 @@ export function mountParentView(root) {
       const applied = applyButtonTheme(e.target.value);
       const meta = getAccentDisplayMeta(applied);
       showToast(`'${meta.label} (${meta.hex})' 색상을 이 기기에 적용했습니다.`);
+      render();
+    } else if (e.target.matches('[data-liquid-input]')) {
+      const hex = applyLiquidColor(e.target.value);
+      const meta = getLiquidColorMeta(hex);
+      showToast(`브로스 타이머 물 색상을 '${meta.label} (${meta.hex})'(으)로 적용했습니다.`);
       render();
     }
   });
@@ -2446,17 +2757,100 @@ export function mountParentView(root) {
       return;
     }
 
+    if (action === 'switch-app-mode') {
+      const nextMode = btn.dataset.mode === 'praise' ? 'praise' : 'timer';
+      if (ui.appMode !== nextMode) {
+        ui.appMode = nextMode;
+        ui.animateSection = true;
+        if (nextMode === 'praise') {
+          const pMap = { inbox: 0, items: 1, history: 2, allowance: 3 };
+          ui.prevTabIdx = pMap[praiseCtrl.state.subTab] ?? 0;
+        } else {
+          const tMap = { overview: 0, records: 1, notifications: 2, settings: 3 };
+          ui.prevTabIdx = tMap[ui.timerTab] ?? 0;
+        }
+        render();
+      }
+      return;
+    }
+
     if (action === 'switch-tab') {
-      if (ui.activeTab !== btn.dataset.tab || btn.dataset.subtab) ui.animateSection = true;
-      ui.activeTab = btn.dataset.tab;
+      const nextTab = btn.dataset.tab || 'overview';
+      if (ui.appMode !== 'timer' || ui.timerTab !== nextTab || btn.dataset.subtab) ui.animateSection = true;
+      ui.appMode = 'timer';
+      ui.timerTab = nextTab;
       if (btn.dataset.subtab) setSettingsSubTab(btn.dataset.subtab);
+      if (nextTab === 'notifications') {
+        await loadNotificationsPage(ui.notifPage || 1, false);
+      }
+      render();
+      return;
+    }
+
+    if (action === 'switch-praise-dock') {
+      const nextSub = btn.dataset.tab || 'inbox';
+      if (ui.appMode !== 'praise' || praiseCtrl.state.subTab !== nextSub) ui.animateSection = true;
+      ui.appMode = 'praise';
+      await praiseCtrl.setSubTab(nextSub);
+      return;
+    }
+
+    if (action === 'open-top-settings') {
+      ui.animateSection = true;
+      ui.appMode = 'timer';
+      ui.timerTab = 'settings';
+      render();
+      return;
+    }
+
+    if (action === 'notif-page') {
+      const targetPage = Math.max(1, Number(btn.dataset.page || 1));
+      await loadNotificationsPage(targetPage);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    if (action === 'filter-notifs') {
+      ui.notifChildFilter = btn.dataset.val || 'all';
+      await loadNotificationsPage(1);
+      return;
+    }
+
+    if (action === 'broth-fold') {
+      const key = String(btn.dataset.brothKey || '');
+      const cid = Number(key.replace('p-broth-', ''));
+      if (!cid) return;
+      const vessel = root.querySelector(`#p-broth-${cid}-vessel`);
+      if (vessel) {
+        vessel.classList.add('is-folding-out');
+        setTimeout(() => {
+          ui.brothFoldedByChild[cid] = true;
+          render();
+        }, 220);
+      } else {
+        ui.brothFoldedByChild[cid] = true;
+        render();
+      }
+      return;
+    }
+
+    if (action === 'broth-unfold') {
+      const cid = Number(btn.dataset.brothKey);
+      if (!cid) return;
+      ui.brothFoldedByChild[cid] = false;
+      ui.brothUnfoldedChildId = cid;
+      ui.appMode = 'timer';
+      ui.timerTab = 'overview';
       render();
       return;
     }
 
     if (action === 'switch-settings-subtab') {
-      if (ui.activeTab !== 'settings' || ui.settingsSubTab !== btn.dataset.subtab) ui.animateSection = true;
-      ui.activeTab = 'settings';
+      if (ui.appMode !== 'timer' || ui.timerTab !== 'settings' || ui.settingsSubTab !== btn.dataset.subtab) {
+        ui.animateSection = true;
+      }
+      ui.appMode = 'timer';
+      ui.timerTab = 'settings';
       setSettingsSubTab(btn.dataset.subtab);
       render();
       return;
@@ -2464,7 +2858,8 @@ export function mountParentView(root) {
 
     if (action === 'open-child-records') {
       const cid = btn.dataset.childId ? String(btn.dataset.childId) : 'all';
-      ui.activeTab = 'records';
+      ui.appMode = 'timer';
+      ui.timerTab = 'records';
       ui.recordsChildFilter = cid;
       render();
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2929,6 +3324,27 @@ export function mountParentView(root) {
       return;
     }
 
+    if (action === 'set-font-family') {
+      const applied = applyFontPreference(btn.dataset.val);
+      const fontObj = KOREAN_FONTS.find((f) => f.id === applied);
+      showToast(`'${fontObj?.label || applied}' 글꼴을 적용했습니다.`);
+      render();
+      return;
+    }
+
+    if (action === 'apply-google-font') {
+      await handleApplyGoogleFont();
+      return;
+    }
+
+    if (action === 'set-liquid-color') {
+      const hex = applyLiquidColor(btn.dataset.val);
+      const meta = getLiquidColorMeta(hex);
+      showToast(`브로스 타이머 물 색상을 '${meta.label} (${meta.hex})'(으)로 변경했습니다.`);
+      render();
+      return;
+    }
+
     if (action === 'register-passkey') {
       const label = String(root.querySelector('#passkey-device-label')?.value || '').trim();
       try {
@@ -3178,7 +3594,8 @@ export function mountParentView(root) {
     if (action === 'go-ha-settings') {
       ui.modal = null;
       ui.animateSection = true;
-      ui.activeTab = 'settings';
+      ui.appMode = 'timer';
+      ui.timerTab = 'settings';
       setSettingsSubTab('ha');
       render();
       return;
@@ -3187,7 +3604,8 @@ export function mountParentView(root) {
     if (action === 'go-alert-settings') {
       ui.modal = null;
       ui.animateSection = true;
-      ui.activeTab = 'settings';
+      ui.appMode = 'timer';
+      ui.timerTab = 'settings';
       setSettingsSubTab('alerts');
       render();
       return;
@@ -3271,6 +3689,13 @@ export function mountParentView(root) {
     }
   });
 
+  const onSwMessage = (ev) => {
+    if (ev.data?.type === 'KTM_OPEN_URL' && ev.data.url) {
+      applyDeepLinkUrl(ev.data.url);
+    }
+  };
+  navigator.serviceWorker?.addEventListener?.('message', onSwMessage);
+
   ensureServiceWorker();
   refreshAuthAndData();
   tickTimer = setInterval(tickLiveTimers, 1000);
@@ -3311,6 +3736,8 @@ export function mountParentView(root) {
     clearInterval(tickTimer);
     clearInterval(fallbackPollTimer);
     closeSse();
+    unbindPraiseDrag();
+    navigator.serviceWorker?.removeEventListener?.('message', onSwMessage);
     window.removeEventListener('beforeunload', closeSse);
     window.removeEventListener('pagehide', closeSse);
     window.removeEventListener('focus', onWake);

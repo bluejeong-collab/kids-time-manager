@@ -23,6 +23,7 @@ import {
 import { showToast } from '../components/toast.js';
 import {
   DESIGN_STYLES,
+  KOREAN_FONTS,
   applyDesignStyle,
   applyButtonTheme,
   applyColorMode,
@@ -35,8 +36,24 @@ import {
   getAccentDisplayMeta,
   renderAccentColorPicker,
   updateAccentPickerDom,
+  getFontPreference,
+  applyFontPreference,
+  applyGoogleFontPreference,
+  renderFontFamilyPicker,
+  getLiquidColorPreference,
+  getLiquidColorMeta,
+  applyLiquidColor,
+  renderBrothLiquidColorPicker,
+  updateBrothLiquidPickerDom,
 } from '../utils/theme.js';
 import { renderDotClockMarkup, updateDotClockBoard } from '../utils/dotMatrix.js';
+import {
+  isBrothStyleActive,
+  renderBrothActiveVessel,
+  renderBrothHeaderMiniPill,
+  updateBrothLiveDom,
+  renderBrothIdleOrderCard,
+} from '../utils/brothTimer.js';
 import { ICONS } from '../utils/icons.js';
 import { createChildPraiseController } from './childPraiseView.js';
 
@@ -47,8 +64,14 @@ export function mountChildView(root, token) {
     state: null,
     serverOffsetMs: 0,
     sseConnected: false,
-    activeTab: 'sessions', // 'sessions' | 'ledger' | 'praise'
+    appMode: 'timer', // 'timer' | 'praise'
+    prevModeIdx: 0,
+    timerTab: 'sessions', // 'sessions' | 'ledger'
     prevTabIdx: 0,
+    brothFolded: false,
+    brothJustUnfolded: false,
+    brothMenuOpen: false,
+    pendingDeepLinkUrl: window.location.search ? `${window.location.pathname}${window.location.search}` : null,
     modal: null, // null | 'start' | 'end' | 'theme'
     startDraft: { category: 'media', planned_minutes: 30, planned_detail: '' },
     endDraft: { category: 'media', detail: '' },
@@ -63,6 +86,7 @@ export function mountChildView(root, token) {
     getRender: () => render,
     isTablet: false,
   });
+  const unbindPraiseDrag = praiseCtrl.bindRoot(root);
 
   let eventSource = null;
   let tickTimer = null;
@@ -78,12 +102,62 @@ export function mountChildView(root, token) {
     ui.pushStatus = await getCurrentPushStatus(ui.state?.push_endpoint_hashes || null);
   }
 
+  async function applyDeepLinkUrl(urlStr) {
+    if (!urlStr) return;
+    let parsed;
+    try {
+      parsed = new URL(urlStr, window.location.origin);
+    } catch {
+      return;
+    }
+    const params = parsed.searchParams;
+    const mode = params.get('mode');
+    const tab = params.get('tab');
+    const section = params.get('section');
+    const date = params.get('date');
+    const focus = params.get('focus');
+    if (!mode && !tab && !section && !focus) return;
+
+    try {
+      window.history.replaceState({}, '', window.location.pathname);
+    } catch {
+      // ignore history errors
+    }
+
+    if (!ui.state) {
+      ui.pendingDeepLinkUrl = urlStr;
+      return;
+    }
+
+    ui.modal = null;
+    if (mode === 'praise' || tab === 'praise' || section) {
+      ui.appMode = 'praise';
+      await praiseCtrl.navigateTo({
+        section: section || 'checklist',
+        date,
+        focus,
+      });
+      render();
+      return;
+    }
+
+    ui.appMode = 'timer';
+    ui.timerTab = tab === 'ledger' ? 'ledger' : 'sessions';
+    render();
+  }
+
   async function loadState() {
     try {
       const data = await apiFetch(`/api/child/${encodeURIComponent(token)}/state`);
       ui.state = data;
       ui.serverOffsetMs = (data.server_now_ms || Date.now()) - Date.now();
       await refreshPushStatus();
+      if (ui.pendingDeepLinkUrl) {
+        const deepUrl = ui.pendingDeepLinkUrl;
+        ui.pendingDeepLinkUrl = null;
+        await applyDeepLinkUrl(deepUrl);
+        return;
+      }
       render();
     } catch (err) {
       root.innerHTML = `
@@ -104,7 +178,7 @@ export function mountChildView(root, token) {
     });
     eventSource.addEventListener('update', () => {
       loadState();
-      if (ui.activeTab === 'praise') praiseCtrl.loadAll(true);
+      if (ui.appMode === 'praise') praiseCtrl.loadAll(true);
     });
     eventSource.onerror = () => {
       ui.sseConnected = false;
@@ -203,6 +277,24 @@ export function mountChildView(root, token) {
     }
     lastAlertPhase = m.alertPhase;
     updateBodyTheme(m.alertPhase);
+
+    if (isBrothStyleActive() && ui.state?.active_session && m.alertPhase !== 'overtime') {
+      if (ui.brothFolded) {
+        updateBrothLiveDom(root, {
+          idPrefix: 'c-broth-mini',
+          session: ui.state.active_session,
+          metrics: m,
+          isMini: true,
+        });
+      } else if (ui.appMode === 'timer') {
+        updateBrothLiveDom(root, {
+          idPrefix: 'c-broth',
+          session: ui.state.active_session,
+          metrics: m,
+          isMini: false,
+        });
+      }
+    }
 
     const setEl = (sel, text) => {
       const el = root.querySelector(sel);
@@ -447,9 +539,23 @@ export function mountChildView(root, token) {
           </p>
 
           <div class="form-group">
-            <label class="form-label">디자인 스타일</label>
+            <label class="form-label">디자인 스타일 (5가지 중 선택)</label>
             ${renderDesignStylePicker(curStyle)}
           </div>
+
+          <div class="form-group">
+            <label class="form-label">글꼴(폰트) 설정</label>
+            ${renderFontFamilyPicker(getFontPreference())}
+          </div>
+
+          ${
+            curStyle === 'broth'
+              ? `<div class="form-group">
+                   <label class="form-label">E안 전용 · 브로스 타이머 물 색상</label>
+                   ${renderBrothLiquidColorPicker(getLiquidColorPreference())}
+                 </div>`
+              : ''
+          }
 
           <div class="form-group">
             <label class="form-label">화면 밝기</label>
@@ -523,6 +629,8 @@ export function mountChildView(root, token) {
     updateBodyTheme(m.alertPhase);
 
     const { child, week, availability, active_session: s, holidays, adjustments, sessions } = st;
+    if (!s) ui.brothFolded = false;
+    const brothOn = isBrothStyleActive();
     const isOvertime = m.alertPhase === 'overtime';
     const isGrace = m.alertPhase === 'grace';
     const isCaution5 = m.alertPhase === 'warn_5';
@@ -584,50 +692,63 @@ export function mountChildView(root, token) {
               ? `<div class="banner banner-info" style="margin-bottom:10px;"><strong style="display:inline-flex; align-items:center; gap:5px;">${ICONS.bell}<span>10분 전</span></strong> 예정 종료 10분 전입니다.</div>`
               : '';
 
-        activeBlockHtml = `
-          <div class="card" style="margin-bottom: 12px;">
-            ${noticeBanner}
-            <div class="flex-between" style="flex-wrap:wrap; gap:6px;">
-              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                ${catBadge}
-                <strong style="font-size:14.5px;">${escapeHtml(s.planned_detail)}</strong>
-                ${deviceBadge}
+        if (brothOn) {
+          activeBlockHtml = ui.brothFolded
+            ? noticeBanner
+            : `${noticeBanner}${renderBrothActiveVessel({
+                idPrefix: 'c-broth',
+                childName: child.name,
+                session: s,
+                metrics: m,
+                justUnfolded: ui.brothJustUnfolded,
+                isParent: false,
+              })}`;
+        } else {
+          activeBlockHtml = `
+            <div class="card" style="margin-bottom: 12px;">
+              ${noticeBanner}
+              <div class="flex-between" style="flex-wrap:wrap; gap:6px;">
+                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                  ${catBadge}
+                  <strong style="font-size:14.5px;">${escapeHtml(s.planned_detail)}</strong>
+                  ${deviceBadge}
+                </div>
+                ${isGrace ? '<span class="badge badge-warn">종료 대기</span>' : '<span class="badge badge-ok">사용 중</span>'}
               </div>
-              ${isGrace ? '<span class="badge badge-warn">종료 대기</span>' : '<span class="badge badge-ok">사용 중</span>'}
-            </div>
-            <div class="running-panel ${isCaution5 || isGrace ? 'is-caution' : ''}">
-              <div class="flex-between">
-                <span class="helper-text" style="margin:0;">종료 예정 ${formatKstTime(s.planned_end_at)} (목표 ${s.planned_minutes}분)</span>
-                <span class="helper-text" style="margin:0;">경과 <strong class="tabular" data-live="session-elapsed">${formatClock(m.activeElapsed)}</strong></span>
+              <div class="running-panel ${isCaution5 || isGrace ? 'is-caution' : ''}">
+                <div class="flex-between">
+                  <span class="helper-text" style="margin:0;">종료 예정 ${formatKstTime(s.planned_end_at)} (목표 ${s.planned_minutes}분)</span>
+                  <span class="helper-text" style="margin:0;">경과 <strong class="tabular" data-live="session-elapsed">${formatClock(m.activeElapsed)}</strong></span>
+                </div>
+                <div class="running-clock-row">
+                  <span style="font-size:13px; color:var(--ink-secondary); font-weight:650;">${isGrace ? '정상 종료 유예' : '남은 예정 시간'}</span>
+                  ${
+                    isGrace
+                      ? `<span class="dot-clock-pair">
+                           <span class="running-clock-big tabular dot-clock-text" data-live="session-grace-left">${formatClock(m.graceRemainingSec)}</span>
+                           ${renderDotClockMarkup(formatClock(m.graceRemainingSec), {
+                             size: 'md',
+                             liveAttr: 'data-live-dot="session-grace-left"',
+                           })}
+                         </span>`
+                      : `<span class="dot-clock-pair">
+                           <span class="running-clock-big tabular dot-clock-text" data-live="session-planned-left">${formatClock(Math.max(0, m.remainingPlanned))}</span>
+                           ${renderDotClockMarkup(formatClock(Math.max(0, m.remainingPlanned)), {
+                             size: 'md',
+                             liveAttr: 'data-live-dot="session-planned-left"',
+                           })}
+                         </span>`
+                  }
+                </div>
               </div>
-              <div class="running-clock-row">
-                <span style="font-size:13px; color:var(--ink-secondary); font-weight:650;">${isGrace ? '정상 종료 유예' : '남은 예정 시간'}</span>
-                ${
-                  isGrace
-                    ? `<span class="dot-clock-pair">
-                         <span class="running-clock-big tabular dot-clock-text" data-live="session-grace-left">${formatClock(m.graceRemainingSec)}</span>
-                         ${renderDotClockMarkup(formatClock(m.graceRemainingSec), {
-                           size: 'md',
-                           liveAttr: 'data-live-dot="session-grace-left"',
-                         })}
-                       </span>`
-                    : `<span class="dot-clock-pair">
-                         <span class="running-clock-big tabular dot-clock-text" data-live="session-planned-left">${formatClock(Math.max(0, m.remainingPlanned))}</span>
-                         ${renderDotClockMarkup(formatClock(Math.max(0, m.remainingPlanned)), {
-                           size: 'md',
-                           liveAttr: 'data-live-dot="session-planned-left"',
-                         })}
-                       </span>`
-                }
+              <div style="margin-top: 12px;">
+                <button type="button" class="btn btn-lg btn-danger" id="open-end-modal-btn" data-action="open-end-modal">
+                  ${ICONS.stop}<span>사용 종료하기</span>
+                </button>
               </div>
             </div>
-            <div style="margin-top: 12px;">
-              <button type="button" class="btn btn-lg btn-danger" id="open-end-modal-btn" data-action="open-end-modal">
-                ${ICONS.stop}<span>사용 종료하기</span>
-              </button>
-            </div>
-          </div>
-        `;
+          `;
+        }
       }
     }
 
@@ -722,8 +843,21 @@ export function mountChildView(root, token) {
     const ringOffset = (ringCirc * (1 - remRatio)).toFixed(2);
     const ringStroke = isOvertime || m.remainingWeeklySec <= 0 ? 'var(--danger)' : barClass === 'warn' ? '#f59e0b' : 'var(--accent)';
     const orbClass = child.avatar_color === '#0D9488' ? 'teal' : 'blue';
-    const nextTabIdx = ui.activeTab === 'praise' ? 2 : ui.activeTab === 'ledger' ? 1 : 0;
+    const modeIdx = ui.appMode === 'praise' ? 1 : 0;
+    const nextTabIdx = ui.timerTab === 'ledger' ? 1 : 0;
     const isDark = getResolvedColorScheme() === 'dark';
+    const maxStartMin = Math.max(1, Math.floor(week.remaining_seconds / 60));
+
+    const headerMiniPillHtml =
+      brothOn && s && ui.brothFolded && !isOvertime
+        ? renderBrothHeaderMiniPill({
+            idPrefix: 'c-broth-mini',
+            shortName: '',
+            session: s,
+            metrics: m,
+            brothKey: 'child',
+          })
+        : '';
 
     root.innerHTML = `
       <header class="top-bar">
@@ -739,7 +873,8 @@ export function mountChildView(root, token) {
           </div>
         </div>
         <div class="top-actions">
-          <button type="button" class="icon-btn-theme" data-action="open-theme-modal" aria-label="테마 스타일 설정" title="테마 · 색상 꾸미기">
+          ${headerMiniPillHtml}
+          <button type="button" class="icon-btn-theme" data-action="open-theme-modal" aria-label="테마 스타일 설정" title="테마 · 글꼴 꾸미기">
             ${ICONS.palette}
           </button>
           <button type="button" class="icon-btn-theme" data-action="toggle-theme" aria-label="화면 테마 전환" title="${isDark ? '라이트 모드로' : '다크 모드로'}">
@@ -755,98 +890,128 @@ export function mountChildView(root, token) {
 
       ${renderPushNotice()}
 
-      ${activeBlockHtml}
-
-      <section class="card card-hero" aria-label="주간 시간 요약">
-        <div class="aurora-orb ${orbClass}"></div>
-        <div class="hero-remaining">
-          <div class="hero-top-flex hero-display-well">
-            <div style="min-width:0;">
-              <div class="hero-label">이번 주 남은 사용 시간</div>
-              <div class="hero-time tabular ${m.remainingWeeklySec <= 0 ? 'is-negative' : ''}" data-live="weekly-remaining">
-                ${formatSecondsSummary(m.remainingWeeklySec)}
-              </div>
-              <div class="dot-clock-pair" style="margin-top:4px;">
-                <div class="helper-text tabular dot-clock-text" data-live="weekly-remaining-clock" style="margin:0;">
-                  ${formatClock(m.remainingWeeklySec)}
-                </div>
-                ${renderDotClockMarkup(formatClock(m.remainingWeeklySec), {
-                  size: 'lg',
-                  liveAttr: 'data-live-dot="weekly-remaining-clock"',
-                })}
-              </div>
-            </div>
-            <svg class="ring-gauge lg" viewBox="0 0 64 64" aria-hidden="true">
-              <circle class="ring-track" cx="32" cy="32" r="26" />
-              <circle
-                class="ring-fill"
-                data-live="ring-progress"
-                cx="32" cy="32" r="26"
-                stroke="${ringStroke}"
-                stroke-dasharray="${ringCirc}"
-                stroke-dashoffset="${ringOffset}"
-                transform="rotate(-90 32 32)"
-              />
-              <text class="ring-pct-text tabular" data-live="ring-pct" x="32" y="36" text-anchor="middle">${remPct}%</text>
-            </svg>
-          </div>
-          <div class="progress-track">
-            <div class="progress-fill ${barClass}" data-live="progress-bar" style="width:${pct.toFixed(1)}%"></div>
-          </div>
-          <div class="stats-row">
-            <div class="stat-box">
-              <div class="stat-box-label">총 가능 시간</div>
-              <div class="stat-box-val tabular">${formatMinutesLabel(week.total_allowed_minutes)}</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-box-label">사용한 시간</div>
-              <div class="stat-box-val tabular" data-live="weekly-used">${formatSecondsSummary(m.totalUsedSec)}</div>
-            </div>
-            <div class="stat-box">
-              <div class="stat-box-label">상태</div>
-              <div class="stat-box-val">${s ? (isOvertime ? '초과 중' : '사용 중') : availability.can_start ? '사용 가능' : '잠금'}</div>
-            </div>
-          </div>
-          <div class="breakdown-line">
-            ${breakdownParts.map((p) => `<span>${escapeHtml(p)}</span>`).join('<span>·</span>')}
-          </div>
-        </div>
-
-        ${
-          !s
-            ? availability.can_start
-              ? `<button type="button" class="btn btn-lg btn-primary btn-cta-hero" id="open-start-modal-btn" data-action="open-start-modal" style="margin-top:8px;">
-                   ${ICONS.play}<span>미디어 · 게임 사용 시작</span>
-                 </button>`
-              : `<div class="banner banner-warn" style="margin-top:8px; margin-bottom:0; justify-content:center; text-align:center;">
-                   ${escapeHtml(availability.block_reason)}
-                 </div>`
-            : ''
-        }
-      </section>
-
-      <div class="tabs" role="tablist" style="--tab-count: 3;">
-        <div class="nav-slider" style="transform: translateX(${nextTabIdx * 100}%);"></div>
-        <button type="button" class="tab-btn ${ui.activeTab === 'sessions' ? 'active' : ''}" data-action="switch-tab" data-tab="sessions">
-          사용 기록 (${sessions.length})
+      <div class="mode-switcher" role="tablist" aria-label="자녀 앱 모드 전환">
+        <div class="mode-slider" style="transform: translateX(${modeIdx * 100}%);"></div>
+        <button type="button" role="tab" aria-selected="${ui.appMode === 'timer' ? 'true' : 'false'}" class="mode-btn ${ui.appMode === 'timer' ? 'is-active' : ''}" data-action="switch-app-mode" data-mode="timer">
+          ${ICONS.clock}<span>시간 관리</span>
         </button>
-        <button type="button" class="tab-btn ${ui.activeTab === 'ledger' ? 'active' : ''}" data-action="switch-tab" data-tab="ledger">
-          추가·가감 (${ledgerItems.length})
-        </button>
-        <button type="button" class="tab-btn ${ui.activeTab === 'praise' ? 'active' : ''}" data-action="switch-tab" data-tab="praise">
-          칭찬·용돈
+        <button type="button" role="tab" aria-selected="${ui.appMode === 'praise' ? 'true' : 'false'}" class="mode-btn ${ui.appMode === 'praise' ? 'is-active' : ''}" data-action="switch-app-mode" data-mode="praise">
+          ${ICONS.star}<span>칭찬 · 용돈</span>
         </button>
       </div>
 
-      <section>
-        ${ui.activeTab === 'sessions' ? sessionsHtml : ui.activeTab === 'ledger' ? ledgerHtml : praiseCtrl.renderPanel()}
-      </section>
+      ${
+        ui.appMode === 'praise'
+          ? `
+            ${isOvertime ? activeBlockHtml : ''}
+            <section class="rb-panel-enter">
+              ${praiseCtrl.renderPanel()}
+            </section>
+          `
+          : `
+            ${activeBlockHtml}
+
+            <section class="card card-hero" aria-label="주간 시간 요약">
+              <div class="aurora-orb ${orbClass}"></div>
+              <div class="hero-remaining">
+                <div class="hero-top-flex hero-display-well">
+                  <div style="min-width:0;">
+                    <div class="hero-label">이번 주 남은 사용 시간</div>
+                    <div class="hero-time tabular ${m.remainingWeeklySec <= 0 ? 'is-negative' : ''}" data-live="weekly-remaining">
+                      ${formatSecondsSummary(m.remainingWeeklySec)}
+                    </div>
+                    <div class="dot-clock-pair" style="margin-top:4px;">
+                      <div class="helper-text tabular dot-clock-text" data-live="weekly-remaining-clock" style="margin:0;">
+                        ${formatClock(m.remainingWeeklySec)}
+                      </div>
+                      ${renderDotClockMarkup(formatClock(m.remainingWeeklySec), {
+                        size: 'lg',
+                        liveAttr: 'data-live-dot="weekly-remaining-clock"',
+                      })}
+                    </div>
+                  </div>
+                  <svg class="ring-gauge lg" viewBox="0 0 64 64" aria-hidden="true">
+                    <circle class="ring-track" cx="32" cy="32" r="26" />
+                    <circle
+                      class="ring-fill"
+                      data-live="ring-progress"
+                      cx="32" cy="32" r="26"
+                      stroke="${ringStroke}"
+                      stroke-dasharray="${ringCirc}"
+                      stroke-dashoffset="${ringOffset}"
+                      transform="rotate(-90 32 32)"
+                    />
+                    <text class="ring-pct-text tabular" data-live="ring-pct" x="32" y="36" text-anchor="middle">${remPct}%</text>
+                  </svg>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill ${barClass}" data-live="progress-bar" style="width:${pct.toFixed(1)}%"></div>
+                </div>
+                <div class="stats-row">
+                  <div class="stat-box">
+                    <div class="stat-box-label">총 가능 시간</div>
+                    <div class="stat-box-val tabular">${formatMinutesLabel(week.total_allowed_minutes)}</div>
+                  </div>
+                  <div class="stat-box">
+                    <div class="stat-box-label">사용한 시간</div>
+                    <div class="stat-box-val tabular" data-live="weekly-used">${formatSecondsSummary(m.totalUsedSec)}</div>
+                  </div>
+                  <div class="stat-box">
+                    <div class="stat-box-label">상태</div>
+                    <div class="stat-box-val">${s ? (isOvertime ? '초과 중' : '사용 중') : availability.can_start ? '사용 가능' : '잠금'}</div>
+                  </div>
+                </div>
+                <div class="breakdown-line">
+                  ${breakdownParts.map((p) => `<span>${escapeHtml(p)}</span>`).join('<span>·</span>')}
+                </div>
+              </div>
+
+              ${
+                !s
+                  ? availability.can_start
+                    ? brothOn
+                      ? renderBrothIdleOrderCard({ maxMin: maxStartMin, menuOpen: ui.brothMenuOpen })
+                      : `<button type="button" class="btn btn-lg btn-primary btn-cta-hero" id="open-start-modal-btn" data-action="open-start-modal" style="margin-top:8px;">
+                           ${ICONS.play}<span>미디어 · 게임 사용 시작</span>
+                         </button>`
+                    : `<div class="banner banner-warn" style="margin-top:8px; margin-bottom:0; justify-content:center; text-align:center;">
+                         ${escapeHtml(availability.block_reason)}
+                       </div>`
+                  : ''
+              }
+            </section>
+
+            <div class="tabs" role="tablist" style="--tab-count: 2;">
+              <div class="nav-slider" style="transform: translateX(${nextTabIdx * 100}%);"></div>
+              <button type="button" class="tab-btn ${ui.timerTab === 'sessions' ? 'active' : ''}" data-action="switch-tab" data-tab="sessions">
+                사용 기록 (${sessions.length})
+              </button>
+              <button type="button" class="tab-btn ${ui.timerTab === 'ledger' ? 'active' : ''}" data-action="switch-tab" data-tab="ledger">
+                추가·가감 (${ledgerItems.length})
+              </button>
+            </div>
+
+            <section>
+              ${ui.timerTab === 'ledger' ? ledgerHtml : sessionsHtml}
+            </section>
+          `
+      }
 
       ${ui.modal === 'start' ? renderStartModal() : ''}
       ${ui.modal === 'end' ? renderEndModal() : ''}
       ${ui.modal === 'theme' ? renderThemeModal() : ''}
       ${praiseCtrl.renderModal()}
     `;
+
+    const modeSlider = root.querySelector('.mode-slider');
+    if (modeSlider && ui.prevModeIdx !== modeIdx) {
+      modeSlider.style.transition = 'none';
+      modeSlider.style.transform = `translateX(${ui.prevModeIdx * 100}%)`;
+      void modeSlider.offsetWidth;
+      modeSlider.style.transition = '';
+      modeSlider.style.transform = `translateX(${modeIdx * 100}%)`;
+    }
+    ui.prevModeIdx = modeIdx;
 
     const slider = root.querySelector('.nav-slider');
     if (slider && ui.prevTabIdx !== nextTabIdx) {
@@ -856,8 +1021,30 @@ export function mountChildView(root, token) {
       slider.style.transition = '';
       slider.style.transform = `translateX(${nextTabIdx * 100}%)`;
     }
-    ui.prevTabIdx = nextTabIdx;
+    if (ui.appMode === 'timer') {
+      ui.prevTabIdx = nextTabIdx;
+    }
+    ui.brothJustUnfolded = false;
   }
+
+  async function handleApplyGoogleFont() {
+    const inp = root.querySelector('[data-google-font-input]');
+    const raw = inp ? inp.value : '';
+    const res = await applyGoogleFontPreference(raw);
+    if (!res.ok) {
+      showToast(res.error, true);
+      return;
+    }
+    showToast(`구글 폰트 '${res.family}'을(를) 적용했습니다.`);
+    render();
+  }
+
+  root.addEventListener('keydown', async (e) => {
+    if (e.key === 'Enter' && e.target.matches?.('[data-google-font-input]')) {
+      e.preventDefault();
+      await handleApplyGoogleFont();
+    }
+  });
 
   root.addEventListener('input', (e) => {
     if (praiseCtrl.handleInput(e)) return;
@@ -881,6 +1068,9 @@ export function mountChildView(root, token) {
     } else if (e.target.matches('[data-accent-input]')) {
       const applied = applyButtonTheme(e.target.value);
       updateAccentPickerDom(root, applied);
+    } else if (e.target.matches('[data-liquid-input]')) {
+      const hex = applyLiquidColor(e.target.value);
+      updateBrothLiquidPickerDom(root, hex);
     }
   });
 
@@ -890,6 +1080,11 @@ export function mountChildView(root, token) {
       const applied = applyButtonTheme(e.target.value);
       const meta = getAccentDisplayMeta(applied);
       showToast(`'${meta.label} (${meta.hex})' 색상으로 변경했습니다.`);
+      render();
+    } else if (e.target.matches('[data-liquid-input]')) {
+      const hex = applyLiquidColor(e.target.value);
+      const meta = getLiquidColorMeta(hex);
+      showToast(`브로스 타이머 물 색상을 '${meta.label} (${meta.hex})'(으)로 변경했습니다.`);
       render();
     }
   });
@@ -926,6 +1121,24 @@ export function mountChildView(root, token) {
       render();
       return;
     }
+    if (action === 'set-font-family') {
+      const applied = applyFontPreference(btn.dataset.val);
+      const fontObj = KOREAN_FONTS.find((f) => f.id === applied);
+      showToast(`'${fontObj?.label || applied}' 글꼴을 적용했습니다.`);
+      render();
+      return;
+    }
+    if (action === 'apply-google-font') {
+      await handleApplyGoogleFont();
+      return;
+    }
+    if (action === 'set-liquid-color') {
+      const hex = applyLiquidColor(btn.dataset.val);
+      const meta = getLiquidColorMeta(hex);
+      showToast(`브로스 타이머 물 색상을 '${meta.label} (${meta.hex})'(으)로 변경했습니다.`);
+      render();
+      return;
+    }
     if (action === 'toggle-theme') {
       const next = toggleQuickDarkLight();
       showToast(next === 'dark' ? '다크 모드로 전환했습니다.' : '라이트 모드로 전환했습니다.');
@@ -942,9 +1155,74 @@ export function mountChildView(root, token) {
       render();
       return;
     }
+    if (action === 'switch-app-mode') {
+      const nextMode = btn.dataset.mode === 'praise' ? 'praise' : 'timer';
+      if (ui.appMode !== nextMode) {
+        ui.appMode = nextMode;
+        render();
+      }
+      return;
+    }
     if (action === 'switch-tab') {
-      ui.activeTab = btn.dataset.tab;
+      ui.appMode = 'timer';
+      ui.timerTab = btn.dataset.tab === 'ledger' ? 'ledger' : 'sessions';
       render();
+      return;
+    }
+    if (action === 'broth-fold') {
+      const vessel = root.querySelector('#c-broth-vessel');
+      if (vessel) {
+        vessel.classList.add('is-folding-out');
+        setTimeout(() => {
+          ui.brothFolded = true;
+          render();
+        }, 220);
+      } else {
+        ui.brothFolded = true;
+        render();
+      }
+      return;
+    }
+    if (action === 'broth-unfold') {
+      ui.brothFolded = false;
+      ui.brothJustUnfolded = true;
+      ui.appMode = 'timer';
+      render();
+      return;
+    }
+    if (action === 'broth-toggle-menu') {
+      ui.brothMenuOpen = !ui.brothMenuOpen;
+      render();
+      return;
+    }
+    if (action === 'broth-quick-start') {
+      if (ui.busy) return;
+      const minVal = Number(btn.dataset.min || 30);
+      const catVal = btn.dataset.cat === 'game' ? 'game' : 'media';
+      const detailVal = String(btn.dataset.title || `${minVal}분 코스`).trim();
+      ui.busy = true;
+      render();
+      try {
+        const res = await apiFetch(`/api/child/${encodeURIComponent(token)}/sessions/start`, {
+          method: 'POST',
+          body: {
+            category: catVal,
+            planned_minutes: minVal,
+            planned_detail: detailVal,
+            device_label: detectDeviceType(),
+          },
+        });
+        ui.state = { ...ui.state, ...res.state };
+        ui.serverOffsetMs = (res.state.server_now_ms || Date.now()) - Date.now();
+        ui.brothMenuOpen = false;
+        ui.brothFolded = false;
+        showToast('브로스 타이머를 시작했습니다!');
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        ui.busy = false;
+        render();
+      }
       return;
     }
     if (action === 'open-start-modal') {
@@ -1014,6 +1292,8 @@ export function mountChildView(root, token) {
         ui.state = { ...ui.state, ...res.state };
         ui.serverOffsetMs = (res.state.server_now_ms || Date.now()) - Date.now();
         ui.modal = null;
+        ui.brothMenuOpen = false;
+        ui.brothFolded = false;
         showToast('타이머를 시작했습니다!');
       } catch (err) {
         showToast(err.message, true);
@@ -1047,6 +1327,7 @@ export function mountChildView(root, token) {
         ui.state = { ...ui.state, ...res.state };
         ui.serverOffsetMs = (res.state.server_now_ms || Date.now()) - Date.now();
         ui.modal = null;
+        ui.brothFolded = false;
         showToast('사용을 종료하고 기록했습니다.');
       } catch (err) {
         showToast(err.message, true);
@@ -1168,6 +1449,13 @@ export function mountChildView(root, token) {
     }
   });
 
+  const onSwMessage = (ev) => {
+    if (ev.data?.type === 'KTM_OPEN_URL' && ev.data.url) {
+      applyDeepLinkUrl(ev.data.url);
+    }
+  };
+  navigator.serviceWorker?.addEventListener?.('message', onSwMessage);
+
   ensureServiceWorker();
   loadState();
   connectSse();
@@ -1210,6 +1498,8 @@ export function mountChildView(root, token) {
       activePushDiagCleanup = null;
     }
     closeSse();
+    unbindPraiseDrag();
+    navigator.serviceWorker?.removeEventListener?.('message', onSwMessage);
     window.removeEventListener('beforeunload', closeSse);
     window.removeEventListener('pagehide', closeSse);
     window.removeEventListener('focus', onWake);

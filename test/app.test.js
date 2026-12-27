@@ -2105,6 +2105,7 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
       Number,
       String,
       Boolean,
+      location: { origin: 'http://localhost' },
       caches: { open: async () => ({ addAll: async () => {} }), keys: async () => [] },
       addEventListener: (type, fn) => {
         listeners[type] = fn;
@@ -2172,18 +2173,20 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.equal(fbDiag.fallbackUsed, true);
   });
 
-  test('supports 4 distinct design styles, legacy migration, and SVG dot-matrix clocks', async () => {
+  test('supports 5 distinct design styles (including Smoked Broth), Korean + Google Fonts, liquid color, 1↔6-week calendar helpers, and SVG dot-matrix clocks', async () => {
     const themeJs = await import('../src/utils/theme.js');
     const dotJs = await import('../src/utils/dotMatrix.js');
+    const wcalJs = await import('../src/views/weeklyCalendar.js');
 
     assert.deepEqual(
       themeJs.DESIGN_STYLES.map((s) => s.id),
-      ['liquid', 'puck', 'pop', 'dot']
+      ['liquid', 'puck', 'pop', 'dot', 'broth']
     );
     assert.equal(themeJs.normalizeDesignStyle('linear'), 'puck');
     assert.equal(themeJs.normalizeDesignStyle('fintech'), 'pop');
     assert.equal(themeJs.normalizeDesignStyle('liquid'), 'liquid');
     assert.equal(themeJs.normalizeDesignStyle('dot'), 'dot');
+    assert.equal(themeJs.normalizeDesignStyle('broth'), 'broth');
     assert.equal(themeJs.normalizeDesignStyle('unknown-style'), 'liquid');
 
     assert.equal(themeJs.getThemeColorMetaValue('liquid', 'light'), '#dce9fc');
@@ -2192,12 +2195,67 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.equal(themeJs.getThemeColorMetaValue('pop', 'light'), '#fffbeb');
     assert.equal(themeJs.getThemeColorMetaValue('dot', 'light'), '#faf2e0');
     assert.equal(themeJs.getThemeColorMetaValue('dot', 'dark'), '#171412');
+    assert.equal(themeJs.getThemeColorMetaValue('broth', 'light'), '#ede5da');
+    assert.equal(themeJs.getThemeColorMetaValue('broth', 'dark'), '#120f0d');
 
     const pickerHtml = themeJs.renderDesignStylePicker('dot');
     assert.ok(pickerHtml.includes('data-val="liquid"'));
     assert.ok(pickerHtml.includes('data-val="puck"'));
     assert.ok(pickerHtml.includes('data-val="pop"'));
+    assert.ok(pickerHtml.includes('data-val="broth"'));
     assert.ok(pickerHtml.includes('style-option-card is-preview-dot active'));
+
+    // Name-only Korean preset font picker + Google Fonts parser & input box
+    assert.deepEqual(
+      themeJs.KOREAN_FONTS.map((f) => f.id),
+      ['pretendard', 'wanted', 'suite', 'nanumneo', 'gmarket']
+    );
+    assert.equal(themeJs.parseGoogleFontFamilyInput('gowun dodum'), 'Gowun Dodum');
+    assert.equal(themeJs.parseGoogleFontFamilyInput('noto sans kr'), 'Noto Sans KR');
+    assert.equal(themeJs.parseGoogleFontFamilyInput('고운돋움'), 'Gowun Dodum');
+    assert.equal(themeJs.parseGoogleFontFamilyInput('주아'), 'Jua');
+    assert.equal(
+      themeJs.parseGoogleFontFamilyInput(
+        'https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;700&display=swap'
+      ),
+      'IBM Plex Sans KR'
+    );
+
+    const fontPickerHtml = themeJs.renderFontFamilyPicker('wanted', '');
+    assert.ok(fontPickerHtml.includes('class="font-name-btn active"'));
+    assert.ok(fontPickerHtml.includes('data-val="wanted"'));
+    assert.ok(!fontPickerHtml.includes('font-option-sample'));
+    assert.ok(fontPickerHtml.includes('data-google-font-input="true"'));
+    assert.ok(fontPickerHtml.includes('data-action="apply-google-font"'));
+
+    const googleActiveHtml = themeJs.renderFontFamilyPicker('google', '고운돋움');
+    assert.ok(googleActiveHtml.includes('google-font-box is-active'));
+    assert.ok(googleActiveHtml.includes('구글 폰트 적용 중: <strong>Gowun Dodum</strong>'));
+
+    // Smoked Broth liquid water color helpers & picker
+    assert.equal(themeJs.normalizeLiquidColor('water'), '#38bdf8');
+    assert.equal(themeJs.normalizeLiquidColor('#10B981'), '#10b981');
+    assert.equal(themeJs.normalizeLiquidColor('invalid-color'), '#f59e0b');
+    const liquidPickerHtml = themeJs.renderBrothLiquidColorPicker('#38bdf8');
+    assert.ok(liquidPickerHtml.includes('data-liquid-input="true"'));
+    assert.ok(liquidPickerHtml.includes('data-action="set-liquid-color"'));
+    assert.ok(liquidPickerHtml.includes('오션 워터'));
+
+    // Mon–Sun 1-week <-> 6-week calendar calculations & date status color classes
+    assert.equal(wcalJs.getMondayWeekStart('2026-12-27'), '2026-12-21'); // Sunday -> Monday of that week
+    assert.equal(wcalJs.getMondayWeekStart('2026-12-21'), '2026-12-21');
+    const grid6 = wcalJs.buildMonthGrid6Weeks('2026-12-27');
+    assert.equal(grid6.rows.length, 6);
+    assert.equal(grid6.rows[0].length, 7);
+    assert.equal(grid6.gridStart, '2026-11-30');
+    assert.equal(grid6.gridEnd, '2027-01-10');
+    assert.equal(wcalJs.formatRelativeDayKo('2026-12-27', '2026-12-27'), '오늘');
+    assert.equal(wcalJs.formatRelativeDayKo('2026-12-28', '2026-12-27'), '내일');
+    assert.equal(wcalJs.formatRelativeDayKo('2026-12-26', '2026-12-27'), '어제');
+    assert.equal(wcalJs.resolveCalendarDayColorClass({ achieved_count: 2, missed_count: 0, settled_count: 0, total_count: 2 }), 'state-ok');
+    assert.equal(wcalJs.resolveCalendarDayColorClass({ achieved_count: 0, missed_count: 1, settled_count: 0, total_count: 1 }), 'state-miss');
+    assert.equal(wcalJs.resolveCalendarDayColorClass({ achieved_count: 1, missed_count: 1, settled_count: 0, total_count: 2 }), 'state-mixed');
+    assert.equal(wcalJs.resolveCalendarDayColorClass({ achieved_count: 2, missed_count: 0, settled_count: 2, total_count: 2 }), 'state-settled');
 
     // Custom accent color picker + contrast ink + palette derivation
     assert.equal(themeJs.normalizeAccentColor('#2563EB'), 'cobalt');
@@ -2260,11 +2318,13 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.ok(appCss.includes(":root[data-style='dot'] .chip.active"));
     assert.ok(appCss.includes("var(--dot-bezel-inset)"));
     assert.ok(appCss.includes("var(--dot-puck-shadow)"));
+    assert.ok(appCss.includes(":root[data-style='broth']"));
+    assert.ok(appCss.includes(":root[data-font='google']"));
 
     const indexHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const swCode = fs.readFileSync(path.join(process.cwd(), 'public', 'sw.js'), 'utf8');
-    assert.ok(indexHtml.includes('/src/styles/app.css?v=24'));
-    assert.ok(swCode.includes("ktm-assets-v24"));
+    assert.ok(indexHtml.includes('/src/styles/app.css?v=25'));
+    assert.ok(swCode.includes("ktm-assets-v25"));
   });
 });
 

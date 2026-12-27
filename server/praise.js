@@ -764,6 +764,7 @@ export async function reviewPraiseCheck({ checkId, decision, note = '', actorNam
       targetParents: false,
       targetChild: true,
       tag: `praise-check-${row.id}`,
+      childQuery: `mode=praise&section=checklist&date=${row.check_date}`,
     });
   }
   return updated;
@@ -851,6 +852,7 @@ export async function createItemRequest({ child, body, sourceDevice = 'child_ui'
     targetParents: true,
     targetChild: false,
     tag: `praise-item-req-${created.id}`,
+    parentUrl: `/parent?mode=praise&tab=inbox&filter=item_request&focus=req-${created.id}`,
     webhookPayload: { request_id: created.id, title },
   });
 
@@ -908,6 +910,7 @@ export async function reviewItemRequest({ requestId, decision, overrides = {}, r
         targetParents: false,
         targetChild: true,
         tag: `praise-item-req-${reqRow.id}`,
+        childQuery: `mode=praise&section=requests&focus=c-req-${reqRow.id}`,
       });
     }
     return { request: updated, item: null };
@@ -969,6 +972,7 @@ export async function reviewItemRequest({ requestId, decision, overrides = {}, r
       targetParents: false,
       targetChild: true,
       tag: `praise-item-req-${reqRow.id}`,
+      childQuery: 'mode=praise&section=checklist',
     });
   }
   return { request: updatedReq, item: createdItem };
@@ -1071,6 +1075,7 @@ export async function createMoneySettlementRequest({ child, note = '', sourceDev
     targetParents: true,
     targetChild: false,
     tag: `praise-settle-${created.id}`,
+    parentUrl: `/parent?mode=praise&tab=inbox&filter=money_settlement&focus=settle-${created.id}`,
     webhookPayload: { settlement_id: created.id, net_amount: netAmount },
   });
 
@@ -1199,6 +1204,10 @@ export async function reviewMoneySettlement({ settlementId, decision, rejectionR
       targetParents: false,
       targetChild: true,
       tag: `praise-settle-${sRow.id}`,
+      childQuery:
+        decision === 'approve'
+          ? 'mode=praise&section=allowance'
+          : `mode=praise&section=requests&focus=c-settle-${sRow.id}`,
     });
   }
 
@@ -1311,6 +1320,7 @@ export async function createTimeRequest({
     targetParents: true,
     targetChild: false,
     tag: `praise-timereq-${created.id}`,
+    parentUrl: `/parent?mode=praise&tab=inbox&filter=time_request&focus=time-${created.id}`,
     webhookPayload: { time_request_id: created.id, net_minutes: netMinutes, target_week_start: resolvedWeek },
   });
 
@@ -1424,6 +1434,10 @@ export async function reviewTimeRequest({
       targetParents: false,
       targetChild: true,
       tag: `praise-timereq-${tRow.id}`,
+      childQuery:
+        decision === 'approve'
+          ? 'mode=timer&tab=ledger'
+          : `mode=praise&section=requests&focus=c-time-${tRow.id}`,
     });
   }
 
@@ -1902,6 +1916,18 @@ export function buildChildPraiseState(childId, dateStr = null, nowMs = Date.now(
   const currentWeekStart = getWeekStart(nowMs);
   const nextWeekStart = getNextWeekStart(currentWeekStart);
 
+  // Compute 6-week Mon-Sun range around selectedDate's month so calendar date numbers are color-coded immediately
+  const firstOfMonth = `${selectedDate.slice(0, 7)}-01`;
+  const gridStart = getWeekStart(firstOfMonth);
+  const [gsY, gsM, gsD] = gridStart.split('-').map(Number);
+  const geObj = new Date(Date.UTC(gsY, gsM - 1, gsD + 41));
+  const gridEnd = `${geObj.getUTCFullYear()}-${String(geObj.getUTCMonth() + 1).padStart(2, '0')}-${String(geObj.getUTCDate()).padStart(2, '0')}`;
+  const calendarDays = getPraiseCalendarSummary({
+    childId,
+    fromDate: gridStart,
+    toDate: gridEnd,
+  }).days;
+
   return {
     server_now_ms: nowMs,
     today_date: kst.dateStr,
@@ -1911,6 +1937,7 @@ export function buildChildPraiseState(childId, dateStr = null, nowMs = Date.now(
     next_week_start: nextWeekStart,
     next_week_label: formatWeekRangeKo(nextWeekStart),
     items: enrichedItems,
+    calendar_days: calendarDays,
     summary: {
       total_items: enrichedItems.length,
       checked_achieved_today: enrichedItems.filter((it) => it.today_check?.result === 'achieved').length,
@@ -1983,10 +2010,17 @@ export function searchPraiseHistory({
     .all(...params, Math.max(1, Math.min(500, Number(limit) || 150)));
 }
 
-export function getPraiseCalendarSummary({ childId = null, month = null } = {}) {
+export function getPraiseCalendarSummary({ childId = null, month = null, fromDate = null, toDate = null } = {}) {
   const targetMonth = month && isValidMonthStr(month) ? month : getKstParts().dateStr.slice(0, 7);
-  const clauses = ['pc.check_date LIKE ?'];
-  const params = [`${targetMonth}%`];
+  const clauses = [];
+  const params = [];
+  if (fromDate && toDate && isValidDateStr(fromDate) && isValidDateStr(toDate)) {
+    clauses.push('pc.check_date >= ?', 'pc.check_date <= ?');
+    params.push(fromDate, toDate);
+  } else {
+    clauses.push('pc.check_date LIKE ?');
+    params.push(`${targetMonth}%`);
+  }
   if (childId != null) {
     clauses.push('pc.child_id = ?');
     params.push(childId);
@@ -1994,6 +2028,7 @@ export function getPraiseCalendarSummary({ childId = null, month = null } = {}) 
   const rows = db
     .prepare(
       `SELECT pc.check_date,
+              COUNT(*) AS total_count,
               SUM(CASE WHEN pc.result = 'achieved' THEN 1 ELSE 0 END) AS achieved_count,
               SUM(CASE WHEN pc.result = 'missed' THEN 1 ELSE 0 END) AS missed_count,
               SUM(CASE WHEN pc.money_status = 'settled' THEN 1 ELSE 0 END) AS settled_count
@@ -2003,7 +2038,7 @@ export function getPraiseCalendarSummary({ childId = null, month = null } = {}) 
        ORDER BY pc.check_date ASC`
     )
     .all(...params);
-  return { month: targetMonth, days: rows };
+  return { month: targetMonth, from: fromDate || null, to: toDate || null, days: rows };
 }
 
 export function getPraiseAuditLogs({ childId = null, entityType = null, source = null, query = '', limit = 150 } = {}) {
@@ -2159,6 +2194,14 @@ export async function runPraisePendingReminderIfNeeded(nowMs = Date.now()) {
   if (pending.time_requests > 0) parts.push(`시간적용 ${pending.time_requests}`);
   if (pending.check_confirms > 0) parts.push(`달성확인 ${pending.check_confirms}`);
 
+  const activeFilters = [
+    pending.item_requests > 0 ? 'item_request' : null,
+    pending.money_settlements > 0 ? 'money_settlement' : null,
+    pending.time_requests > 0 ? 'time_request' : null,
+    pending.check_confirms > 0 ? 'check_confirm' : null,
+  ].filter(Boolean);
+  const targetFilter = activeFilters.length === 1 ? activeFilters[0] : 'all';
+
   await dispatchEventAlerts({
     childId: null,
     eventType: 'praise_pending_reminder',
@@ -2167,7 +2210,7 @@ export async function runPraisePendingReminderIfNeeded(nowMs = Date.now()) {
     targetParents: true,
     targetChild: false,
     tag: 'praise-pending-reminder',
-    parentUrl: '/parent',
+    parentUrl: `/parent?mode=praise&tab=inbox&filter=${targetFilter}`,
     webhookPayload: { pending },
   });
 

@@ -402,3 +402,82 @@ describe('Tablet route permissions & periodic approval reminder scheduler', () =
     assert.equal(rCool.reason, 'interval');
   });
 });
+
+describe('Phase 2: 10-item notification pagination, 6-week calendar API, and new frontend modules', () => {
+  test('paginates parent notifications 10 items per page and supports child_id filter', async () => {
+    const insertNotif = dbMod.db.prepare(
+      `INSERT INTO notifications_log (child_id, event_type, title, body, created_at)
+       VALUES (?, ?, ?, ?, ?)`
+    );
+    const baseTs = Date.now();
+    for (let i = 0; i < 14; i += 1) {
+      insertNotif.run(
+        i % 2 === 0 ? jiwoo.id : junwoo.id,
+        'praise_checked',
+        `알림 #${i + 1}`,
+        '테스트 페이징',
+        baseTs + i * 100
+      );
+    }
+
+    const page1 = await api('/api/parent/notifications?page=1&limit=10', { cookie: parentCookie });
+    assert.equal(page1.status, 200);
+    assert.equal(page1.json.page, 1);
+    assert.equal(page1.json.limit, 10);
+    assert.equal(page1.json.rows.length, 10);
+    assert.ok(page1.json.total >= 14);
+    assert.ok(page1.json.total_pages >= 2);
+
+    const page2 = await api('/api/parent/notifications?page=2&limit=10', { cookie: parentCookie });
+    assert.equal(page2.status, 200);
+    assert.equal(page2.json.page, 2);
+    assert.ok(page2.json.rows.length >= 4);
+    assert.notEqual(page1.json.rows[0].id, page2.json.rows[0].id);
+
+    const jiwooOnly = await api(`/api/parent/notifications?page=1&limit=10&child_id=${jiwoo.id}`, {
+      cookie: parentCookie,
+    });
+    assert.equal(jiwooOnly.status, 200);
+    for (const row of jiwooOnly.json.rows) {
+      assert.ok(row.child_id === null || row.child_id === jiwoo.id);
+    }
+
+    const overview = await api('/api/parent/overview', { cookie: parentCookie });
+    assert.equal(overview.status, 200);
+    assert.ok(overview.json.notifications_paged);
+    assert.equal(overview.json.notifications_paged.limit, 10);
+    assert.equal(overview.json.notifications_paged.rows.length, 10);
+  });
+
+  test('serves 6-week from/to praise calendar summaries for parent, child, and tablet and serves new ES modules', async () => {
+    const parentCal = await api(
+      `/api/parent/praise/calendar?from=2026-11-30&to=2027-01-10&child_id=${jiwoo.id}`,
+      { cookie: parentCookie }
+    );
+    assert.equal(parentCal.status, 200);
+    assert.equal(parentCal.json.from, '2026-11-30');
+    assert.equal(parentCal.json.to, '2027-01-10');
+    assert.ok(Array.isArray(parentCal.json.days));
+    const dec27 = parentCal.json.days.find((d) => d.check_date === '2026-12-27');
+    assert.ok(dec27);
+    assert.ok(Number(dec27.total_count) >= 1);
+
+    const childCal = await api(
+      `/api/child/${jiwoo.access_token}/praise/calendar?from=2026-11-30&to=2027-01-10`
+    );
+    assert.equal(childCal.status, 200);
+    assert.ok(Array.isArray(childCal.json.days));
+    assert.ok(childCal.json.days.some((d) => d.check_date === '2026-12-27'));
+
+    const childState = await api(`/api/child/${jiwoo.access_token}/praise/state?date=2026-12-27`);
+    assert.equal(childState.status, 200);
+    assert.ok(Array.isArray(childState.json.calendar_days));
+
+    for (const modPath of ['/src/views/weeklyCalendar.js', '/src/utils/brothTimer.js']) {
+      const modRes = await fetch(`${baseUrl}${modPath}`);
+      assert.equal(modRes.status, 200);
+      assert.ok((modRes.headers.get('content-type') || '').includes('javascript'));
+    }
+  });
+});
+

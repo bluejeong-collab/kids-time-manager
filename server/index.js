@@ -24,6 +24,7 @@ import {
   getTabletById,
   getAllTablets,
   getNotificationsLog,
+  getNotificationsLogPaged,
   getPushSubscriptions,
   getPushSubscriptionsWithTokens,
   getTargetPushSubscriptionsForChildAlert,
@@ -325,6 +326,7 @@ function buildParentOverview(nowMs = Date.now()) {
       endpoint_hash: hashEndpoint(endpoint),
     }));
   const notifications = getNotificationsLog(40);
+  const notificationsPaged = getNotificationsLogPaged({ page: 1, limit: 10 });
   const praisePending = getPraisePendingSummary();
 
   return {
@@ -349,6 +351,7 @@ function buildParentOverview(nowMs = Date.now()) {
     passkeys,
     push_devices: pushDevices,
     notifications,
+    notifications_paged: notificationsPaged,
   };
 }
 
@@ -641,6 +644,7 @@ const server = http.createServer(async (req, res) => {
         targetParents: true,
         targetChild: false,
         tag: `session-start-${info.lastInsertRowid}`,
+        parentUrl: '/parent?mode=timer&tab=overview',
         webhookPayload: {
           category,
           planned_minutes: plannedMinutes,
@@ -690,6 +694,7 @@ const server = http.createServer(async (req, res) => {
         targetParents: true,
         targetChild: false,
         tag: `session-end-${session.id}`,
+        parentUrl: '/parent?mode=timer&tab=overview',
         webhookPayload: {
           category: finalCategory,
           detail: finalDetail,
@@ -1128,6 +1133,22 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, buildParentOverview(Date.now()));
       }
 
+      if (method === 'GET' && pathname === '/api/parent/notifications') {
+        const page = Number(parsedUrl.searchParams.get('page') || 1);
+        const limit = Number(parsedUrl.searchParams.get('limit') || 10);
+        const cParam = parsedUrl.searchParams.get('child_id');
+        const childId = cParam && cParam !== 'all' ? Number(cParam) : null;
+        return sendJson(
+          res,
+          200,
+          getNotificationsLogPaged({
+            page,
+            limit,
+            childId: Number.isInteger(childId) ? childId : null,
+          })
+        );
+      }
+
       const handledPraise = await handleParentPraiseRoute({
         req,
         res,
@@ -1276,6 +1297,8 @@ const server = http.createServer(async (req, res) => {
             targetParents: true,
             targetChild: true,
             tag: `base-update-${childId}`,
+            parentUrl: '/parent?mode=timer&tab=overview',
+            childQuery: 'mode=timer',
           });
         } else if (body.weekday_allowed != null && weekdayAllowed !== child.weekday_allowed) {
           await dispatchEventAlerts({
@@ -1288,6 +1311,8 @@ const server = http.createServer(async (req, res) => {
             targetParents: true,
             targetChild: true,
             tag: `weekday-override-${childId}`,
+            parentUrl: '/parent?mode=timer&tab=overview',
+            childQuery: 'mode=timer',
           });
         }
 
@@ -1469,6 +1494,8 @@ const server = http.createServer(async (req, res) => {
           targetParents: true,
           targetChild: true,
           tag: `session-end-${s.id}`,
+          parentUrl: '/parent?mode=timer&tab=overview',
+          childQuery: 'mode=timer',
           webhookPayload: {
             ended_by: session.actor,
             duration_seconds: durationSeconds,
@@ -1519,6 +1546,8 @@ const server = http.createServer(async (req, res) => {
             targetParents: true,
             targetChild: true,
             tag: `holiday-${cid}-${holidayDate}`,
+            parentUrl: '/parent?mode=timer&tab=records',
+            childQuery: 'mode=timer&tab=ledger',
           });
           broadcastUpdate(cid);
         }
@@ -1570,6 +1599,8 @@ const server = http.createServer(async (req, res) => {
           targetParents: true,
           targetChild: true,
           tag: `adj-${childId}-${now}`,
+          parentUrl: '/parent?mode=timer&tab=records',
+          childQuery: 'mode=timer&tab=ledger',
         });
 
         broadcastUpdate(childId);

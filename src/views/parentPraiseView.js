@@ -1,0 +1,1543 @@
+import { apiFetch } from '../utils/api.js';
+import { escapeHtml, formatKstDateTime, getTodayKstDateStr } from '../utils/format.js';
+import { showToast } from '../components/toast.js';
+import { ICONS } from '../utils/icons.js';
+import {
+  CYCLE_LABELS,
+  ENTRY_TYPE_LABELS,
+  SOURCE_LABELS,
+  ACTION_LABELS,
+  ENTITY_LABELS,
+  WEEKDAY_KO,
+  formatWonSigned,
+  formatWonPlain,
+  formatShortDateNoWeekday,
+  shiftDateStr,
+  clampNonNegInt,
+  renderRewardPills,
+  renderStatusBadge,
+  renderAmountStepperMarkup,
+  renderDiffSummary,
+  formatRemindIntervalLabel,
+} from './praiseUtils.js';
+
+export function createParentPraiseController({ getChildren, getRender, onReloadOverview }) {
+  const today = getTodayKstDateStr();
+  const state = {
+    initialized: false,
+    loading: false,
+    subTab: 'inbox', // 'inbox' | 'items' | 'history' | 'allowance' | 'audit'
+    inbox: null,
+    items: [],
+    itemChildFilter: 'all',
+    showInactiveItems: true,
+    historyRows: [],
+    historyViewMode: 'table', // 'table' | 'calendar'
+    historyFrom: shiftDateStr(today, -6),
+    historyTo: today,
+    historyChildFilter: 'all',
+    historyCycleFilter: 'all',
+    historySettlementFilter: 'all',
+    historyQuery: '',
+    calendarMonth: today.slice(0, 7),
+    calendarDays: [],
+    allowance: null,
+    allowanceMonth: today.slice(0, 7),
+    allowanceChildFilter: 'all',
+    auditLogs: [],
+    auditSourceFilter: 'all',
+    auditEntityFilter: 'all',
+    auditQuery: '',
+    modal: null, // null | { type: 'item' | 'approve_item_req' | 'reject' | 'excel_preview' | 'allowance_entry' | 'allowance_rule', ... }
+    itemDraft: null,
+    rejectDraft: { kind: '', id: 0, reason: '' },
+    excelPreview: null,
+    entryDraft: null,
+    ruleDraft: null,
+    busy: false,
+  };
+
+  function defaultItemDraft(existing = null, reqOverride = null) {
+    if (existing) {
+      return {
+        id: existing.id,
+        child_id: existing.child_id == null ? 'all' : String(existing.child_id),
+        category: existing.category || '생활',
+        title: existing.title || '',
+        description: existing.description || '',
+        bonus_amount: Number(existing.bonus_amount ?? 500),
+        bonus_minutes: Number(existing.bonus_minutes ?? 0),
+        penalty_amount: Number(existing.penalty_amount ?? 0),
+        penalty_minutes: Number(existing.penalty_minutes ?? 0),
+        cycle: existing.cycle || 'daily',
+        start_date: existing.start_date || getTodayKstDateStr(),
+        end_date: existing.end_date || '',
+        requires_parent_confirm: Boolean(existing.requires_parent_confirm),
+      };
+    }
+    if (reqOverride) {
+      return {
+        requestId: reqOverride.id,
+        child_id: String(reqOverride.child_id),
+        category: reqOverride.category || '생활',
+        title: reqOverride.title || '',
+        description: reqOverride.description || '',
+        bonus_amount: Number(reqOverride.proposed_bonus_amount ?? 500),
+        bonus_minutes: Number(reqOverride.proposed_bonus_minutes ?? 0),
+        penalty_amount: Number(reqOverride.proposed_penalty_amount ?? 0),
+        penalty_minutes: Number(reqOverride.proposed_penalty_minutes ?? 0),
+        cycle: reqOverride.proposed_cycle || 'daily',
+        start_date: reqOverride.proposed_start_date || getTodayKstDateStr(),
+        end_date: reqOverride.proposed_end_date || '',
+        requires_parent_confirm: false,
+      };
+    }
+    // User-requested defaults: bonus 500 won / 0 min, penalty 0 won / 0 min
+    return {
+      id: null,
+      child_id: 'all',
+      category: '생활',
+      title: '',
+      description: '',
+      bonus_amount: 500,
+      bonus_minutes: 0,
+      penalty_amount: 0,
+      penalty_minutes: 0,
+      cycle: 'daily',
+      start_date: getTodayKstDateStr(),
+      end_date: '',
+      requires_parent_confirm: false,
+    };
+  }
+
+  async function loadTabData(tab = state.subTab, doRender = true) {
+    state.initialized = true;
+    state.loading = true;
+    try {
+      if (tab === 'inbox') {
+        state.inbox = await apiFetch('/api/parent/praise/inbox');
+      } else if (tab === 'items') {
+        const res = await apiFetch('/api/parent/praise/items?include_inactive=1');
+        state.items = res.items || [];
+      } else if (tab === 'history') {
+        if (state.historyViewMode === 'calendar') {
+          const qs = new URLSearchParams({ month: state.calendarMonth });
+          if (state.historyChildFilter !== 'all') qs.set('child_id', state.historyChildFilter);
+          const cal = await apiFetch(`/api/parent/praise/calendar?${qs.toString()}`);
+          state.calendarDays = cal.days || [];
+        } else {
+          const qs = new URLSearchParams({
+            from: state.historyFrom,
+            to: state.historyTo,
+          });
+          if (state.historyChildFilter !== 'all') qs.set('child_id', state.historyChildFilter);
+          if (state.historyCycleFilter !== 'all') qs.set('cycle', state.historyCycleFilter);
+          if (state.historySettlementFilter !== 'all') qs.set('settlement', state.historySettlementFilter);
+          if (state.historyQuery.trim()) qs.set('q', state.historyQuery.trim());
+          const res = await apiFetch(`/api/parent/praise/history?${qs.toString()}`);
+          state.historyRows = res.rows || [];
+        }
+      } else if (tab === 'allowance') {
+        const qs = new URLSearchParams({ month: state.allowanceMonth });
+        if (state.allowanceChildFilter !== 'all') qs.set('child_id', state.allowanceChildFilter);
+        state.allowance = await apiFetch(`/api/parent/allowance?${qs.toString()}`);
+      } else if (tab === 'audit') {
+        const qs = new URLSearchParams();
+        if (state.auditEntityFilter !== 'all') qs.set('entity_type', state.auditEntityFilter);
+        if (state.auditSourceFilter !== 'all') qs.set('source', state.auditSourceFilter);
+        if (state.auditQuery.trim()) qs.set('q', state.auditQuery.trim());
+        const res = await apiFetch(`/api/parent/praise/audit-logs?${qs.toString()}`);
+        state.auditLogs = res.logs || [];
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      state.loading = false;
+      if (doRender) getRender()();
+    }
+  }
+
+  function ensureLoaded() {
+    if (!state.initialized && !state.loading) {
+      loadTabData(state.subTab);
+    }
+  }
+
+  function refreshIfVisible() {
+    if (state.initialized && !state.loading) {
+      loadTabData(state.subTab);
+    }
+  }
+
+  function renderSubTabs() {
+    const pendingCount = Number(state.inbox?.summary?.total ?? 0);
+    const tabs = [
+      { id: 'inbox', label: '승인 대기', badge: pendingCount },
+      { id: 'items', label: '항목·엑셀(.xlsx)' },
+      { id: 'history', label: '날짜별 조회' },
+      { id: 'allowance', label: '용돈·지출' },
+      { id: 'audit', label: '변경 이력' },
+    ];
+    return `
+      <div class="praise-chip-scroll praise-subnav">
+        ${tabs
+          .map(
+            (t) => `
+              <button type="button" class="chip praise-subtab-btn ${state.subTab === t.id ? 'active' : ''}" data-action="pp-subtab" data-val="${t.id}">
+                <span>${t.label}</span>
+                ${t.badge ? `<span class="praise-inline-badge tabular">${t.badge}</span>` : ''}
+              </button>
+            `
+          )
+          .join('')}
+      </div>
+    `;
+  }
+
+  function renderReminderBar() {
+    const rs = state.inbox?.reminder_settings || {
+      praise_remind_enabled: true,
+      praise_remind_interval_minutes: 120,
+      praise_remind_quiet_start: '22:00',
+      praise_remind_quiet_end: '08:00',
+    };
+    const pending = Number(state.inbox?.summary?.total || 0);
+    const enabled = Boolean(rs.praise_remind_enabled);
+    return `
+      <div class="card praise-remind-card">
+        <div class="praise-remind-info">
+          <div class="praise-req-top" style="justify-content:flex-start; gap:8px;">
+            <span class="praise-pill ${enabled ? 'is-accent' : 'is-muted'}">${enabled ? '반복 알람 ON' : '반복 알람 OFF'}</span>
+            <strong>승인 대기 주기적 리마인드</strong>
+          </div>
+          <p class="helper-text" style="margin-top:4px;">
+            ${
+              enabled
+                ? `미처리 ${pending}건이 남아있으면 ${escapeHtml(formatRemindIntervalLabel(rs.praise_remind_interval_minutes))} 요약 알림 발송 (방해금지 ${escapeHtml(rs.praise_remind_quiet_start)}~${escapeHtml(rs.praise_remind_quiet_end)} KST)`
+                : '꺼짐 상태 — 자녀가 처음 요청할 때만 1회 알림이 발송됩니다.'
+            }
+          </p>
+        </div>
+        <div class="praise-remind-controls">
+          <select class="input praise-compact-select" data-pp-remind="interval" ${enabled ? '' : 'disabled'}>
+            ${[
+              [30, '30분마다'],
+              [60, '1시간마다'],
+              [120, '2시간마다'],
+              [180, '3시간마다'],
+              [360, '6시간마다'],
+            ]
+              .map(
+                ([v, lbl]) =>
+                  `<option value="${v}" ${Number(rs.praise_remind_interval_minutes) === v ? 'selected' : ''}>${lbl}</option>`
+              )
+              .join('')}
+          </select>
+          <button type="button" class="btn btn-sm ${enabled ? 'btn-primary' : ''}" data-action="pp-toggle-remind">
+            ${enabled ? '끄기' : '켜기'}
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderInbox() {
+    const inbox = state.inbox;
+    if (!inbox) return `<div class="card" style="padding:20px; text-align:center;"><p class="helper-text">승인 대기 목록 불러오는 중...</p></div>`;
+
+    const sum = inbox.summary || {};
+    const cards = [];
+
+    for (const r of inbox.item_requests || []) {
+      cards.push(`
+        <article class="card praise-inbox-card">
+          <div class="praise-req-top">
+            <span class="praise-pill is-accent">새 항목 요청</span>
+            <span class="helper-text">${escapeHtml(r.child_name)} · ${escapeHtml(formatKstDateTime(r.created_at))}</span>
+          </div>
+          <h4 class="praise-card-h">${escapeHtml(r.title)}</h4>
+          <div class="praise-pill-row">${renderRewardPills(r.proposed_bonus_amount, r.proposed_bonus_minutes, r.proposed_penalty_amount, r.proposed_penalty_minutes)}</div>
+          <p class="helper-text">주기: ${escapeHtml(CYCLE_LABELS[r.proposed_cycle] || r.proposed_cycle)} ${r.child_note ? `· 메모: "${escapeHtml(r.child_note)}"` : ''}</p>
+          <div class="praise-inbox-actions">
+            <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-approve-item-req" data-id="${r.id}">승인</button>
+            <button type="button" class="btn btn-sm" data-action="pp-edit-approve-req" data-id="${r.id}">조건 수정 후 승인</button>
+            <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="item_request" data-id="${r.id}">반려</button>
+          </div>
+        </article>
+      `);
+    }
+
+    for (const s of inbox.money_settlements || []) {
+      const isNeg = s.net_amount < 0;
+      const pendingReg = Number(s.pending_regular_amount || 0);
+      cards.push(`
+        <article class="card praise-inbox-card">
+          <div class="praise-req-top">
+            <span class="praise-pill is-ok">금액 정산 요청</span>
+            <span class="helper-text">${escapeHtml(s.child_name)} · ${escapeHtml(formatKstDateTime(s.requested_at))}</span>
+          </div>
+          <h4 class="praise-card-h">${escapeHtml(s.period_week_start)} 주차 정산 (${s.item_count}건)</h4>
+          <p class="helper-text tabular">보너스 +${Number(s.total_bonus_amount).toLocaleString('ko-KR')}원 − 벌금 ${Number(s.total_penalty_amount).toLocaleString('ko-KR')}원 = <strong class="${isNeg ? 'praise-neg' : 'praise-pos'}">${escapeHtml(formatWonSigned(s.net_amount))}</strong></p>
+          ${
+            isNeg
+              ? `<div class="praise-warn-box">벌금 초과분 ${Math.abs(s.net_amount).toLocaleString('ko-KR')}원은 정기 용돈${pendingReg > 0 ? `(대기 ${pendingReg.toLocaleString('ko-KR')}원)` : ''}에서 차감 반영됩니다.</div>`
+              : ''
+          }
+          <div class="praise-inbox-actions">
+            <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-review-settle" data-id="${s.id}" data-decision="approve">승인 · 용돈 반영</button>
+            <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="settlement" data-id="${s.id}">반려</button>
+          </div>
+        </article>
+      `);
+    }
+
+    for (const t of inbox.time_requests || []) {
+      cards.push(`
+        <article class="card praise-inbox-card">
+          <div class="praise-req-top">
+            <span class="praise-pill is-accent">시간 적용 요청</span>
+            <span class="helper-text">${escapeHtml(t.child_name)} · ${escapeHtml(formatKstDateTime(t.requested_at))}</span>
+          </div>
+          <h4 class="praise-card-h">미디어 시간 ${t.net_minutes >= 0 ? '+' : ''}${t.net_minutes}분 (${t.item_count}건)</h4>
+          <p class="helper-text tabular">희망 주차: <strong>${escapeHtml(t.target_week_start)}</strong> (+${t.total_bonus_minutes}분 / −${t.total_penalty_minutes}분)</p>
+          <div class="praise-inbox-actions">
+            <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-review-time" data-id="${t.id}" data-decision="approve">승인 · 시간 반영</button>
+            <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="time_request" data-id="${t.id}">반려</button>
+          </div>
+        </article>
+      `);
+    }
+
+    for (const ck of inbox.check_confirms || []) {
+      cards.push(`
+        <article class="card praise-inbox-card">
+          <div class="praise-req-top">
+            <span class="praise-pill is-warn">${ck.result === 'achieved' ? '달성 확인' : '벌금 확인'}</span>
+            <span class="helper-text">${escapeHtml(ck.child_name)} · ${escapeHtml(formatShortDateNoWeekday(ck.check_date))}</span>
+          </div>
+          <h4 class="praise-card-h">${escapeHtml(ck.snapshot_title)}</h4>
+          <div class="praise-pill-row">${renderRewardPills(ck.result === 'achieved' ? ck.snapshot_bonus_amount : 0, ck.result === 'achieved' ? ck.snapshot_bonus_minutes : 0, ck.result === 'missed' ? ck.snapshot_penalty_amount : 0, ck.result === 'missed' ? ck.snapshot_penalty_minutes : 0)}</div>
+          <div class="praise-inbox-actions">
+            <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-review-check" data-id="${ck.id}" data-decision="approve">확인 승인</button>
+            <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="check" data-id="${ck.id}">반려</button>
+          </div>
+        </article>
+      `);
+    }
+
+    return `
+      <div class="praise-stack">
+        ${renderReminderBar()}
+        <div class="records-kpi-grid praise-kpi-4">
+          <div class="records-kpi-card"><div class="records-kpi-label">전체 대기</div><div class="records-kpi-val tabular">${sum.total || 0}건</div></div>
+          <div class="records-kpi-card"><div class="records-kpi-label">항목 요청</div><div class="records-kpi-val tabular">${sum.item_requests || 0}건</div></div>
+          <div class="records-kpi-card"><div class="records-kpi-label">정산 · 시간</div><div class="records-kpi-val tabular">${(sum.money_settlements || 0) + (sum.time_requests || 0)}건</div></div>
+          <div class="records-kpi-card"><div class="records-kpi-label">달성/벌금 확인</div><div class="records-kpi-val tabular">${sum.check_confirms || 0}건</div></div>
+        </div>
+        ${
+          cards.length === 0
+            ? `<div class="card" style="text-align:center; padding:26px;"><p class="helper-text">현재 승인 대기 중인 요청이 없습니다. ✨</p></div>`
+            : `<div class="praise-inbox-grid">${cards.join('')}</div>`
+        }
+      </div>
+    `;
+  }
+
+  function renderItems() {
+    const children = getChildren();
+    const filtered = (state.items || []).filter((it) => {
+      if (!state.showInactiveItems && !it.is_active) return false;
+      if (state.itemChildFilter === 'all') return true;
+      if (state.itemChildFilter === 'common') return it.child_id == null;
+      return it.child_id == null || String(it.child_id) === String(state.itemChildFilter);
+    });
+
+    return `
+      <div class="praise-stack">
+        <div class="card praise-toolbar">
+          <div class="praise-chip-scroll">
+            <button type="button" class="chip ${state.itemChildFilter === 'all' ? 'active' : ''}" data-action="pp-item-filter" data-val="all">전체</button>
+            <button type="button" class="chip ${state.itemChildFilter === 'common' ? 'active' : ''}" data-action="pp-item-filter" data-val="common">공통</button>
+            ${children
+              .map(
+                (c) => `<button type="button" class="chip ${String(state.itemChildFilter) === String(c.id) ? 'active' : ''}" data-action="pp-item-filter" data-val="${c.id}">${escapeHtml(c.name)}</button>`
+              )
+              .join('')}
+          </div>
+          <div class="praise-toolbar-btns">
+            <button type="button" class="btn btn-sm" data-action="pp-export-xlsx">${ICONS.download}<span>현재 항목 엑셀(.xlsx) 받기</span></button>
+            <button type="button" class="btn btn-sm praise-accent-outline" data-action="pp-trigger-import">${ICONS.upload}<span>수정한 엑셀 업로드</span></button>
+            <input type="file" id="pp-xlsx-input" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style="display:none;" />
+            <button type="button" class="btn btn-sm btn-primary" data-action="pp-open-add-item">${ICONS.plus}<span>항목 추가</span></button>
+          </div>
+        </div>
+
+        <div class="card records-card">
+          <div class="records-table-desktop praise-table-scroll">
+            <table class="data-table praise-items-table">
+              <thead>
+                <tr>
+                  <th class="nowrap">ID</th>
+                  <th class="nowrap praise-col-target">대상</th>
+                  <th>분류 / 항목명</th>
+                  <th>칭찬 · 벌금 (혼합 가능)</th>
+                  <th class="nowrap">주기</th>
+                  <th class="nowrap">적용 기간</th>
+                  <th class="nowrap">확인 방식</th>
+                  <th class="nowrap" style="text-align:right;">관리</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${
+                  filtered.length === 0
+                    ? `<tr><td colspan="8" style="text-align:center; padding:24px;" class="helper-text">등록된 항목이 없습니다. [+ 항목 추가]로 시작해 보세요.</td></tr>`
+                    : filtered
+                        .map(
+                          (it) => `
+                            <tr class="${it.is_active ? '' : 'praise-row-archived'}">
+                              <td class="tabular muted nowrap">#${it.id}</td>
+                              <td class="nowrap praise-col-target"><span class="praise-target-pill">${escapeHtml(it.child_name || '공통')}</span></td>
+                              <td class="praise-col-title">
+                                <strong>${escapeHtml(it.title)}</strong>${it.is_active ? '' : ' <span class="praise-pill is-muted">보관됨</span>'}
+                                <div class="helper-text">${escapeHtml(it.category || '생활')}</div>
+                              </td>
+                              <td><div class="praise-pill-row" style="margin:0;">${renderRewardPills(it.bonus_amount, it.bonus_minutes, it.penalty_amount, it.penalty_minutes)}</div></td>
+                              <td class="nowrap">${escapeHtml(CYCLE_LABELS[it.cycle] || it.cycle)}</td>
+                              <td class="tabular muted nowrap">${escapeHtml(it.start_date)} ~ ${escapeHtml(it.end_date || '상시')}</td>
+                              <td class="nowrap muted">${it.requires_parent_confirm ? '개별 승인' : '정산 시 묶음'}</td>
+                              <td class="nowrap" style="text-align:right;">
+                                <button type="button" class="btn btn-sm" data-action="pp-edit-item" data-id="${it.id}">수정</button>
+                                ${
+                                  it.is_active
+                                    ? `<button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-archive-item" data-id="${it.id}">보관</button>`
+                                    : `<button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-restore-item" data-id="${it.id}">복원</button>`
+                                }
+                              </td>
+                            </tr>
+                          `
+                        )
+                        .join('')
+                }
+              </tbody>
+            </table>
+          </div>
+
+          <div class="records-table-mobile">
+            ${
+              filtered.length === 0
+                ? `<p class="helper-text" style="text-align:center; padding:18px;">등록된 항목이 없습니다.</p>`
+                : filtered
+                    .map(
+                      (it) => `
+                        <div class="praise-mobile-card ${it.is_active ? '' : 'praise-row-archived'}">
+                          <div class="praise-req-top">
+                            <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+                              <span class="praise-target-pill">${escapeHtml(it.child_name || '공통')}</span>
+                              <strong class="praise-ellipsis">${escapeHtml(it.title)}</strong>
+                            </div>
+                            <span class="helper-text nowrap">${escapeHtml(CYCLE_LABELS[it.cycle] || it.cycle)}</span>
+                          </div>
+                          <div class="praise-pill-row">${renderRewardPills(it.bonus_amount, it.bonus_minutes, it.penalty_amount, it.penalty_minutes)}</div>
+                          <div class="praise-req-top" style="margin-top:6px;">
+                            <span class="helper-text tabular">${escapeHtml(it.start_date)} ~ ${escapeHtml(it.end_date || '상시')}</span>
+                            <div style="display:flex; gap:6px;">
+                              <button type="button" class="btn btn-sm" data-action="pp-edit-item" data-id="${it.id}">수정</button>
+                              ${
+                                it.is_active
+                                  ? `<button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-archive-item" data-id="${it.id}">보관</button>`
+                                  : `<button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-restore-item" data-id="${it.id}">복원</button>`
+                              }
+                            </div>
+                          </div>
+                        </div>
+                      `
+                    )
+                    .join('')
+            }
+          </div>
+        </div>
+        <p class="helper-text">※ PC에서 <strong>현재 항목 엑셀(.xlsx) 받기</strong>로 내려받은 파일에서 ID를 유지해 수정·추가한 뒤 다시 업로드하면 미리보기(Diff)를 거쳐 반영되며 변경 이력에 자동 기록됩니다.</p>
+      </div>
+    `;
+  }
+
+  function renderHistory() {
+    const children = getChildren();
+    let contentHtml = '';
+
+    if (state.historyViewMode === 'calendar') {
+      const [yy, mm] = state.calendarMonth.split('-').map(Number);
+      const daysInMonth = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+      const firstDow = new Date(Date.UTC(yy, mm - 1, 1)).getUTCDay(); // 0=Sun
+      const offset = firstDow === 0 ? 6 : firstDow - 1; // Mon start
+      const dayMap = new Map((state.calendarDays || []).map((d) => [d.check_date, d]));
+      const cells = [];
+      for (let i = 0; i < offset; i++) cells.push(`<div class="praise-cal-cell is-empty"></div>`);
+      for (let d = 1; d <= daysInMonth; d++) {
+        const key = `${yy}-${String(mm).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        const info = dayMap.get(key);
+        cells.push(`
+          <div class="praise-cal-cell ${key === today ? 'is-today' : ''}">
+            <span class="tabular praise-cal-day">${d}</span>
+            ${
+              info
+                ? `<div class="praise-cal-marks">
+                     ${info.achieved_count > 0 ? `<span class="praise-pos">●${info.achieved_count}</span>` : ''}
+                     ${info.missed_count > 0 ? `<span class="praise-neg">○${info.missed_count}</span>` : ''}
+                     ${info.settled_count > 0 ? `<span class="praise-accent">★</span>` : ''}
+                   </div>`
+                : ''
+            }
+          </div>
+        `);
+      }
+      contentHtml = `
+        <div class="card">
+          <div class="praise-req-top" style="margin-bottom:10px;">
+            <input type="month" class="input" style="max-width:170px;" value="${escapeHtml(state.calendarMonth)}" data-pp-hist="month" />
+            <span class="helper-text">● 달성 · ○ 미달성 · ★ 정산완료</span>
+          </div>
+          <div class="praise-cal-head">${['월', '화', '수', '목', '금', '토', '일'].map((w) => `<div>${w}</div>`).join('')}</div>
+          <div class="praise-cal-grid">${cells.join('')}</div>
+        </div>
+      `;
+    } else {
+      contentHtml = `
+        <div class="card records-card">
+          <div class="praise-table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="nowrap">일자</th>
+                  <th class="nowrap">자녀</th>
+                  <th>항목 (스냅샷)</th>
+                  <th class="nowrap">결과</th>
+                  <th class="nowrap">금액 / 시간</th>
+                  <th class="nowrap">정산 상태 (독립)</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${
+                  state.historyRows.length === 0
+                    ? `<tr><td colspan="6" style="text-align:center; padding:22px;" class="helper-text">조건에 맞는 기록이 없습니다.</td></tr>`
+                    : state.historyRows
+                        .map(
+                          (r) => `
+                            <tr>
+                              <td class="tabular nowrap">${escapeHtml(formatShortDateNoWeekday(r.check_date))}</td>
+                              <td class="nowrap"><strong>${escapeHtml(r.child_name)}</strong></td>
+                              <td>${escapeHtml(r.snapshot_title)} <span class="helper-text">(${escapeHtml(CYCLE_LABELS[r.period_type] || r.period_type)})</span></td>
+                              <td class="nowrap"><span class="${r.result === 'missed' ? 'praise-neg' : 'praise-pos'}" style="font-weight:700;">${r.result === 'achieved' ? '달성' : '미달성'}</span></td>
+                              <td class="tabular nowrap">${r.result === 'achieved' ? `+${Number(r.snapshot_bonus_amount).toLocaleString()}원 / +${r.snapshot_bonus_minutes}분` : `−${Number(r.snapshot_penalty_amount).toLocaleString()}원 / −${r.snapshot_penalty_minutes}분`}</td>
+                              <td class="nowrap">
+                                <div class="praise-pill-row" style="margin:0;">
+                                  ${renderStatusBadge('금액', r.money_status)}
+                                  ${renderStatusBadge('시간', r.time_status)}
+                                </div>
+                              </td>
+                            </tr>
+                          `
+                        )
+                        .join('')
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="praise-stack">
+        <div class="card praise-toolbar">
+          <div class="praise-date-range">
+            <input type="date" class="input" data-pp-hist="from" value="${escapeHtml(state.historyFrom)}" />
+            <span class="helper-text">~</span>
+            <input type="date" class="input" data-pp-hist="to" value="${escapeHtml(state.historyTo)}" />
+            <select class="input praise-compact-select" data-pp-hist="child">
+              <option value="all" ${state.historyChildFilter === 'all' ? 'selected' : ''}>전체 자녀</option>
+              ${children.map((c) => `<option value="${c.id}" ${String(state.historyChildFilter) === String(c.id) ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
+            </select>
+            <select class="input praise-compact-select" data-pp-hist="settlement">
+              <option value="all" ${state.historySettlementFilter === 'all' ? 'selected' : ''}>정산 전체</option>
+              <option value="unsettled" ${state.historySettlementFilter === 'unsettled' ? 'selected' : ''}>미정산/미적용</option>
+              <option value="requested" ${state.historySettlementFilter === 'requested' ? 'selected' : ''}>요청됨</option>
+              <option value="settled" ${state.historySettlementFilter === 'settled' ? 'selected' : ''}>완료</option>
+            </select>
+            <input type="text" class="input" style="max-width:160px;" placeholder="항목명 검색" data-pp-hist="q" value="${escapeHtml(state.historyQuery)}" />
+            <button type="button" class="btn btn-sm btn-primary" data-action="pp-search-history">검색</button>
+          </div>
+          <div class="seg-switch">
+            <button type="button" class="seg-switch-btn ${state.historyViewMode === 'table' ? 'active' : ''}" data-action="pp-hist-mode" data-val="table">리스트</button>
+            <button type="button" class="seg-switch-btn ${state.historyViewMode === 'calendar' ? 'active' : ''}" data-action="pp-hist-mode" data-val="calendar">달력</button>
+          </div>
+        </div>
+        ${contentHtml}
+      </div>
+    `;
+  }
+
+  // Exact ledger column order requested by user:
+  // 일자(요일 제외) | 자녀 | 정산 | 금액 | 내용 | 구분/출처
+  function renderAllowance() {
+    const a = state.allowance;
+    if (!a) return `<div class="card" style="padding:20px; text-align:center;"><p class="helper-text">용돈·지출 정보를 불러오는 중...</p></div>`;
+    const balances = a.balances || [];
+    const rules = a.rules || [];
+    const entries = a.entries || [];
+    const totals = a.totals || {};
+
+    return `
+      <div class="praise-stack">
+        <div class="records-kpi-grid praise-kpi-4">
+          ${balances
+            .map(
+              (b) => `
+                <div class="records-kpi-card">
+                  <div class="records-kpi-label">${escapeHtml(b.child_name)} 잔액</div>
+                  <div class="records-kpi-val tabular praise-pos">${escapeHtml(formatWonPlain(b.balance))}</div>
+                </div>
+              `
+            )
+            .join('')}
+          <div class="records-kpi-card"><div class="records-kpi-label">이달 비정기·칭찬</div><div class="records-kpi-val tabular">${escapeHtml(formatWonSigned((totals.irregular || 0) + (totals.praise_bonus || 0)))}</div></div>
+          <div class="records-kpi-card"><div class="records-kpi-label">이달 지출 누계</div><div class="records-kpi-val tabular praise-neg">${escapeHtml(formatWonSigned(totals.expense || 0))}</div></div>
+        </div>
+
+        <div class="card">
+          <div class="praise-req-top" style="margin-bottom:10px;">
+            <h3 class="card-title">정기 용돈 자동 규칙</h3>
+            <button type="button" class="btn btn-sm btn-primary" data-action="pp-open-rule">${ICONS.plus}<span>규칙 추가</span></button>
+          </div>
+          ${
+            rules.length === 0
+              ? `<p class="helper-text">설정된 정기 용돈 규칙이 없습니다. 규칙을 추가하면 스케줄러가 지정된 요일·시각에 중복 없이 자동 생성합니다.</p>`
+              : `<div class="praise-rule-grid">
+                  ${rules
+                    .map(
+                      (r) => `
+                        <div class="praise-rule-card">
+                          <div class="praise-req-top">
+                            <strong>${escapeHtml(r.child_name)} · ${escapeHtml(r.title)}</strong>
+                            <strong class="tabular">${Number(r.amount).toLocaleString('ko-KR')}원</strong>
+                          </div>
+                          <div class="praise-req-top helper-text" style="margin-top:4px;">
+                            <span>${r.cycle === 'weekly' ? `매주 ${WEEKDAY_KO[r.pay_day] || ''}요일` : `매월 ${r.pay_day}일`} ${escapeHtml(r.pay_time_hhmm || '09:00')}</span>
+                            <div style="display:flex; gap:6px; align-items:center;">
+                              <span class="praise-pill ${r.is_active ? 'is-ok' : 'is-muted'}">${r.is_active ? '자동 ON' : '중지'}</span>
+                              <button type="button" class="btn btn-sm" data-action="pp-toggle-rule" data-id="${r.id}" data-active="${r.is_active ? '0' : '1'}">${r.is_active ? '중지' : '켜기'}</button>
+                              <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-del-rule" data-id="${r.id}">삭제</button>
+                            </div>
+                          </div>
+                        </div>
+                      `
+                    )
+                    .join('')}
+                </div>`
+          }
+        </div>
+
+        <div class="card records-card">
+          <div class="praise-req-top" style="flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <h3 class="card-title">정기 · 비정기 · 지출 원장</h3>
+              <input type="month" class="input" style="max-width:148px;" value="${escapeHtml(state.allowanceMonth)}" data-pp-allow="month" />
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-open-entry" data-type="gift">${ICONS.plus}<span>비정기 용돈</span></button>
+              <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-entry" data-type="expense">${ICONS.minus}<span>지출 기록</span></button>
+            </div>
+          </div>
+          <div class="praise-table-scroll">
+            <table class="data-table praise-ledger-table">
+              <thead>
+                <tr>
+                  <th class="nowrap">일자</th>
+                  <th class="nowrap">자녀</th>
+                  <th class="nowrap">정산</th>
+                  <th class="nowrap" style="text-align:right;">금액</th>
+                  <th class="nowrap">내용</th>
+                  <th class="nowrap">구분 / 출처</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${
+                  entries.length === 0
+                    ? `<tr><td colspan="6" style="text-align:center; padding:22px;" class="helper-text">해당 월의 용돈·지출 내역이 없습니다.</td></tr>`
+                    : entries
+                        .map(
+                          (e) => `
+                            <tr>
+                              <td class="tabular nowrap">${escapeHtml(formatShortDateNoWeekday(e.entry_date))}</td>
+                              <td class="nowrap"><strong>${escapeHtml(e.child_name)}</strong></td>
+                              <td class="nowrap">
+                                ${
+                                  e.settlement_status === 'settled'
+                                    ? `<span class="praise-pill is-ok">완료</span>`
+                                    : `<button type="button" class="btn btn-sm praise-warn-btn" data-action="pp-settle-entry" data-id="${e.id}">미지급</button>`
+                                }
+                              </td>
+                              <td class="tabular nowrap ${e.amount < 0 ? 'praise-neg' : 'praise-pos'}" style="text-align:right; font-weight:800;">${escapeHtml(formatWonSigned(e.amount))}</td>
+                              <td class="nowrap">${escapeHtml(e.title)}</td>
+                              <td class="nowrap">
+                                <span class="praise-pill is-muted">${escapeHtml(ENTRY_TYPE_LABELS[e.entry_type] || e.entry_type)}</span>
+                                <span class="helper-text" style="margin-left:4px;">${escapeHtml(e.source_person || '')}</span>
+                              </td>
+                            </tr>
+                          `
+                        )
+                        .join('')
+                }
+              </tbody>
+            </table>
+          </div>
+          <p class="helper-text" style="margin-top:8px;">※ 열 순서: 일자(요일 제외) · 자녀 · 정산 · 금액 · 내용 · 구분/출처 (모바일에서 좌우 스크롤 가능)</p>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderAudit() {
+    return `
+      <div class="praise-stack">
+        <div class="card praise-toolbar">
+          <div class="praise-date-range">
+            <select class="input praise-compact-select" data-pp-audit="source">
+              <option value="all" ${state.auditSourceFilter === 'all' ? 'selected' : ''}>출처 전체</option>
+              <option value="web_ui" ${state.auditSourceFilter === 'web_ui' ? 'selected' : ''}>부모 웹</option>
+              <option value="excel_import" ${state.auditSourceFilter === 'excel_import' ? 'selected' : ''}>PC 엑셀</option>
+              <option value="child_ui" ${state.auditSourceFilter === 'child_ui' ? 'selected' : ''}>자녀폰</option>
+              <option value="tablet_ui" ${state.auditSourceFilter === 'tablet_ui' ? 'selected' : ''}>태블릿</option>
+              <option value="scheduler" ${state.auditSourceFilter === 'scheduler' ? 'selected' : ''}>스케줄러</option>
+            </select>
+            <input type="text" class="input" style="max-width:190px;" placeholder="실행자·요청자·사유 검색" data-pp-audit="q" value="${escapeHtml(state.auditQuery)}" />
+            <button type="button" class="btn btn-sm btn-primary" data-action="pp-search-audit">검색</button>
+          </div>
+        </div>
+        <div class="card records-card">
+          <div class="praise-table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="nowrap">일시</th>
+                  <th class="nowrap">요청자 → 처리자</th>
+                  <th class="nowrap">출처</th>
+                  <th class="nowrap">대상 / 동작</th>
+                  <th>변경 내용 (Diff) / 사유</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${
+                  state.auditLogs.length === 0
+                    ? `<tr><td colspan="5" style="text-align:center; padding:22px;" class="helper-text">변경 이력이 없습니다.</td></tr>`
+                    : state.auditLogs
+                        .map(
+                          (l) => `
+                            <tr>
+                              <td class="tabular muted nowrap">${escapeHtml(formatKstDateTime(l.created_at))}</td>
+                              <td class="nowrap"><span class="muted">${escapeHtml(l.requested_by_name || '-')}</span> → <strong>${escapeHtml(l.actor_name || '-')}</strong></td>
+                              <td class="nowrap"><span class="praise-pill is-muted">${escapeHtml(SOURCE_LABELS[l.source] || l.source)}</span></td>
+                              <td class="nowrap"><strong>${escapeHtml(ENTITY_LABELS[l.entity_type] || l.entity_type)}</strong> · ${escapeHtml(ACTION_LABELS[l.action] || l.action)}</td>
+                              <td>
+                                <div class="praise-diff-wrap">${renderDiffSummary(l.diff_json)}</div>
+                                ${l.reason ? `<div class="helper-text" style="margin-top:2px;">사유: ${escapeHtml(l.reason)}</div>` : ''}
+                              </td>
+                            </tr>
+                          `
+                        )
+                        .join('')
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPanel() {
+    ensureLoaded();
+    let body = '';
+    if (state.subTab === 'items') body = renderItems();
+    else if (state.subTab === 'history') body = renderHistory();
+    else if (state.subTab === 'allowance') body = renderAllowance();
+    else if (state.subTab === 'audit') body = renderAudit();
+    else body = renderInbox();
+
+    return `
+      <div class="praise-wrap">
+        ${renderSubTabs()}
+        ${body}
+      </div>
+    `;
+  }
+
+  function renderModal() {
+    if (!state.modal) return '';
+    const children = getChildren();
+
+    if (state.modal.type === 'item' || state.modal.type === 'approve_item_req') {
+      const d = state.itemDraft;
+      const isApproveMode = state.modal.type === 'approve_item_req';
+      return `
+        <div class="modal-backdrop" data-action="pp-close-modal-bg">
+          <div class="modal praise-modal-lg">
+            <div class="modal-head">
+              <h3 class="modal-title">${isApproveMode ? '조건 수정 후 승인 · 항목 등록' : d.id ? '칭찬 · 벌금 항목 수정' : '칭찬 · 벌금 항목 등록'}</h3>
+              <button type="button" class="btn btn-sm" data-action="pp-close-modal">닫기</button>
+            </div>
+            <div class="modal-body praise-stack">
+              <div class="praise-field">
+                <label class="praise-label" for="pp-item-title">항목명</label>
+                <input id="pp-item-title" class="input" placeholder="예: 학교 숙제 마감 전 완료" value="${escapeHtml(d.title)}" data-pp-item="title" />
+              </div>
+              <div class="praise-grid-3">
+                <div class="praise-field">
+                  <label class="praise-label" for="pp-item-target">대상 자녀</label>
+                  <select id="pp-item-target" class="input" data-pp-item="child_id">
+                    <option value="all" ${d.child_id === 'all' ? 'selected' : ''}>전체 공통</option>
+                    ${children.map((c) => `<option value="${c.id}" ${String(d.child_id) === String(c.id) ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="praise-field">
+                  <label class="praise-label" for="pp-item-cat">분류</label>
+                  <input id="pp-item-cat" class="input" value="${escapeHtml(d.category)}" data-pp-item="category" />
+                </div>
+                <div class="praise-field">
+                  <label class="praise-label" for="pp-item-cycle">주기 (일별 체크)</label>
+                  <select id="pp-item-cycle" class="input" data-pp-item="cycle">
+                    <option value="daily" ${d.cycle === 'daily' ? 'selected' : ''}>일간</option>
+                    <option value="weekly" ${d.cycle === 'weekly' ? 'selected' : ''}>주간(일별)</option>
+                    <option value="monthly" ${d.cycle === 'monthly' ? 'selected' : ''}>월간(일별)</option>
+                    <option value="once" ${d.cycle === 'once' ? 'selected' : ''}>수시</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="praise-dual-box">
+                <div class="praise-sub-card is-ok">
+                  <div class="praise-sub-title">달성 시 칭찬 (기본 500원 / 0분)</div>
+                  ${renderAmountStepperMarkup({ idPrefix: 'pp-item', field: 'bonus_amount', value: d.bonus_amount, label: '보너스 금액 (원 · 500원 단위)', actionName: 'pp-step-item' })}
+                  <div class="praise-field">
+                    <label class="praise-label" for="pp-item-bonus_minutes">보너스 시간 (분 · 0 이상)</label>
+                    <input id="pp-item-bonus_minutes" type="number" min="0" step="1" value="${d.bonus_minutes}" data-praise-input="bonus_minutes" class="input tabular" />
+                  </div>
+                </div>
+
+                <div class="praise-sub-card is-danger">
+                  <div class="praise-sub-title">미달성 시 벌금 (기본 0원 / 0분)</div>
+                  ${renderAmountStepperMarkup({ idPrefix: 'pp-item', field: 'penalty_amount', value: d.penalty_amount, label: '벌금 금액 (원 · 500원 단위)', actionName: 'pp-step-item' })}
+                  <div class="praise-field">
+                    <label class="praise-label" for="pp-item-penalty_minutes">차감 시간 (분 · 0 이상, 음수 불가)</label>
+                    <input id="pp-item-penalty_minutes" type="number" min="0" step="1" value="${d.penalty_minutes}" data-praise-input="penalty_minutes" class="input tabular" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="praise-grid-2">
+                <div class="praise-field">
+                  <label class="praise-label" for="pp-item-start">적용 시작일</label>
+                  <input id="pp-item-start" type="date" class="input" value="${escapeHtml(d.start_date)}" data-pp-item="start_date" />
+                </div>
+                <div class="praise-field">
+                  <label class="praise-label" for="pp-item-end">적용 종료일 (비우면 상시)</label>
+                  <input id="pp-item-end" type="date" class="input" value="${escapeHtml(d.end_date)}" data-pp-item="end_date" />
+                </div>
+              </div>
+
+              <div class="praise-field">
+                <label class="praise-label" for="pp-item-desc">설명 / 달성 기준 (선택)</label>
+                <input id="pp-item-desc" class="input" value="${escapeHtml(d.description)}" data-pp-item="description" />
+              </div>
+
+              <label class="praise-toggle-row">
+                <input type="checkbox" ${d.requires_parent_confirm ? 'checked' : ''} data-pp-item="requires_parent_confirm" />
+                <span>체크할 때마다 부모 개별 승인 받기 (해제 시 정산·시간 요청에서 묶음 확인)</span>
+              </label>
+            </div>
+            <div class="modal-foot">
+              <button type="button" class="btn" data-action="pp-close-modal">취소</button>
+              <button type="button" class="btn btn-primary" data-action="pp-save-item" ${state.busy ? 'disabled' : ''}>${isApproveMode ? '승인 및 항목 등록' : '저장'}</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (state.modal.type === 'reject') {
+      return `
+        <div class="modal-backdrop" data-action="pp-close-modal-bg">
+          <div class="modal">
+            <div class="modal-head">
+              <h3 class="modal-title">요청 반려 및 사유 작성</h3>
+              <button type="button" class="btn btn-sm" data-action="pp-close-modal">닫기</button>
+            </div>
+            <div class="modal-body praise-stack">
+              <p class="helper-text">반려 시 사유 입력이 필수이며, 자녀 화면에 바로 표시되고 알림이 발송됩니다.</p>
+              <textarea id="pp-reject-reason" class="input" rows="3" placeholder="반려 사유를 입력해 주세요">${escapeHtml(state.rejectDraft.reason)}</textarea>
+            </div>
+            <div class="modal-foot">
+              <button type="button" class="btn" data-action="pp-close-modal">취소</button>
+              <button type="button" class="btn praise-danger-btn" data-action="pp-confirm-reject" ${state.busy ? 'disabled' : ''}>반려 확정</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (state.modal.type === 'excel_preview' && state.excelPreview) {
+      const p = state.excelPreview;
+      const s = p.summary || {};
+      const rows = p.rows || [];
+      return `
+        <div class="modal-backdrop" data-action="pp-close-modal-bg">
+          <div class="modal praise-modal-lg">
+            <div class="modal-head">
+              <h3 class="modal-title">Excel(.xlsx) 업로드 미리보기</h3>
+              <button type="button" class="btn btn-sm" data-action="pp-close-modal">닫기</button>
+            </div>
+            <div class="modal-body praise-stack">
+              <div class="praise-pill-row">
+                <span class="praise-pill is-ok">신규 ${s.create_count || 0}건</span>
+                <span class="praise-pill is-accent">수정 ${s.update_count || 0}건</span>
+                <span class="praise-pill is-muted">변경없음 ${s.unchanged_count || 0}건</span>
+                <span class="praise-pill is-danger">오류 ${s.error_count || 0}건 (반영 제외)</span>
+              </div>
+              <div class="praise-table-scroll" style="max-height:52vh;">
+                <table class="data-table">
+                  <thead>
+                    <tr><th class="nowrap">행</th><th class="nowrap">구분</th><th class="nowrap">대상</th><th>항목명</th><th>변경 / 오류 내용</th></tr>
+                  </thead>
+                  <tbody>
+                    ${rows
+                      .map(
+                        (r) => `
+                          <tr>
+                            <td class="tabular muted nowrap">${r.row_num}</td>
+                            <td class="nowrap">
+                              <span class="praise-pill ${r.mode === 'create' ? 'is-ok' : r.mode === 'update' ? 'is-accent' : r.mode === 'error' ? 'is-danger' : 'is-muted'}">
+                                ${r.mode === 'create' ? '신규' : r.mode === 'update' ? '수정' : r.mode === 'error' ? '오류' : '유지'}
+                              </span>
+                            </td>
+                            <td class="nowrap">${escapeHtml(r.payload?.target_label || '전체 공통')}</td>
+                            <td>${escapeHtml(r.payload?.title || '')}</td>
+                            <td>
+                              ${
+                                r.mode === 'error'
+                                  ? `<span class="praise-neg">${escapeHtml((r.errors || []).join(', '))}</span>`
+                                  : r.mode === 'update'
+                                    ? `<div class="praise-diff-wrap">${renderDiffSummary(r.diffs)}</div>`
+                                    : r.mode === 'create'
+                                      ? `<span class="helper-text">신규 등록 예정</span>`
+                                      : `<span class="helper-text">변경 없음</span>`
+                              }
+                            </td>
+                          </tr>
+                        `
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div class="modal-foot">
+              <button type="button" class="btn" data-action="pp-close-modal">취소</button>
+              <button type="button" class="btn btn-primary" data-action="pp-commit-xlsx" ${(s.create_count || 0) + (s.update_count || 0) === 0 || state.busy ? 'disabled' : ''}>
+                정상 ${(s.create_count || 0) + (s.update_count || 0)}건 반영
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (state.modal.type === 'allowance_entry') {
+      const e = state.entryDraft;
+      return `
+        <div class="modal-backdrop" data-action="pp-close-modal-bg">
+          <div class="modal">
+            <div class="modal-head">
+              <h3 class="modal-title">${e.entry_type === 'expense' ? '지출 기록 (부모)' : '비정기 용돈 등록'}</h3>
+              <button type="button" class="btn btn-sm" data-action="pp-close-modal">닫기</button>
+            </div>
+            <div class="modal-body praise-stack">
+              <div class="praise-grid-2">
+                <div class="praise-field">
+                  <label class="praise-label">대상 자녀</label>
+                  <select class="input" data-pp-entry="child_id">
+                    ${children.map((c) => `<option value="${c.id}" ${String(e.child_id) === String(c.id) ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="praise-field">
+                  <label class="praise-label">구분</label>
+                  <select class="input" data-pp-entry="entry_type">
+                    <option value="gift" ${e.entry_type === 'gift' ? 'selected' : ''}>비정기(선물/특별)</option>
+                    <option value="regular" ${e.entry_type === 'regular' ? 'selected' : ''}>정기 용돈</option>
+                    <option value="other" ${e.entry_type === 'other' ? 'selected' : ''}>기타 수입</option>
+                    <option value="penalty" ${e.entry_type === 'penalty' ? 'selected' : ''}>벌금 차감</option>
+                    <option value="expense" ${e.entry_type === 'expense' ? 'selected' : ''}>지출</option>
+                  </select>
+                </div>
+                <div class="praise-field">
+                  <label class="praise-label">일자</label>
+                  <input type="date" class="input" value="${escapeHtml(e.entry_date)}" data-pp-entry="entry_date" />
+                </div>
+                <div class="praise-field">
+                  <label class="praise-label">금액 (원)</label>
+                  <input type="number" min="1" step="100" class="input tabular" value="${e.amount}" data-pp-entry="amount" />
+                </div>
+              </div>
+              <div class="praise-field">
+                <label class="praise-label">내용</label>
+                <input class="input" placeholder="예: 할머니 설날 특별 용돈" value="${escapeHtml(e.title)}" data-pp-entry="title" />
+              </div>
+              <div class="praise-field">
+                <label class="praise-label">출처 / 주는 사람</label>
+                <input class="input" placeholder="예: 할머니, 할아버지, 아빠" value="${escapeHtml(e.source_person)}" data-pp-entry="source_person" />
+              </div>
+            </div>
+            <div class="modal-foot">
+              <button type="button" class="btn" data-action="pp-close-modal">취소</button>
+              <button type="button" class="btn btn-primary" data-action="pp-save-entry" ${state.busy ? 'disabled' : ''}>저장</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (state.modal.type === 'allowance_rule') {
+      const r = state.ruleDraft;
+      return `
+        <div class="modal-backdrop" data-action="pp-close-modal-bg">
+          <div class="modal">
+            <div class="modal-head">
+              <h3 class="modal-title">정기 용돈 자동 규칙 추가</h3>
+              <button type="button" class="btn btn-sm" data-action="pp-close-modal">닫기</button>
+            </div>
+            <div class="modal-body praise-stack">
+              <div class="praise-grid-2">
+                <div class="praise-field">
+                  <label class="praise-label">대상 자녀</label>
+                  <select class="input" data-pp-rule="child_id">
+                    ${children.map((c) => `<option value="${c.id}" ${String(r.child_id) === String(c.id) ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="praise-field">
+                  <label class="praise-label">주기</label>
+                  <select class="input" data-pp-rule="cycle">
+                    <option value="weekly" ${r.cycle === 'weekly' ? 'selected' : ''}>매주</option>
+                    <option value="monthly" ${r.cycle === 'monthly' ? 'selected' : ''}>매월</option>
+                  </select>
+                </div>
+                <div class="praise-field">
+                  <label class="praise-label">${r.cycle === 'weekly' ? '지급 요일' : '지급 일자 (1~31)'}</label>
+                  ${
+                    r.cycle === 'weekly'
+                      ? `<select class="input" data-pp-rule="pay_day">${WEEKDAY_KO.map((w, idx) => `<option value="${idx}" ${Number(r.pay_day) === idx ? 'selected' : ''}>${w}요일</option>`).join('')}</select>`
+                      : `<input type="number" min="1" max="31" class="input tabular" value="${r.pay_day}" data-pp-rule="pay_day" />`
+                  }
+                </div>
+                <div class="praise-field">
+                  <label class="praise-label">자동 생성 시각</label>
+                  <input type="time" class="input" value="${escapeHtml(r.pay_time_hhmm)}" data-pp-rule="pay_time_hhmm" />
+                </div>
+              </div>
+              <div class="praise-grid-2">
+                <div class="praise-field">
+                  <label class="praise-label">규칙 이름</label>
+                  <input class="input" placeholder="예: 주간 정기 용돈" value="${escapeHtml(r.title)}" data-pp-rule="title" />
+                </div>
+                <div class="praise-field">
+                  <label class="praise-label">금액 (원)</label>
+                  <input type="number" min="500" step="500" class="input tabular" value="${r.amount}" data-pp-rule="amount" />
+                </div>
+              </div>
+            </div>
+            <div class="modal-foot">
+              <button type="button" class="btn" data-action="pp-close-modal">취소</button>
+              <button type="button" class="btn btn-primary" data-action="pp-save-rule" ${state.busy ? 'disabled' : ''}>규칙 저장</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    return '';
+  }
+
+  function handleInput(e) {
+    const pField = e.target.dataset.praiseInput;
+    if (pField && state.itemDraft) {
+      const raw = Number(e.target.value);
+      if (raw < 0) showToast('음수(-) 값은 입력할 수 없어 0으로 보정했습니다.', true);
+      const val = clampNonNegInt(raw, 0);
+      state.itemDraft[pField] = val;
+      if (raw < 0) e.target.value = String(val);
+      return true;
+    }
+    const iField = e.target.dataset.ppItem;
+    if (iField && state.itemDraft) {
+      state.itemDraft[iField] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+      return true;
+    }
+    if (e.target.id === 'pp-reject-reason') {
+      state.rejectDraft.reason = e.target.value;
+      return true;
+    }
+    const eField = e.target.dataset.ppEntry;
+    if (eField && state.entryDraft) {
+      state.entryDraft[eField] = eField === 'amount' ? clampNonNegInt(e.target.value, 0) : e.target.value;
+      return true;
+    }
+    const rField = e.target.dataset.ppRule;
+    if (rField && state.ruleDraft) {
+      state.ruleDraft[rField] = ['amount', 'pay_day'].includes(rField) ? Number(e.target.value) : e.target.value;
+      if (rField === 'cycle') getRender()();
+      return true;
+    }
+    const hField = e.target.dataset.ppHist;
+    if (hField) {
+      if (hField === 'from') state.historyFrom = e.target.value;
+      else if (hField === 'to') state.historyTo = e.target.value;
+      else if (hField === 'child') state.historyChildFilter = e.target.value;
+      else if (hField === 'settlement') state.historySettlementFilter = e.target.value;
+      else if (hField === 'q') state.historyQuery = e.target.value;
+      else if (hField === 'month') {
+        state.calendarMonth = e.target.value;
+        loadTabData('history');
+      }
+      return true;
+    }
+    if (e.target.dataset.ppAllow === 'month') {
+      state.allowanceMonth = e.target.value;
+      loadTabData('allowance');
+      return true;
+    }
+    const aField = e.target.dataset.ppAudit;
+    if (aField) {
+      if (aField === 'source') state.auditSourceFilter = e.target.value;
+      if (aField === 'q') state.auditQuery = e.target.value;
+      return true;
+    }
+    return false;
+  }
+
+  async function handleChange(e) {
+    if (e.target.id === 'pp-xlsx-input') {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return true;
+      try {
+        const ab = await file.arrayBuffer();
+        const res = await fetch('/api/parent/praise/items/import/preview', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+          body: ab,
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(json.error || '엑셀 미리보기 실패');
+        state.excelPreview = json;
+        state.modal = { type: 'excel_preview' };
+        getRender()();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return true;
+    }
+    if (e.target.dataset.ppRemind === 'interval') {
+      try {
+        await apiFetch('/api/parent/praise/reminder-settings', {
+          method: 'PUT',
+          body: { praise_remind_interval_minutes: Number(e.target.value) },
+        });
+        await loadTabData('inbox');
+        showToast(`반복 알람 간격을 ${formatRemindIntervalLabel(Number(e.target.value))}(으)로 저장했습니다.`);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return true;
+    }
+    return handleInput(e);
+  }
+
+  async function handleClick(btn, e) {
+    const act = btn.dataset.action || '';
+    if (!act.startsWith('pp-')) return false;
+    if (act === 'pp-close-modal-bg' && e.target !== btn) return true;
+
+    if (act === 'pp-close-modal' || act === 'pp-close-modal-bg') {
+      state.modal = null;
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-subtab') {
+      state.subTab = btn.dataset.val;
+      await loadTabData(state.subTab);
+      return true;
+    }
+    if (act === 'pp-toggle-remind') {
+      const cur = Boolean(state.inbox?.reminder_settings?.praise_remind_enabled);
+      try {
+        await apiFetch('/api/parent/praise/reminder-settings', {
+          method: 'PUT',
+          body: { praise_remind_enabled: !cur },
+        });
+        await loadTabData('inbox');
+        showToast(!cur ? '승인 대기 반복 알람을 켰습니다.' : '승인 대기 반복 알람을 껐습니다.');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return true;
+    }
+    if (act === 'pp-item-filter') {
+      state.itemChildFilter = btn.dataset.val;
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-open-add-item') {
+      state.itemDraft = defaultItemDraft();
+      state.modal = { type: 'item' };
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-edit-item') {
+      const exist = state.items.find((x) => x.id === Number(btn.dataset.id));
+      if (!exist) return true;
+      state.itemDraft = defaultItemDraft(exist);
+      state.modal = { type: 'item' };
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-step-item') {
+      const f = btn.dataset.field;
+      state.itemDraft[f] = Math.max(0, Number(state.itemDraft[f] || 0) + Number(btn.dataset.delta));
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-save-item') {
+      if (state.busy || !state.itemDraft) return true;
+      const d = state.itemDraft;
+      if (!d.title.trim()) { showToast('항목명을 입력해 주세요.', true); return true; }
+      state.busy = true;
+      try {
+        const payload = {
+          child_id: d.child_id === 'all' ? null : Number(d.child_id),
+          category: d.category,
+          title: d.title.trim(),
+          description: d.description,
+          bonus_amount: clampNonNegInt(d.bonus_amount, 0),
+          bonus_minutes: clampNonNegInt(d.bonus_minutes, 0),
+          penalty_amount: clampNonNegInt(d.penalty_amount, 0),
+          penalty_minutes: clampNonNegInt(d.penalty_minutes, 0),
+          cycle: d.cycle,
+          start_date: d.start_date,
+          end_date: d.end_date || null,
+          requires_parent_confirm: Boolean(d.requires_parent_confirm),
+        };
+        if (state.modal?.type === 'approve_item_req' && d.requestId) {
+          await apiFetch(`/api/parent/praise/item-requests/${d.requestId}/review`, {
+            method: 'POST',
+            body: { decision: 'approve', overrides: payload },
+          });
+          showToast('조건 수정 후 승인·등록했습니다.');
+        } else if (d.id) {
+          await apiFetch(`/api/parent/praise/items/${d.id}`, { method: 'PUT', body: payload });
+          showToast('항목을 수정했습니다 (변경 이력 저장됨).');
+        } else {
+          await apiFetch('/api/parent/praise/items', { method: 'POST', body: payload });
+          showToast('새 칭찬·벌금 항목을 등록했습니다.');
+        }
+        state.modal = null;
+        await onReloadOverview?.();
+        await loadTabData(state.subTab);
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
+      }
+      return true;
+    }
+    if (act === 'pp-archive-item') {
+      try {
+        await apiFetch(`/api/parent/praise/items/${btn.dataset.id}`, { method: 'DELETE' });
+        showToast('항목을 보관(비활성화)했습니다.');
+        await loadTabData('items');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return true;
+    }
+    if (act === 'pp-restore-item') {
+      try {
+        await apiFetch(`/api/parent/praise/items/${btn.dataset.id}/restore`, { method: 'POST', body: {} });
+        showToast('항목을 복원했습니다.');
+        await loadTabData('items');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return true;
+    }
+    if (act === 'pp-export-xlsx') {
+      try {
+        const res = await fetch('/api/parent/praise/items/export.xlsx', { credentials: 'same-origin' });
+        if (!res.ok) throw new Error('엑셀 다운로드 실패');
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `praise-items-${getTodayKstDateStr()}.xlsx`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast('현재 항목 엑셀(.xlsx)을 다운로드했습니다.');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return true;
+    }
+    if (act === 'pp-trigger-import') {
+      document.getElementById('pp-xlsx-input')?.click();
+      return true;
+    }
+    if (act === 'pp-commit-xlsx') {
+      if (state.busy || !state.excelPreview?.rows) return true;
+      state.busy = true;
+      try {
+        const res = await apiFetch('/api/parent/praise/items/import/commit', {
+          method: 'POST',
+          body: { rows: state.excelPreview.rows },
+        });
+        state.modal = null;
+        state.excelPreview = null;
+        showToast(`엑셀 반영 완료: 신규 ${res.created}건 · 수정 ${res.updated}건`);
+        await loadTabData('items');
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
+      }
+      return true;
+    }
+    if (act === 'pp-approve-item-req') {
+      try {
+        await apiFetch(`/api/parent/praise/item-requests/${btn.dataset.id}/review`, {
+          method: 'POST',
+          body: { decision: 'approve' },
+        });
+        showToast('항목 요청을 승인했습니다.');
+        await onReloadOverview?.();
+        await loadTabData('inbox');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return true;
+    }
+    if (act === 'pp-edit-approve-req') {
+      const req = (state.inbox?.item_requests || []).find((r) => r.id === Number(btn.dataset.id));
+      if (!req) return true;
+      state.itemDraft = defaultItemDraft(null, req);
+      state.modal = { type: 'approve_item_req' };
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-review-settle') {
+      try {
+        await apiFetch(`/api/parent/praise/settlements/${btn.dataset.id}/review`, {
+          method: 'POST',
+          body: { decision: btn.dataset.decision },
+        });
+        showToast('주간 정산을 승인하고 용돈 원장에 반영했습니다.');
+        await onReloadOverview?.();
+        await loadTabData('inbox');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return true;
+    }
+    if (act === 'pp-review-time') {
+      try {
+        await apiFetch(`/api/parent/praise/time-requests/${btn.dataset.id}/review`, {
+          method: 'POST',
+          body: { decision: btn.dataset.decision },
+        });
+        showToast('시간 적용을 승인해 미디어 잔여 시간에 반영했습니다.');
+        await onReloadOverview?.();
+        await loadTabData('inbox');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return true;
+    }
+    if (act === 'pp-review-check') {
+      try {
+        await apiFetch(`/api/parent/praise/checks/${btn.dataset.id}/review`, {
+          method: 'POST',
+          body: { decision: btn.dataset.decision },
+        });
+        showToast('달성/벌금 기록을 승인했습니다.');
+        await onReloadOverview?.();
+        await loadTabData('inbox');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return true;
+    }
+    if (act === 'pp-open-reject') {
+      state.rejectDraft = { kind: btn.dataset.kind, id: Number(btn.dataset.id), reason: '' };
+      state.modal = { type: 'reject' };
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-confirm-reject') {
+      const reason = (document.getElementById('pp-reject-reason')?.value || state.rejectDraft.reason || '').trim();
+      if (!reason) { showToast('반려 사유를 반드시 입력해 주세요.', true); return true; }
+      const { kind, id } = state.rejectDraft;
+      const endpoint =
+        kind === 'item_request'
+          ? `/api/parent/praise/item-requests/${id}/review`
+          : kind === 'settlement'
+            ? `/api/parent/praise/settlements/${id}/review`
+            : kind === 'time_request'
+              ? `/api/parent/praise/time-requests/${id}/review`
+              : `/api/parent/praise/checks/${id}/review`;
+      try {
+        await apiFetch(endpoint, { method: 'POST', body: { decision: 'reject', rejection_reason: reason } });
+        state.modal = null;
+        showToast('반려 사유와 함께 자녀에게 알렸습니다.');
+        await onReloadOverview?.();
+        await loadTabData('inbox');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return true;
+    }
+    if (act === 'pp-search-history') {
+      await loadTabData('history');
+      return true;
+    }
+    if (act === 'pp-hist-mode') {
+      state.historyViewMode = btn.dataset.val;
+      await loadTabData('history');
+      return true;
+    }
+    if (act === 'pp-search-audit') {
+      await loadTabData('audit');
+      return true;
+    }
+    if (act === 'pp-open-entry') {
+      const firstChild = getChildren()[0];
+      state.entryDraft = {
+        child_id: firstChild ? String(firstChild.id) : '',
+        entry_type: btn.dataset.type || 'gift',
+        entry_date: getTodayKstDateStr(),
+        amount: 5000,
+        title: '',
+        source_person: '',
+      };
+      state.modal = { type: 'allowance_entry' };
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-save-entry') {
+      if (state.busy || !state.entryDraft) return true;
+      if (!state.entryDraft.title.trim()) { showToast('내용을 입력해 주세요.', true); return true; }
+      state.busy = true;
+      try {
+        await apiFetch('/api/parent/allowance/entries', {
+          method: 'POST',
+          body: { ...state.entryDraft, child_id: Number(state.entryDraft.child_id) },
+        });
+        state.modal = null;
+        showToast('용돈/지출 내역을 저장했습니다.');
+        await loadTabData('allowance');
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
+      }
+      return true;
+    }
+    if (act === 'pp-settle-entry') {
+      try {
+        await apiFetch(`/api/parent/allowance/entries/${btn.dataset.id}/settle`, { method: 'POST', body: {} });
+        showToast('지급 완료로 처리했습니다.');
+        await loadTabData('allowance');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return true;
+    }
+    if (act === 'pp-open-rule') {
+      const firstChild = getChildren()[0];
+      state.ruleDraft = {
+        child_id: firstChild ? String(firstChild.id) : '',
+        title: '주간 정기 용돈',
+        amount: 5000,
+        cycle: 'weekly',
+        pay_day: 0,
+        pay_time_hhmm: '09:00',
+      };
+      state.modal = { type: 'allowance_rule' };
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-save-rule') {
+      if (state.busy || !state.ruleDraft) return true;
+      state.busy = true;
+      try {
+        await apiFetch('/api/parent/allowance/rules', {
+          method: 'POST',
+          body: { ...state.ruleDraft, child_id: Number(state.ruleDraft.child_id) },
+        });
+        state.modal = null;
+        showToast('정기 용돈 자동 규칙을 추가했습니다.');
+        await loadTabData('allowance');
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
+      }
+      return true;
+    }
+    if (act === 'pp-toggle-rule') {
+      try {
+        await apiFetch(`/api/parent/allowance/rules/${btn.dataset.id}`, {
+          method: 'PUT',
+          body: { is_active: btn.dataset.active === '1' },
+        });
+        await loadTabData('allowance');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return true;
+    }
+    if (act === 'pp-del-rule') {
+      try {
+        await apiFetch(`/api/parent/allowance/rules/${btn.dataset.id}`, { method: 'DELETE' });
+        showToast('규칙을 삭제했습니다.');
+        await loadTabData('allowance');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  return {
+    state,
+    loadTabData,
+    refreshIfVisible,
+    renderPanel,
+    renderModal,
+    handleInput,
+    handleChange,
+    handleClick,
+  };
+}

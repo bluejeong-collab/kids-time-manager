@@ -37,6 +37,7 @@ import {
 } from '../utils/theme.js';
 import { renderDotClockMarkup, updateDotClockBoard } from '../utils/dotMatrix.js';
 import { ICONS } from '../utils/icons.js';
+import { createChildPraiseController } from './childPraiseView.js';
 
 export function mountTabletView(root, token) {
   root.className = 'app-shell tablet-shell';
@@ -48,7 +49,7 @@ export function mountTabletView(root, token) {
     selectedChildId: null,
     serverOffsetMs: 0,
     sseConnected: false,
-    activeTab: 'sessions', // 'sessions' | 'ledger'
+    activeTab: 'sessions', // 'sessions' | 'ledger' | 'praise'
     prevTabIdx: 0,
     modal: null, // null | 'start' | 'end' | 'theme'
     startDraft: { category: 'media', planned_minutes: 30, planned_detail: '' },
@@ -57,6 +58,13 @@ export function mountTabletView(root, token) {
     pushDiag: null,
     busy: false,
   };
+
+  const praiseCtrl = createChildPraiseController({
+    getApiBase: () => `/api/tablet/${encodeURIComponent(token)}`,
+    getChildInfo: () => getSelectedSnapshot()?.child || null,
+    getRender: () => render,
+    isTablet: true,
+  });
 
   let eventSource = null;
   let tickTimer = null;
@@ -152,6 +160,7 @@ export function mountTabletView(root, token) {
     });
     eventSource.addEventListener('update', () => {
       loadState();
+      if (ui.activeTab === 'praise') praiseCtrl.loadAll(true);
     });
     eventSource.onerror = () => {
       ui.sseConnected = false;
@@ -850,7 +859,7 @@ export function mountTabletView(root, token) {
           ? '#f59e0b'
           : child.avatar_color || 'var(--accent)';
     const orbClass = child.avatar_color === '#0D9488' ? 'teal' : 'blue';
-    const nextTabIdx = ui.activeTab === 'ledger' ? 1 : 0;
+    const nextTabIdx = ui.activeTab === 'praise' ? 2 : ui.activeTab === 'ledger' ? 1 : 0;
     const isDark = getResolvedColorScheme() === 'dark';
 
     root.innerHTML = `
@@ -963,18 +972,21 @@ export function mountTabletView(root, token) {
         </div>
 
         <div class="tablet-col-secondary">
-          <div class="tabs" role="tablist" style="--tab-count: 2;">
+          <div class="tabs" role="tablist" style="--tab-count: 3;">
             <div class="nav-slider" style="transform: translateX(${nextTabIdx * 100}%);"></div>
             <button type="button" class="tab-btn ${ui.activeTab === 'sessions' ? 'active' : ''}" data-action="switch-tab" data-tab="sessions">
               사용 기록 (${sessions.length})
             </button>
             <button type="button" class="tab-btn ${ui.activeTab === 'ledger' ? 'active' : ''}" data-action="switch-tab" data-tab="ledger">
-              추가·가감 내역 (${ledgerItems.length})
+              추가·가감 (${ledgerItems.length})
+            </button>
+            <button type="button" class="tab-btn ${ui.activeTab === 'praise' ? 'active' : ''}" data-action="switch-tab" data-tab="praise">
+              칭찬·용돈
             </button>
           </div>
 
           <section>
-            ${ui.activeTab === 'sessions' ? sessionsHtml : ledgerHtml}
+            ${ui.activeTab === 'sessions' ? sessionsHtml : ui.activeTab === 'ledger' ? ledgerHtml : praiseCtrl.renderPanel()}
           </section>
         </div>
       </div>
@@ -982,6 +994,7 @@ export function mountTabletView(root, token) {
       ${ui.modal === 'start' ? renderStartModal(st) : ''}
       ${ui.modal === 'end' ? renderEndModal(st) : ''}
       ${ui.modal === 'theme' ? renderThemeModal() : ''}
+      ${praiseCtrl.renderModal()}
     `;
 
     const slider = root.querySelector('.nav-slider');
@@ -996,6 +1009,7 @@ export function mountTabletView(root, token) {
   }
 
   root.addEventListener('input', (e) => {
+    if (praiseCtrl.handleInput(e)) return;
     const st = getSelectedSnapshot();
     if (!st) return;
     if (e.target.id === 'start-minutes-input') {
@@ -1022,6 +1036,7 @@ export function mountTabletView(root, token) {
   });
 
   root.addEventListener('change', (e) => {
+    if (praiseCtrl.handleInput(e)) return;
     if (e.target.matches('[data-accent-input]')) {
       const applied = applyButtonTheme(e.target.value);
       const meta = getAccentDisplayMeta(applied);
@@ -1033,6 +1048,7 @@ export function mountTabletView(root, token) {
   root.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
+    if (await praiseCtrl.handleClick(btn, e)) return;
     const action = btn.dataset.action;
     const st = getSelectedSnapshot();
 
@@ -1041,6 +1057,7 @@ export function mountTabletView(root, token) {
       if (nextId && ui.data?.children?.some((c) => c.child.id === nextId)) {
         ui.selectedChildId = nextId;
         ui.modal = null;
+        praiseCtrl.resetForChildChange();
         saveSelection(nextId);
         render();
       }

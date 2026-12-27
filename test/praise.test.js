@@ -1,0 +1,404 @@
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ktm-praise-test-'));
+process.env.DATA_DIR = tmpDir;
+process.env.NODE_ENV = 'test';
+process.env.DEFAULT_PARENT_PIN = '1234';
+
+const dbMod = await import('../server/db.js');
+const praiseMod = await import('../server/praise.js');
+const excelMod = await import('../server/excel.js');
+const timeMod = await import('../server/time.js');
+const { server } = await import('../server/index.js');
+
+let baseUrl = '';
+let parentCookie = '';
+let jiwoo = null;
+let junwoo = null;
+let ipadTablet = null;
+
+before(async () => {
+  await new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      baseUrl = `http://127.0.0.1:${addr.port}`;
+      resolve();
+    });
+  });
+
+  const kids = dbMod.getAllChildren();
+  jiwoo = kids[0];
+  junwoo = kids[1];
+  ipadTablet = dbMod.getAllTablets()[0];
+
+  const loginRes = await fetch(`${baseUrl}/api/parent/auth/login-pin`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin: '1234', actor_name: '아빠' }),
+  });
+  assert.equal(loginRes.status, 200);
+  parentCookie = loginRes.headers.get('set-cookie').split(';')[0];
+});
+
+after(async () => {
+  server.closeAllConnections?.();
+  await new Promise((resolve) => server.close(resolve));
+  dbMod.db.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+async function api(pathname, { method = 'GET', body, cookie } = {}) {
+  const headers = {};
+  if (cookie) headers.Cookie = cookie;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${baseUrl}${pathname}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { json = text; }
+  return { status: res.status, headers: res.headers, json };
+}
+
+describe('Praise items CRUD, defaults, validation, and snapshot history', () => {
+  test('defaults to bonus 500 won / 0 min and penalty 0 won / 0 min; rejects negative time', async () => {
+    const res = await api('/api/parent/praise/items', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { title: '책 20분 읽기', cycle: 'daily', start_date: '2026-12-01' },
+    });
+    assert.equal(res.status, 201);
+    assert.equal(res.json.item.bonus_amount, 500);
+    assert.equal(res.json.item.bonus_minutes, 0);
+    assert.equal(res.json.item.penalty_amount, 0);
+    assert.equal(res.json.item.penalty_minutes, 0);
+    assert.equal(res.json.item.child_id, null);
+
+    // Negative minutes rejected
+    const badMin = await api('/api/parent/praise/items', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { title: '잘못된 항목', bonus_amount: 500, bonus_minutes: -5 },
+    });
+    assert.equal(badMin.status, 400);
+
+    const badPenMin = await api('/api/parent/praise/items', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { title: '잘못된 벌금', penalty_amount: 500, penalty_minutes: -10 },
+    });
+    assert.equal(badPenMin.status, 400);
+  });
+
+  test('supports combined praise+penalty item and preserves check snapshot after edit/archive', async () => {
+    const createRes = await api('/api/parent/praise/items', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        title: '학교 숙제 완료',
+        child_id: jiwoo.id,
+        bonus_amount: 1000,
+        bonus_minutes: 15,
+        penalty_amount: 500,
+        penalty_minutes: 10,
+        cycle: 'daily',
+        start_date: '2026-12-01',
+      },
+    });
+    assert.equal(createRes.status, 201);
+    const itemId = createRes.json.item.id;
+
+    // Child checks achieved on 2026-12-27
+    const ckRes = await api(`/api/child/${jiwoo.access_token}/praise/checks`, {
+      method: 'POST',
+      body: { item_id: itemId, check_date: '2026-12-27', result: 'achieved' },
+    });
+    assert.equal(ckRes.status, 201);
+    assert.equal(ckRes.json.check.snapshot_bonus_amount, 1000);
+    assert.equal(ckRes.json.check.snapshot_bonus_minutes, 15);
+    assert.equal(ckRes.json.check.money_status, 'unsettled');
+    assert.equal(ckRes.json.check.time_status, 'unapplied');
+
+    // Parent edits the item bonus_amount to 2000 & archives it
+    const updRes = await api(`/api/parent/praise/items/${itemId}`, {
+      method: 'PUT',
+      cookie: parentCookie,
+      body: { bonus_amount: 2000, title: '숙제 완료(수정됨)' },
+    });
+    assert.equal(updRes.status, 200);
+    const archRes = await api(`/api/parent/praise/items/${itemId}`, { method: 'DELETE', cookie: parentCookie });
+    assert.equal(archRes.status, 200);
+
+    // Snapshot in history must still reflect original 1000 won / 15 min / original title
+    const hist = await api(`/api/parent/praise/history?child_id=${jiwoo.id}&from=2026-12-27&to=2026-12-27`, {
+      cookie: parentCookie,
+    });
+    assert.equal(hist.status, 200);
+    const row = hist.json.rows.find((r) => r.item_id === itemId);
+    assert.equal(row.snapshot_title, '학교 숙제 완료');
+    assert.equal(row.snapshot_bonus_amount, 1000);
+    assert.equal(row.snapshot_bonus_minutes, 15);
+
+    // Restore works
+    const restRes = await api(`/api/parent/praise/items/${itemId}/restore`, { method: 'POST', cookie: parentCookie, body: {} });
+    assert.equal(restRes.status, 200);
+    assert.equal(Boolean(restRes.json.item.is_active), true);
+  });
+});
+
+describe('Child new item request and parent review (approve w/ override & reject w/ reason)', () => {
+  test('requires rejection reason and logs requester + reviewer in audit log', async () => {
+    const req1 = await api(`/api/child/${jiwoo.access_token}/praise/item-requests`, {
+      method: 'POST',
+      body: { title: '게임 1시간 더 하기', bonus_amount: 0, bonus_minutes: 60, cycle: 'daily', child_note: '하고 싶어요' },
+    });
+    assert.equal(req1.status, 201);
+    const req1Id = req1.json.request.id;
+
+    // Reject without reason must fail
+    const badReject = await api(`/api/parent/praise/item-requests/${req1Id}/review`, {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { decision: 'reject', rejection_reason: '' },
+    });
+    assert.equal(badReject.status, 400);
+
+    const okReject = await api(`/api/parent/praise/item-requests/${req1Id}/review`, {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { decision: 'reject', rejection_reason: '30분 이내만 가능합니다.' },
+    });
+    assert.equal(okReject.status, 200);
+    assert.equal(okReject.json.request.status, 'rejected');
+    assert.equal(okReject.json.request.rejection_reason, '30분 이내만 가능합니다.');
+
+    // Approve with override
+    const req2 = await api(`/api/child/${jiwoo.access_token}/praise/item-requests`, {
+      method: 'POST',
+      body: { title: '설거지 도와주기', bonus_amount: 1000, bonus_minutes: 20, cycle: 'daily' },
+    });
+    const okApprove = await api(`/api/parent/praise/item-requests/${req2.json.request.id}/review`, {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { decision: 'approve', overrides: { bonus_amount: 500, bonus_minutes: 10 } },
+    });
+    assert.equal(okApprove.status, 200);
+    assert.equal(okApprove.json.item.bonus_amount, 500);
+    assert.equal(okApprove.json.item.bonus_minutes, 10);
+
+    const logs = await api('/api/parent/praise/audit-logs?entity_type=praise_item_request', { cookie: parentCookie });
+    assert.equal(logs.status, 200);
+    const rejLog = logs.json.logs.find((l) => l.action === 'reject' && l.entity_id === req1Id);
+    assert.ok(rejLog);
+    assert.equal(rejLog.requested_by_name, jiwoo.name);
+    assert.equal(rejLog.actor_name, '아빠');
+    assert.equal(rejLog.reason, '30분 이내만 가능합니다.');
+  });
+});
+
+describe('Settlement window policy (Fri 17:00~Sun, Holiday Fri all day)', () => {
+  test('enforces weekday lock, Fri 17:00 unlock, Holiday Fri all-day unlock, and weekend unlock', () => {
+    const thu12 = Date.parse('2026-12-24T12:00:00+09:00');
+    const fri1659 = Date.parse('2026-12-25T16:59:00+09:00');
+    const fri1700 = Date.parse('2026-12-25T17:00:00+09:00');
+    const fri0900 = Date.parse('2026-12-25T09:00:00+09:00');
+    const sun1500 = Date.parse('2026-12-27T15:00:00+09:00');
+
+    assert.equal(praiseMod.getSettlementWindowStatus(jiwoo.id, thu12).allowed, false);
+    assert.equal(praiseMod.getSettlementWindowStatus(jiwoo.id, fri1659).allowed, false);
+    assert.equal(praiseMod.getSettlementWindowStatus(jiwoo.id, fri1700).allowed, true);
+    assert.equal(praiseMod.getSettlementWindowStatus(jiwoo.id, sun1500).allowed, true);
+
+    // Add 2026-12-25 as a holiday for jiwoo -> Friday 09:00 unlocks!
+    dbMod.db.prepare(
+      `INSERT INTO holidays (child_id, week_start, holiday_date, title, bonus_minutes, created_by, created_at)
+       VALUES (?, ?, '2026-12-25', '성탄절', 60, '아빠', ?)`
+    ).run(jiwoo.id, timeMod.getWeekStart('2026-12-25'), fri0900);
+
+    const holStatus = praiseMod.getSettlementWindowStatus(jiwoo.id, fri0900);
+    assert.equal(holStatus.allowed, true);
+    assert.equal(holStatus.mode, 'holiday_friday');
+  });
+});
+
+describe('Time request week choice & computeWeekBalance integration', () => {
+  test('applies approved praise bonus minutes to chosen week (next week) and updates week balance', async () => {
+    const nextWeekStart = timeMod.getNextWeekStart(timeMod.getWeekStart(Date.now()));
+    const timeReq = await api(`/api/child/${jiwoo.access_token}/praise/time-requests`, {
+      method: 'POST',
+      body: { target_week: 'next' },
+    });
+    assert.equal(timeReq.status, 201);
+    assert.equal(timeReq.json.time_request.target_week_start, nextWeekStart);
+    assert.equal(timeReq.json.time_request.net_minutes, 15);
+
+    const approve = await api(`/api/parent/praise/time-requests/${timeReq.json.time_request.id}/review`, {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { decision: 'approve' },
+    });
+    assert.equal(approve.status, 200);
+    assert.ok(approve.json.adjustment_id);
+
+    const bal = dbMod.computeWeekBalance(jiwoo.id, nextWeekStart, Date.now());
+    assert.equal(bal.manualAdjSum, 15);
+
+    const weekApi = await api(`/api/parent/children/${jiwoo.id}/week/${nextWeekStart}`, { cookie: parentCookie });
+    assert.equal(weekApi.status, 200);
+    assert.equal(weekApi.json.manual_adjustment_minutes, 15);
+  });
+});
+
+describe('Negative settlement deduction, regular allowance scheduler, and child expense isolation', () => {
+  test('penalty-exceeding settlement records negative penalty entry and deducts from allowance balance', async () => {
+    const penItem = praiseMod.createPraiseItem(
+      { title: '정리 미실시 벌금', child_id: junwoo.id, bonus_amount: 0, bonus_minutes: 0, penalty_amount: 2000, penalty_minutes: 15, cycle: 'daily', start_date: '2026-12-01' },
+      '아빠'
+    );
+    const fri18 = Date.parse('2026-12-25T18:00:00+09:00');
+    praiseMod.upsertPraiseCheck({
+      childId: junwoo.id,
+      itemId: penItem.id,
+      checkDate: '2026-12-25',
+      result: 'missed',
+      actorRole: 'child',
+      actorName: junwoo.name,
+      nowMs: fri18,
+    });
+
+    const settle = await praiseMod.createMoneySettlementRequest({ child: junwoo, nowMs: fri18 });
+    assert.equal(settle.net_amount, -2000);
+
+    const reviewed = await praiseMod.reviewMoneySettlement({ settlementId: settle.id, decision: 'approve', actorName: '아빠', nowMs: fri18 });
+    assert.equal(reviewed.settlement.deducted_from_regular, 2000);
+    assert.equal(reviewed.allowance_entry.entry_type, 'penalty');
+    assert.equal(reviewed.allowance_entry.amount, -2000);
+  });
+
+  test('regular allowance scheduler runs idempotently and child expense cannot target sibling', async () => {
+    const rule = await api('/api/parent/allowance/rules', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { child_id: junwoo.id, title: '주간 정기 용돈', amount: 5000, cycle: 'weekly', pay_day: 0, pay_time_hhmm: '09:00', start_date: '2026-12-01' },
+    });
+    assert.equal(rule.status, 201);
+
+    const sun10 = Date.parse('2026-12-27T10:00:00+09:00');
+    const g1 = await praiseMod.runRegularAllowanceScheduler(sun10);
+    const g2 = await praiseMod.runRegularAllowanceScheduler(sun10);
+    assert.equal(g1.length, 1);
+    assert.equal(g2.length, 0); // idempotent!
+
+    // Child posts expense attempting to pass sibling's child_id -> server must force own ID
+    const exp = await api(`/api/child/${junwoo.access_token}/allowance/expenses`, {
+      method: 'POST',
+      body: { child_id: jiwoo.id, amount: 1500, title: '아이스크림', category: '간식', entry_date: '2026-12-27' },
+    });
+    assert.equal(exp.status, 201);
+    assert.equal(exp.json.entry.child_id, junwoo.id);
+    assert.equal(exp.json.entry.amount, -1500);
+    // junwoo balance: -2000 + 5000 - 1500 = 1500
+    assert.equal(praiseMod.getChildAllowanceBalance(junwoo.id), 1500);
+  });
+});
+
+describe('Real .xlsx export, dry-run diff preview, and commit with audit logs', () => {
+  test('exports current DB items as valid .xlsx ZIP, round-trips preview, and logs excel_import', async () => {
+    const expRes = await fetch(`${baseUrl}/api/parent/praise/items/export.xlsx`, {
+      headers: { Cookie: parentCookie },
+    });
+    assert.equal(expRes.status, 200);
+    assert.ok(expRes.headers.get('content-type').includes('spreadsheetml.sheet'));
+    const xlsxBuf = Buffer.from(await expRes.arrayBuffer());
+    assert.equal(xlsxBuf.subarray(0, 2).toString('ascii'), 'PK'); // real ZIP/.xlsx magic bytes
+
+    // Preview unchanged exported file via raw binary upload endpoint
+    const prevRes = await fetch(`${baseUrl}/api/parent/praise/items/import/preview`, {
+      method: 'POST',
+      headers: {
+        Cookie: parentCookie,
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      },
+      body: xlsxBuf,
+    });
+    assert.equal(prevRes.status, 200);
+    const preview = await prevRes.json();
+    assert.ok(preview.summary.unchanged_count >= 1);
+    assert.equal(preview.summary.error_count, 0);
+
+    // Commit a simulated new row + update row
+    const existingItem = praiseMod.getAllPraiseItems()[0];
+    const commitRes = await api('/api/parent/praise/items/import/commit', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        rows: [
+          {
+            row_num: 2,
+            mode: 'update',
+            payload: { ...existingItem, bonus_amount: existingItem.bonus_amount + 500 },
+          },
+          {
+            row_num: 3,
+            mode: 'create',
+            payload: { child_id: null, title: '엑셀 신규 항목', bonus_amount: 500, bonus_minutes: 5, penalty_amount: 0, penalty_minutes: 0, cycle: 'weekly', start_date: '2026-12-27' },
+          },
+        ],
+      },
+    });
+    assert.equal(commitRes.status, 200);
+    assert.equal(commitRes.json.created, 1);
+    assert.equal(commitRes.json.updated, 1);
+
+    const logs = await api('/api/parent/praise/audit-logs?source=excel_import', { cookie: parentCookie });
+    assert.equal(logs.status, 200);
+    assert.ok(logs.json.logs.length >= 2);
+  });
+});
+
+describe('Tablet route permissions & periodic approval reminder scheduler', () => {
+  test('tablet honors default child lock when allow_switch=false', async () => {
+    const allowedKid = ipadTablet.default_child_id;
+    const otherKid = allowedKid === jiwoo.id ? junwoo.id : jiwoo.id;
+    const ok = await api(`/api/tablet/${ipadTablet.access_token}/praise/state?child_id=${allowedKid}`);
+    assert.equal(ok.status, 200);
+    const denied = await api(`/api/tablet/${ipadTablet.access_token}/praise/state?child_id=${otherKid}`);
+    assert.equal(denied.status, 403);
+  });
+
+  test('reminder skips quiet hours and sends summary outside quiet hours honoring interval', async () => {
+    // Create a pending request so reminder has work
+    await api(`/api/child/${jiwoo.access_token}/praise/item-requests`, {
+      method: 'POST',
+      body: { title: '리마인드 테스트 항목', bonus_amount: 500, bonus_minutes: 0, cycle: 'daily' },
+    });
+
+    await api('/api/parent/praise/reminder-settings', {
+      method: 'PUT',
+      cookie: parentCookie,
+      body: { praise_remind_enabled: true, praise_remind_interval_minutes: 60, praise_remind_quiet_start: '22:00', praise_remind_quiet_end: '08:00' },
+    });
+    dbMod.db.prepare('UPDATE settings SET praise_remind_last_sent_at = 0 WHERE id = 1').run();
+
+    // 23:30 KST -> quiet hours skip
+    const rQuiet = await praiseMod.runPraisePendingReminderIfNeeded(Date.parse('2026-12-27T23:30:00+09:00'));
+    assert.equal(rQuiet.sent, false);
+    assert.equal(rQuiet.reason, 'quiet_hours');
+
+    // 14:00 KST -> sends once
+    const t1400 = Date.parse('2026-12-27T14:00:00+09:00');
+    const rSent = await praiseMod.runPraisePendingReminderIfNeeded(t1400);
+    assert.equal(rSent.sent, true);
+
+    // 14:30 KST -> interval cooldown skip
+    const rCool = await praiseMod.runPraisePendingReminderIfNeeded(t1400 + 30 * 60_000);
+    assert.equal(rCool.sent, false);
+    assert.equal(rCool.reason, 'interval');
+  });
+});

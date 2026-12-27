@@ -42,6 +42,7 @@ import {
 } from '../utils/theme.js';
 import { renderDotClockMarkup, updateDotClockBoard } from '../utils/dotMatrix.js';
 import { ICONS } from '../utils/icons.js';
+import { createParentPraiseController } from './parentPraiseView.js';
 
 export function mountParentView(root) {
   root.className = 'app-shell parent-shell';
@@ -53,7 +54,7 @@ export function mountParentView(root) {
     overview: null,
     serverOffsetMs: 0,
     sseConnected: false,
-    activeTab: 'overview', // 'overview' | 'records' | 'settings'
+    activeTab: 'overview', // 'overview' | 'praise' | 'records' | 'settings'
     settingsSubTab: (() => {
       try {
         const saved = sessionStorage.getItem('ktm_settings_subtab');
@@ -86,6 +87,12 @@ export function mountParentView(root) {
     pushStatus: { supported: true, permission: 'default', subscribed: false },
     busy: false,
   };
+
+  const praiseCtrl = createParentPraiseController({
+    getChildren: () => (ui.overview?.children || []).map((s) => s.child),
+    getRender: () => render,
+    onReloadOverview: () => loadOverview(),
+  });
 
   function setSettingsSubTab(subtab) {
     const valid = ['alerts', 'ha', 'devices', 'security', 'display'];
@@ -220,6 +227,7 @@ export function mountParentView(root) {
     });
     eventSource.addEventListener('update', () => {
       loadOverview();
+      if (ui.activeTab === 'praise') praiseCtrl.refreshIfVisible();
     });
     eventSource.onerror = () => {
       ui.sseConnected = false;
@@ -2160,7 +2168,7 @@ export function mountParentView(root) {
 
     const weekLabel = ui.overview.children[0]?.week?.week_label || '';
     const isDark = getResolvedColorScheme() === 'dark';
-    const tabMap = { overview: 0, records: 1, settings: 2 };
+    const tabMap = { overview: 0, praise: 1, records: 2, settings: 3 };
     const nextTabIdx = tabMap[ui.activeTab] ?? 0;
 
     root.innerHTML = `
@@ -2241,32 +2249,46 @@ export function mountParentView(root) {
             </div>
             ${ui.weekMode === 'current' ? renderTabletQuickSwitchBar() : ''}
           `
-          : ui.activeTab === 'records'
-            ? renderRecordsTab()
-            : renderSettingsTab()
+          : ui.activeTab === 'praise'
+            ? praiseCtrl.renderPanel()
+            : ui.activeTab === 'records'
+              ? renderRecordsTab()
+              : renderSettingsTab()
       }
 
-      <nav class="parent-dock" role="tablist" aria-label="부모 주요 메뉴" style="--dock-count: 3;">
+      <nav class="parent-dock" role="tablist" aria-label="부모 주요 메뉴" style="--dock-count: 4;">
         <div class="dock-slider" style="transform: translateX(${nextTabIdx * 100}%);"></div>
         <button type="button" role="tab" aria-selected="${ui.activeTab === 'overview' ? 'true' : 'false'}" class="dock-btn ${ui.activeTab === 'overview' ? 'active' : ''}" data-action="switch-tab" data-tab="overview">
           <span class="dock-ico">${ICONS.sliders}</span>
-          <span class="dock-label">현황 관리</span>
+          <span class="dock-label">현황</span>
+          <span class="dock-indicator" aria-hidden="true"></span>
+        </button>
+        <button type="button" role="tab" aria-selected="${ui.activeTab === 'praise' ? 'true' : 'false'}" class="dock-btn ${ui.activeTab === 'praise' ? 'active' : ''}" data-action="switch-tab" data-tab="praise">
+          <span class="dock-ico">
+            ${ICONS.star}
+            ${
+              Number(ui.overview.praise_pending_summary?.total || 0) > 0
+                ? `<span class="dock-badge tabular" aria-label="대기 요청 ${Number(ui.overview.praise_pending_summary.total)}건">${Number(ui.overview.praise_pending_summary.total)}</span>`
+                : ''
+            }
+          </span>
+          <span class="dock-label">칭찬·용돈</span>
           <span class="dock-indicator" aria-hidden="true"></span>
         </button>
         <button type="button" role="tab" aria-selected="${ui.activeTab === 'records' ? 'true' : 'false'}" class="dock-btn ${ui.activeTab === 'records' ? 'active' : ''}" data-action="switch-tab" data-tab="records">
           <span class="dock-ico">${ICONS.calendar}</span>
-          <span class="dock-label">기록 · 알림</span>
+          <span class="dock-label">기록</span>
           <span class="dock-indicator" aria-hidden="true"></span>
         </button>
         <button type="button" role="tab" aria-selected="${ui.activeTab === 'settings' ? 'true' : 'false'}" class="dock-btn ${ui.activeTab === 'settings' ? 'active' : ''}" data-action="switch-tab" data-tab="settings">
-          <span class="dock-ico">${ICONS.cog}</span>
-          <span class="dock-label">설정 · 연동</span>
-          ${ui.overview.settings.pin_is_default ? '<span class="dock-warn-dot" title="초기 PIN 변경 필요"></span>' : ''}
+          <span class="dock-ico">${ICONS.cog}${ui.overview.settings.pin_is_default ? '<span class="dock-warn-dot" title="초기 PIN 변경 필요"></span>' : ''}</span>
+          <span class="dock-label">설정</span>
           <span class="dock-indicator" aria-hidden="true"></span>
         </button>
       </nav>
 
       ${renderModals()}
+      ${praiseCtrl.renderModal()}
     `;
 
     const dockSlider = root.querySelector('.dock-slider');
@@ -2325,6 +2347,7 @@ export function mountParentView(root) {
   });
 
   root.addEventListener('input', (e) => {
+    if (praiseCtrl.handleInput(e)) return;
     const id = e.target.id;
     if (id === 'parent-pin-input') ui.loginPin = e.target.value;
     else if (id === 'adj-minutes-input') {
@@ -2375,7 +2398,8 @@ export function mountParentView(root) {
     }
   });
 
-  root.addEventListener('change', (e) => {
+  root.addEventListener('change', async (e) => {
+    if (await praiseCtrl.handleChange(e)) return;
     if (e.target.id === 'cs-apply-week') ui.childSettingsDraft.apply_to_current_week = e.target.checked;
     else if (e.target.id === 'cs-weekday-allowed') ui.childSettingsDraft.weekday_allowed = e.target.checked;
     else if (e.target.id === 'ts-allow-switch') ui.tabletSettingsDraft.allow_switch = e.target.checked;
@@ -2390,6 +2414,7 @@ export function mountParentView(root) {
   root.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
+    if (await praiseCtrl.handleClick(btn, e)) return;
     const action = btn.dataset.action;
 
     if (action === 'pick-login-actor') {

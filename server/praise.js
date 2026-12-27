@@ -1,0 +1,2175 @@
+import { db, getSettings, ensureWeekLedger, getChildById, getAllChildren } from './db.js';
+import { getKstParts, getWeekStart, getNextWeekStart, formatWeekRangeKo, formatMinutesKo } from './time.js';
+import { dispatchEventAlerts } from './push.js';
+
+export const VALID_CYCLES = ['daily', 'weekly', 'monthly', 'once'];
+export const CYCLE_LABELS = {
+  daily: '일간',
+  weekly: '주간',
+  monthly: '월간',
+  once: '수시',
+};
+export const ENTRY_TYPE_LABELS = {
+  regular: '정기',
+  praise_bonus: '칭찬정산',
+  gift: '비정기',
+  other: '기타',
+  penalty: '벌금차감',
+  expense: '지출',
+};
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH_RE = /^\d{4}-\d{2}$/;
+const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+export function isValidDateStr(val) {
+  return DATE_RE.test(String(val || '').trim());
+}
+
+export function isValidMonthStr(val) {
+  return MONTH_RE.test(String(val || '').trim());
+}
+
+export function isValidHhmm(val) {
+  return HHMM_RE.test(String(val || '').trim());
+}
+
+export function createPraiseError(status, message) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
+
+function parseNonNegInt(raw, label, defaultVal = 0, max = 10_000_000) {
+  if (raw === undefined || raw === null || raw === '') return defaultVal;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || !Number.isInteger(n)) {
+    throw createPraiseError(400, `${label}은(는) 정수여야 합니다.`);
+  }
+  if (n < 0) {
+    throw createPraiseError(400, `${label}은(는) 음수(-)를 입력할 수 없습니다.`);
+  }
+  if (n > max) {
+    throw createPraiseError(400, `${label}이(가) 허용 범위(${max.toLocaleString()})를 초과했습니다.`);
+  }
+  return n;
+}
+
+function normalizeCycle(raw, defaultCycle = 'daily') {
+  const val = String(raw || defaultCycle).trim();
+  if (!VALID_CYCLES.includes(val)) {
+    throw createPraiseError(400, '주기는 일간(daily), 주간(weekly), 월간(monthly), 수시(once) 중 하나여야 합니다.');
+  }
+  return val;
+}
+
+function computePeriodKey(cycle, checkDate) {
+  if (cycle === 'weekly') return getWeekStart(checkDate);
+  if (cycle === 'monthly') return checkDate.slice(0, 7);
+  if (cycle === 'once') return 'once';
+  return checkDate;
+}
+
+const AUDIT_FIELD_LABELS = {
+  child_id: '대상자녀',
+  title: '항목명',
+  description: '설명',
+  category: '분류',
+  bonus_amount: '보너스금액',
+  penalty_amount: '벌금금액',
+  bonus_minutes: '보너스시간',
+  penalty_minutes: '차감시간',
+  cycle: '주기',
+  start_date: '적용시작일',
+  end_date: '적용종료일',
+  requires_parent_confirm: '부모개별확인',
+  is_active: '사용여부',
+  status: '상태',
+  result: '결과',
+  amount: '금액',
+  entry_date: '일자',
+  settlement_status: '정산상태',
+  rejection_reason: '반려사유',
+  target_week_start: '적용주차',
+  source_person: '출처',
+  memo: '메모',
+};
+
+export function computeDiff(beforeObj, afterObj, keys = null) {
+  const b = beforeObj || {};
+  const a = afterObj || {};
+  const allKeys = keys || Array.from(new Set([...Object.keys(b), ...Object.keys(a)]));
+  const diffs = [];
+  for (const k of allKeys) {
+    if (k === 'updated_at' || k === 'created_at' || k === 'updated_by') continue;
+    const bv = b[k] ?? null;
+    const av = a[k] ?? null;
+    if (JSON.stringify(bv) !== JSON.stringify(av)) {
+      diffs.push({
+        field: k,
+        label: AUDIT_FIELD_LABELS[k] || k,
+        before: bv,
+        after: av,
+      });
+    }
+  }
+  return diffs;
+}
+
+export function writePraiseAuditLog({
+  entityType,
+  entityId = null,
+  childId = null,
+  action,
+  requestedByRole = '',
+  requestedByName = '',
+  actorRole,
+  actorName,
+  source = 'web_ui',
+  beforeObj = null,
+  afterObj = null,
+  diff = null,
+  reason = '',
+  nowMs = Date.now(),
+}) {
+  const resolvedDiff = diff ?? (beforeObj || afterObj ? computeDiff(beforeObj, afterObj) : []);
+  db.prepare(
+    `INSERT INTO praise_audit_logs
+     (entity_type, entity_id, child_id, action, requested_by_role, requested_by_name,
+      actor_role, actor_name, source, before_json, after_json, diff_json, reason, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    entityType,
+    entityId ?? null,
+    childId ?? null,
+    action,
+    requestedByRole || '',
+    requestedByName || '',
+    actorRole || 'parent',
+    actorName || '',
+    source || 'web_ui',
+    beforeObj ? JSON.stringify(beforeObj) : null,
+    afterObj ? JSON.stringify(afterObj) : null,
+    JSON.stringify(resolvedDiff),
+    String(reason || '').trim(),
+    nowMs
+  );
+}
+
+export function validatePraiseItemPayload(body, existing = null) {
+  const title = body.title != null ? String(body.title).trim() : existing?.title || '';
+  if (!title) throw createPraiseError(400, '항목명을 입력해 주세요.');
+  if (title.length > 100) throw createPraiseError(400, '항목명은 100자 이하로 입력해 주세요.');
+
+  const description = body.description != null ? String(body.description).trim() : existing?.description || '';
+  const category = body.category != null ? String(body.category).trim() || '생활' : existing?.category || '생활';
+
+  let childId = existing ? existing.child_id : null;
+  if (body.child_id !== undefined) {
+    if (body.child_id === null || body.child_id === '' || body.child_id === 'all' || body.child_id === '공통') {
+      childId = null;
+    } else {
+      const parsedCid = Number(body.child_id);
+      if (!Number.isInteger(parsedCid) || !getChildById(parsedCid)) {
+        throw createPraiseError(400, '유효한 대상 자녀를 선택해 주세요.');
+      }
+      childId = parsedCid;
+    }
+  }
+
+  // Defaults: bonus 500 won / 0 min, penalty 0 won / 0 min
+  const bonusAmount = parseNonNegInt(
+    body.bonus_amount,
+    '보너스 금액',
+    existing ? existing.bonus_amount : 500,
+    1_000_000
+  );
+  const penaltyAmount = parseNonNegInt(
+    body.penalty_amount,
+    '벌금 금액',
+    existing ? existing.penalty_amount : 0,
+    1_000_000
+  );
+  const bonusMinutes = parseNonNegInt(
+    body.bonus_minutes,
+    '보너스 시간',
+    existing ? existing.bonus_minutes : 0,
+    1440
+  );
+  const penaltyMinutes = parseNonNegInt(
+    body.penalty_minutes,
+    '차감 시간',
+    existing ? existing.penalty_minutes : 0,
+    1440
+  );
+
+  if (bonusAmount === 0 && penaltyAmount === 0 && bonusMinutes === 0 && penaltyMinutes === 0) {
+    throw createPraiseError(400, '칭찬 또는 벌금 중 최소 하나의 금액·시간을 0보다 크게 입력해 주세요.');
+  }
+
+  const cycle = normalizeCycle(body.cycle ?? existing?.cycle ?? 'daily');
+  const todayKst = getKstParts().dateStr;
+  const startDate =
+    body.start_date != null && String(body.start_date).trim() !== ''
+      ? String(body.start_date).trim()
+      : existing?.start_date || todayKst;
+  if (!isValidDateStr(startDate)) {
+    throw createPraiseError(400, '적용 시작일 형식(YYYY-MM-DD)이 올바르지 않습니다.');
+  }
+
+  let endDate = existing ? existing.end_date : null;
+  if (body.end_date !== undefined) {
+    const rawEnd = String(body.end_date || '').trim();
+    if (!rawEnd) {
+      endDate = null;
+    } else {
+      if (!isValidDateStr(rawEnd)) {
+        throw createPraiseError(400, '적용 종료일 형식(YYYY-MM-DD)이 올바르지 않습니다.');
+      }
+      endDate = rawEnd;
+    }
+  }
+  if (endDate && endDate < startDate) {
+    throw createPraiseError(400, '적용 종료일은 시작일보다 빠를 수 없습니다.');
+  }
+
+  const requiresParentConfirm =
+    body.requires_parent_confirm != null
+      ? body.requires_parent_confirm
+        ? 1
+        : 0
+      : existing
+        ? existing.requires_parent_confirm
+        : 0;
+  const isActive =
+    body.is_active != null ? (body.is_active ? 1 : 0) : existing ? existing.is_active : 1;
+  const sortOrder =
+    body.sort_order != null && Number.isInteger(Number(body.sort_order))
+      ? Number(body.sort_order)
+      : existing?.sort_order ?? 0;
+
+  return {
+    child_id: childId,
+    title,
+    description,
+    category,
+    bonus_amount: bonusAmount,
+    penalty_amount: penaltyAmount,
+    bonus_minutes: bonusMinutes,
+    penalty_minutes: penaltyMinutes,
+    cycle,
+    start_date: startDate,
+    end_date: endDate,
+    requires_parent_confirm: requiresParentConfirm,
+    is_active: isActive,
+    sort_order: sortOrder,
+  };
+}
+
+export function getAllPraiseItems({ includeInactive = true, childId = null } = {}) {
+  const clauses = [];
+  const params = [];
+  if (!includeInactive) clauses.push('pi.is_active = 1');
+  if (childId != null) {
+    clauses.push('(pi.child_id IS NULL OR pi.child_id = ?)');
+    params.push(childId);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  return db
+    .prepare(
+      `SELECT pi.*, c.name AS child_name
+       FROM praise_items pi
+       LEFT JOIN children c ON c.id = pi.child_id
+       ${where}
+       ORDER BY pi.is_active DESC, pi.sort_order ASC, pi.id ASC`
+    )
+    .all(...params);
+}
+
+export function getPraiseItemById(id) {
+  return db
+    .prepare(
+      `SELECT pi.*, c.name AS child_name
+       FROM praise_items pi
+       LEFT JOIN children c ON c.id = pi.child_id
+       WHERE pi.id = ?`
+    )
+    .get(id);
+}
+
+export function createPraiseItem(body, actorName, source = 'web_ui', nowMs = Date.now(), meta = {}) {
+  const valid = validatePraiseItemPayload(body, null);
+  const maxSort = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM praise_items').get().m || 0;
+  const sortOrder = body.sort_order != null ? valid.sort_order : maxSort + 1;
+
+  const info = db
+    .prepare(
+      `INSERT INTO praise_items
+       (child_id, title, description, category, bonus_amount, penalty_amount, bonus_minutes, penalty_minutes,
+        cycle, start_date, end_date, requires_parent_confirm, is_active, sort_order, created_by, updated_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      valid.child_id,
+      valid.title,
+      valid.description,
+      valid.category,
+      valid.bonus_amount,
+      valid.penalty_amount,
+      valid.bonus_minutes,
+      valid.penalty_minutes,
+      valid.cycle,
+      valid.start_date,
+      valid.end_date,
+      valid.requires_parent_confirm,
+      valid.is_active,
+      sortOrder,
+      actorName,
+      actorName,
+      nowMs,
+      nowMs
+    );
+
+  const created = getPraiseItemById(Number(info.lastInsertRowid));
+  writePraiseAuditLog({
+    entityType: 'praise_item',
+    entityId: created.id,
+    childId: created.child_id,
+    action: meta.action || 'create',
+    requestedByRole: meta.requestedByRole || 'parent',
+    requestedByName: meta.requestedByName || actorName,
+    actorRole: 'parent',
+    actorName,
+    source,
+    beforeObj: null,
+    afterObj: created,
+    reason: meta.reason || '',
+    nowMs,
+  });
+  return created;
+}
+
+export function updatePraiseItem(id, body, actorName, source = 'web_ui', nowMs = Date.now(), meta = {}) {
+  const existing = getPraiseItemById(id);
+  if (!existing) throw createPraiseError(404, '칭찬 항목을 찾을 수 없습니다.');
+  const valid = validatePraiseItemPayload(body, existing);
+  const archivedAt = valid.is_active ? null : existing.archived_at || nowMs;
+
+  db.prepare(
+    `UPDATE praise_items
+     SET child_id = ?, title = ?, description = ?, category = ?,
+         bonus_amount = ?, penalty_amount = ?, bonus_minutes = ?, penalty_minutes = ?,
+         cycle = ?, start_date = ?, end_date = ?, requires_parent_confirm = ?,
+         is_active = ?, sort_order = ?, updated_by = ?, updated_at = ?, archived_at = ?
+     WHERE id = ?`
+  ).run(
+    valid.child_id,
+    valid.title,
+    valid.description,
+    valid.category,
+    valid.bonus_amount,
+    valid.penalty_amount,
+    valid.bonus_minutes,
+    valid.penalty_minutes,
+    valid.cycle,
+    valid.start_date,
+    valid.end_date,
+    valid.requires_parent_confirm,
+    valid.is_active,
+    valid.sort_order,
+    actorName,
+    nowMs,
+    archivedAt,
+    id
+  );
+
+  const updated = getPraiseItemById(id);
+  writePraiseAuditLog({
+    entityType: 'praise_item',
+    entityId: id,
+    childId: updated.child_id,
+    action: meta.action || 'update',
+    requestedByRole: meta.requestedByRole || 'parent',
+    requestedByName: meta.requestedByName || actorName,
+    actorRole: 'parent',
+    actorName,
+    source,
+    beforeObj: existing,
+    afterObj: updated,
+    reason: meta.reason || '',
+    nowMs,
+  });
+  return updated;
+}
+
+export function archivePraiseItem(id, actorName, source = 'web_ui', nowMs = Date.now()) {
+  const existing = getPraiseItemById(id);
+  if (!existing) throw createPraiseError(404, '칭찬 항목을 찾을 수 없습니다.');
+  db.prepare(
+    'UPDATE praise_items SET is_active = 0, archived_at = ?, updated_by = ?, updated_at = ? WHERE id = ?'
+  ).run(nowMs, actorName, nowMs, id);
+  const updated = getPraiseItemById(id);
+  writePraiseAuditLog({
+    entityType: 'praise_item',
+    entityId: id,
+    childId: existing.child_id,
+    action: 'archive',
+    requestedByRole: 'parent',
+    requestedByName: actorName,
+    actorRole: 'parent',
+    actorName,
+    source,
+    beforeObj: existing,
+    afterObj: updated,
+    reason: '항목 보관(비활성화)',
+    nowMs,
+  });
+  return updated;
+}
+
+export function restorePraiseItem(id, actorName, source = 'web_ui', nowMs = Date.now()) {
+  const existing = getPraiseItemById(id);
+  if (!existing) throw createPraiseError(404, '칭찬 항목을 찾을 수 없습니다.');
+  db.prepare(
+    'UPDATE praise_items SET is_active = 1, archived_at = NULL, updated_by = ?, updated_at = ? WHERE id = ?'
+  ).run(actorName, nowMs, id);
+  const updated = getPraiseItemById(id);
+  writePraiseAuditLog({
+    entityType: 'praise_item',
+    entityId: id,
+    childId: existing.child_id,
+    action: 'restore',
+    requestedByRole: 'parent',
+    requestedByName: actorName,
+    actorRole: 'parent',
+    actorName,
+    source,
+    beforeObj: existing,
+    afterObj: updated,
+    reason: '항목 복원(재활성화)',
+    nowMs,
+  });
+  return updated;
+}
+
+// ---------- Settlement Window Policy ----------
+// Allowed: Friday >= 17:00 KST through Sunday 23:59 KST, OR all day Friday if Friday is in holidays table
+export function getSettlementWindowStatus(childId, nowMs = Date.now()) {
+  const kst = getKstParts(nowMs);
+  const weekStart = getWeekStart(nowMs);
+  const holidayRow = db
+    .prepare('SELECT id, title FROM holidays WHERE child_id = ? AND holiday_date = ? LIMIT 1')
+    .get(childId, kst.dateStr);
+  const isHolidayToday = Boolean(holidayRow);
+
+  let windowAllowed = false;
+  let windowMode = 'weekday_locked';
+  let windowLabel = '금요일 17:00 이후 ~ 주말에 요청할 수 있어요';
+
+  if (kst.dayOfWeek === 6 || kst.dayOfWeek === 0) {
+    windowAllowed = true;
+    windowMode = 'weekend';
+    windowLabel = '주말 정산 요청 가능';
+  } else if (kst.dayOfWeek === 5) {
+    if (isHolidayToday) {
+      windowAllowed = true;
+      windowMode = 'holiday_friday';
+      windowLabel = `공휴일 금요일(${holidayRow.title}) 하루종일 요청 가능`;
+    } else if (kst.hour >= 17) {
+      windowAllowed = true;
+      windowMode = 'friday_evening';
+      windowLabel = '금요일 오후 5시 이후 정산 요청 가능';
+    } else {
+      windowLabel = '금요일 오후 5시(17:00)부터 정산 요청할 수 있어요';
+    }
+  }
+
+  const existingThisWeek = db
+    .prepare(
+      `SELECT id, status, net_amount, requested_at
+       FROM money_settlements
+       WHERE child_id = ? AND period_week_start = ? AND status IN ('requested', 'approved')
+       ORDER BY id DESC LIMIT 1`
+    )
+    .get(childId, weekStart);
+
+  const alreadyRequested = Boolean(existingThisWeek);
+  const canRequest = windowAllowed && !alreadyRequested;
+
+  let blockReason = null;
+  if (alreadyRequested) {
+    blockReason =
+      existingThisWeek.status === 'approved'
+        ? '이번 주 금액 정산이 이미 완료되었습니다 (주 1회)'
+        : '이번 주 금액 정산 요청이 이미 검토 대기 중입니다';
+  } else if (!windowAllowed) {
+    blockReason = windowLabel;
+  }
+
+  return {
+    allowed: windowAllowed,
+    can_request: canRequest,
+    already_requested_this_week: alreadyRequested,
+    existing_settlement: existingThisWeek || null,
+    mode: windowMode,
+    label: windowLabel,
+    block_reason: blockReason,
+    week_start: weekStart,
+    is_holiday_today: isHolidayToday,
+  };
+}
+
+// ---------- Daily Check Logic ----------
+function computeInitialMoneyTimeStatuses(item, result) {
+  const needsConfirm = Boolean(item.requires_parent_confirm);
+  const confirmStatus = needsConfirm ? 'pending' : 'auto_approved';
+
+  let moneyAmount = 0;
+  let timeMinutes = 0;
+  if (result === 'achieved') {
+    moneyAmount = item.bonus_amount;
+    timeMinutes = item.bonus_minutes;
+  } else {
+    moneyAmount = item.penalty_amount;
+    timeMinutes = item.penalty_minutes;
+  }
+
+  const moneyStatus = moneyAmount > 0 ? 'unsettled' : 'none';
+  const timeStatus = timeMinutes > 0 ? 'unapplied' : 'none';
+  return { confirmStatus, moneyStatus, timeStatus };
+}
+
+export function upsertPraiseCheck({
+  childId,
+  itemId,
+  checkDate,
+  result,
+  note = '',
+  actorRole = 'child',
+  actorName = '',
+  sourceDevice = 'child_ui',
+  nowMs = Date.now(),
+}) {
+  if (!['achieved', 'missed'].includes(result)) {
+    throw createPraiseError(400, '체크 결과는 달성(achieved) 또는 미달성(missed)이어야 합니다.');
+  }
+  const resolvedDate = isValidDateStr(checkDate) ? String(checkDate).trim() : getKstParts(nowMs).dateStr;
+  const item = getPraiseItemById(Number(itemId));
+  if (!item || !item.is_active) {
+    throw createPraiseError(404, '활성화된 칭찬 항목을 찾을 수 없습니다.');
+  }
+  if (item.child_id != null && item.child_id !== childId) {
+    throw createPraiseError(403, '해당 자녀에게 배정된 항목이 아닙니다.');
+  }
+  if (resolvedDate < item.start_date || (item.end_date && resolvedDate > item.end_date)) {
+    throw createPraiseError(400, '이 항목의 적용 기간에 해당하지 않는 날짜입니다.');
+  }
+  if (result === 'achieved' && item.bonus_amount === 0 && item.bonus_minutes === 0) {
+    throw createPraiseError(400, '달성 보상이 없는 벌금 전용 항목입니다.');
+  }
+  if (result === 'missed' && item.penalty_amount === 0 && item.penalty_minutes === 0) {
+    throw createPraiseError(400, '미달성 벌금이 설정되지 않은 항목입니다.');
+  }
+
+  const existing = db
+    .prepare('SELECT * FROM praise_checks WHERE item_id = ? AND child_id = ? AND check_date = ?')
+    .get(item.id, childId, resolvedDate);
+
+  if (existing) {
+    if (['requested', 'settled'].includes(existing.money_status) || ['requested', 'applied'].includes(existing.time_status)) {
+      throw createPraiseError(409, '이미 정산/시간 요청되었거나 처리 완료된 날짜의 기록은 변경할 수 없습니다.');
+    }
+  }
+
+  const periodKey = computePeriodKey(item.cycle, resolvedDate);
+  const weekStart = getWeekStart(resolvedDate);
+  const { confirmStatus, moneyStatus, timeStatus } = computeInitialMoneyTimeStatuses(item, result);
+
+  if (existing) {
+    db.prepare(
+      `UPDATE praise_checks
+       SET result = ?, snapshot_title = ?, snapshot_category = ?,
+           snapshot_bonus_amount = ?, snapshot_penalty_amount = ?,
+           snapshot_bonus_minutes = ?, snapshot_penalty_minutes = ?,
+           confirm_status = ?, confirmed_by = '', confirmed_at = NULL, confirm_note = '',
+           money_status = ?, time_status = ?, note = ?, source_device = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      result,
+      item.title,
+      item.category,
+      item.bonus_amount,
+      item.penalty_amount,
+      item.bonus_minutes,
+      item.penalty_minutes,
+      confirmStatus,
+      moneyStatus,
+      timeStatus,
+      String(note || '').trim(),
+      sourceDevice,
+      nowMs,
+      existing.id
+    );
+    const updated = db.prepare('SELECT * FROM praise_checks WHERE id = ?').get(existing.id);
+    writePraiseAuditLog({
+      entityType: 'praise_check',
+      entityId: updated.id,
+      childId,
+      action: 'update',
+      requestedByRole: actorRole,
+      requestedByName: actorName,
+      actorRole,
+      actorName,
+      source: sourceDevice,
+      beforeObj: existing,
+      afterObj: updated,
+      nowMs,
+    });
+    return updated;
+  }
+
+  const info = db
+    .prepare(
+      `INSERT INTO praise_checks
+       (item_id, child_id, check_date, period_type, period_key, week_start, result,
+        snapshot_title, snapshot_category, snapshot_bonus_amount, snapshot_penalty_amount,
+        snapshot_bonus_minutes, snapshot_penalty_minutes,
+        confirm_status, money_status, time_status, note, created_by_role, created_by_name, source_device, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      item.id,
+      childId,
+      resolvedDate,
+      item.cycle,
+      periodKey,
+      weekStart,
+      result,
+      item.title,
+      item.category,
+      item.bonus_amount,
+      item.penalty_amount,
+      item.bonus_minutes,
+      item.penalty_minutes,
+      confirmStatus,
+      moneyStatus,
+      timeStatus,
+      String(note || '').trim(),
+      actorRole,
+      actorName,
+      sourceDevice,
+      nowMs,
+      nowMs
+    );
+
+  const created = db.prepare('SELECT * FROM praise_checks WHERE id = ?').get(Number(info.lastInsertRowid));
+  writePraiseAuditLog({
+    entityType: 'praise_check',
+    entityId: created.id,
+    childId,
+    action: 'check',
+    requestedByRole: actorRole,
+    requestedByName: actorName,
+    actorRole,
+    actorName,
+    source: sourceDevice,
+    beforeObj: null,
+    afterObj: created,
+    nowMs,
+  });
+  return created;
+}
+
+export function deletePraiseCheck({ checkId, childId = null, actorRole = 'child', actorName = '', sourceDevice = 'child_ui', nowMs = Date.now() }) {
+  const row = db.prepare('SELECT * FROM praise_checks WHERE id = ?').get(Number(checkId));
+  if (!row) throw createPraiseError(404, '체크 기록을 찾을 수 없습니다.');
+  if (childId != null && row.child_id !== childId) {
+    throw createPraiseError(403, '본인의 기록만 취소할 수 있습니다.');
+  }
+  if (['requested', 'settled'].includes(row.money_status) || ['requested', 'applied'].includes(row.time_status)) {
+    throw createPraiseError(409, '이미 정산/시간 요청되었거나 처리 완료된 기록은 취소할 수 없습니다.');
+  }
+  db.prepare('DELETE FROM praise_checks WHERE id = ?').run(row.id);
+  writePraiseAuditLog({
+    entityType: 'praise_check',
+    entityId: row.id,
+    childId: row.child_id,
+    action: 'uncheck',
+    requestedByRole: actorRole,
+    requestedByName: actorName,
+    actorRole,
+    actorName,
+    source: sourceDevice,
+    beforeObj: row,
+    afterObj: null,
+    nowMs,
+  });
+  return { ok: true, id: row.id };
+}
+
+export async function reviewPraiseCheck({ checkId, decision, note = '', actorName, nowMs = Date.now() }) {
+  if (!['approve', 'reject'].includes(decision)) {
+    throw createPraiseError(400, '결정은 approve 또는 reject여야 합니다.');
+  }
+  const row = db.prepare('SELECT * FROM praise_checks WHERE id = ?').get(Number(checkId));
+  if (!row) throw createPraiseError(404, '체크 기록을 찾을 수 없습니다.');
+  if (row.confirm_status !== 'pending') {
+    throw createPraiseError(409, '검토 대기 중인 체크 기록이 아닙니다.');
+  }
+  const cleanNote = String(note || '').trim();
+  if (decision === 'reject' && !cleanNote) {
+    throw createPraiseError(400, '반려 사유를 입력해 주세요.');
+  }
+
+  const nextConfirm = decision === 'approve' ? 'approved' : 'rejected';
+  const nextMoney = decision === 'reject' ? (row.money_status === 'none' ? 'none' : 'rejected') : row.money_status;
+  const nextTime = decision === 'reject' ? (row.time_status === 'none' ? 'none' : 'rejected') : row.time_status;
+
+  db.prepare(
+    `UPDATE praise_checks
+     SET confirm_status = ?, confirmed_by = ?, confirmed_at = ?, confirm_note = ?,
+         money_status = ?, time_status = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(nextConfirm, actorName, nowMs, cleanNote, nextMoney, nextTime, nowMs, row.id);
+
+  const updated = db.prepare('SELECT * FROM praise_checks WHERE id = ?').get(row.id);
+  writePraiseAuditLog({
+    entityType: 'praise_check',
+    entityId: row.id,
+    childId: row.child_id,
+    action: decision === 'approve' ? 'approve' : 'reject',
+    requestedByRole: row.created_by_role,
+    requestedByName: row.created_by_name,
+    actorRole: 'parent',
+    actorName,
+    source: 'web_ui',
+    beforeObj: row,
+    afterObj: updated,
+    reason: cleanNote,
+    nowMs,
+  });
+
+  const child = getChildById(row.child_id);
+  if (child) {
+    await dispatchEventAlerts({
+      childId: child.id,
+      childName: child.name,
+      childToken: child.access_token,
+      eventType: decision === 'approve' ? 'praise_check_approved' : 'praise_check_rejected',
+      title:
+        decision === 'approve'
+          ? `✅ ${child.name} [${row.snapshot_title}] 확인 완료`
+          : `↩️ ${child.name} [${row.snapshot_title}] 확인 반려`,
+      body: decision === 'approve' ? `${row.check_date} 기록이 승인되었습니다.` : `반려 사유: ${cleanNote}`,
+      targetParents: false,
+      targetChild: true,
+      tag: `praise-check-${row.id}`,
+    });
+  }
+  return updated;
+}
+
+// ---------- Child New Item Requests (add only) ----------
+export async function createItemRequest({ child, body, sourceDevice = 'child_ui', nowMs = Date.now() }) {
+  const title = String(body.title || '').trim();
+  if (!title) throw createPraiseError(400, '요청할 항목명을 입력해 주세요.');
+  if (title.length > 100) throw createPraiseError(400, '항목명은 100자 이하로 입력해 주세요.');
+
+  const description = String(body.description || '').trim();
+  const category = String(body.category || '생활').trim() || '생활';
+  const bonusAmount = parseNonNegInt(body.bonus_amount ?? body.proposed_bonus_amount, '희망 보너스 금액', 500, 1_000_000);
+  const penaltyAmount = parseNonNegInt(body.penalty_amount ?? body.proposed_penalty_amount, '희망 벌금 금액', 0, 1_000_000);
+  const bonusMinutes = parseNonNegInt(body.bonus_minutes ?? body.proposed_bonus_minutes, '희망 보너스 시간', 0, 1440);
+  const penaltyMinutes = parseNonNegInt(body.penalty_minutes ?? body.proposed_penalty_minutes, '희망 차감 시간', 0, 1440);
+
+  if (bonusAmount === 0 && penaltyAmount === 0 && bonusMinutes === 0 && penaltyMinutes === 0) {
+    throw createPraiseError(400, '희망 칭찬 또는 벌금 값 중 최소 하나를 0보다 크게 입력해 주세요.');
+  }
+
+  const cycle = normalizeCycle(body.cycle ?? body.proposed_cycle ?? 'daily');
+  const todayKst = getKstParts(nowMs).dateStr;
+  const startDate = String(body.start_date ?? body.proposed_start_date ?? '').trim() || todayKst;
+  const endDateRaw = String(body.end_date ?? body.proposed_end_date ?? '').trim();
+  const endDate = endDateRaw || null;
+  if (!isValidDateStr(startDate)) throw createPraiseError(400, '시작일 형식(YYYY-MM-DD)이 올바르지 않습니다.');
+  if (endDate && (!isValidDateStr(endDate) || endDate < startDate)) {
+    throw createPraiseError(400, '종료일이 올바르지 않습니다.');
+  }
+
+  const childNote = String(body.child_note || body.note || '').trim();
+
+  const info = db
+    .prepare(
+      `INSERT INTO praise_item_requests
+       (child_id, title, description, category, proposed_bonus_amount, proposed_penalty_amount,
+        proposed_bonus_minutes, proposed_penalty_minutes, proposed_cycle, proposed_start_date, proposed_end_date,
+        child_note, status, source_device, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`
+    )
+    .run(
+      child.id,
+      title,
+      description,
+      category,
+      bonusAmount,
+      penaltyAmount,
+      bonusMinutes,
+      penaltyMinutes,
+      cycle,
+      startDate,
+      endDate,
+      childNote,
+      sourceDevice,
+      nowMs,
+      nowMs
+    );
+
+  const created = db.prepare('SELECT * FROM praise_item_requests WHERE id = ?').get(Number(info.lastInsertRowid));
+  writePraiseAuditLog({
+    entityType: 'praise_item_request',
+    entityId: created.id,
+    childId: child.id,
+    action: 'request',
+    requestedByRole: 'child',
+    requestedByName: child.name,
+    actorRole: 'child',
+    actorName: child.name,
+    source: sourceDevice,
+    beforeObj: null,
+    afterObj: created,
+    reason: childNote,
+    nowMs,
+  });
+
+  await dispatchEventAlerts({
+    childId: child.id,
+    childName: child.name,
+    childToken: child.access_token,
+    eventType: 'praise_item_requested',
+    title: `📝 ${child.name} 새 칭찬 항목 요청`,
+    body: `"${title}" (보너스 ${bonusAmount.toLocaleString()}원 / ${bonusMinutes}분 · ${CYCLE_LABELS[cycle]})`,
+    targetParents: true,
+    targetChild: false,
+    tag: `praise-item-req-${created.id}`,
+    webhookPayload: { request_id: created.id, title },
+  });
+
+  return created;
+}
+
+export async function reviewItemRequest({ requestId, decision, overrides = {}, rejectionReason = '', actorName, nowMs = Date.now() }) {
+  if (!['approve', 'reject'].includes(decision)) {
+    throw createPraiseError(400, '결정은 approve 또는 reject여야 합니다.');
+  }
+  const reqRow = db.prepare('SELECT * FROM praise_item_requests WHERE id = ?').get(Number(requestId));
+  if (!reqRow) throw createPraiseError(404, '요청을 찾을 수 없습니다.');
+  if (reqRow.status !== 'pending') {
+    throw createPraiseError(409, '이미 처리된 요청입니다.');
+  }
+
+  const child = getChildById(reqRow.child_id);
+  const cleanReason = String(rejectionReason || '').trim();
+  if (decision === 'reject' && !cleanReason) {
+    throw createPraiseError(400, '반려 시 사유를 반드시 입력해 주세요.');
+  }
+
+  if (decision === 'reject') {
+    db.prepare(
+      `UPDATE praise_item_requests
+       SET status = 'rejected', rejection_reason = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(cleanReason, actorName, nowMs, nowMs, reqRow.id);
+
+    const updated = db.prepare('SELECT * FROM praise_item_requests WHERE id = ?').get(reqRow.id);
+    writePraiseAuditLog({
+      entityType: 'praise_item_request',
+      entityId: reqRow.id,
+      childId: reqRow.child_id,
+      action: 'reject',
+      requestedByRole: 'child',
+      requestedByName: child?.name || '',
+      actorRole: 'parent',
+      actorName,
+      source: 'web_ui',
+      beforeObj: reqRow,
+      afterObj: updated,
+      reason: cleanReason,
+      nowMs,
+    });
+
+    if (child) {
+      await dispatchEventAlerts({
+        childId: child.id,
+        childName: child.name,
+        childToken: child.access_token,
+        eventType: 'praise_item_rejected',
+        title: `↩️ ${child.name} 항목 요청 반려 (${actorName})`,
+        body: `"${reqRow.title}" — 사유: ${cleanReason}`,
+        targetParents: false,
+        targetChild: true,
+        tag: `praise-item-req-${reqRow.id}`,
+      });
+    }
+    return { request: updated, item: null };
+  }
+
+  const itemPayload = {
+    child_id: overrides.child_id !== undefined ? overrides.child_id : reqRow.child_id,
+    title: overrides.title ?? reqRow.title,
+    description: overrides.description ?? reqRow.description,
+    category: overrides.category ?? reqRow.category,
+    bonus_amount: overrides.bonus_amount ?? reqRow.proposed_bonus_amount,
+    penalty_amount: overrides.penalty_amount ?? reqRow.proposed_penalty_amount,
+    bonus_minutes: overrides.bonus_minutes ?? reqRow.proposed_bonus_minutes,
+    penalty_minutes: overrides.penalty_minutes ?? reqRow.proposed_penalty_minutes,
+    cycle: overrides.cycle ?? reqRow.proposed_cycle,
+    start_date: overrides.start_date ?? reqRow.proposed_start_date,
+    end_date: overrides.end_date !== undefined ? overrides.end_date : reqRow.proposed_end_date,
+    requires_parent_confirm: overrides.requires_parent_confirm ?? 0,
+  };
+
+  const createdItem = createPraiseItem(itemPayload, actorName, 'web_ui', nowMs, {
+    action: 'approve',
+    requestedByRole: 'child',
+    requestedByName: child?.name || '',
+    reason: reqRow.child_note || '자녀 요청 승인',
+  });
+
+  db.prepare(
+    `UPDATE praise_item_requests
+     SET status = 'approved', approved_item_id = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(createdItem.id, actorName, nowMs, nowMs, reqRow.id);
+
+  const updatedReq = db.prepare('SELECT * FROM praise_item_requests WHERE id = ?').get(reqRow.id);
+  writePraiseAuditLog({
+    entityType: 'praise_item_request',
+    entityId: reqRow.id,
+    childId: reqRow.child_id,
+    action: 'approve',
+    requestedByRole: 'child',
+    requestedByName: child?.name || '',
+    actorRole: 'parent',
+    actorName,
+    source: 'web_ui',
+    beforeObj: reqRow,
+    afterObj: updatedReq,
+    reason: '칭찬 항목 정식 등록',
+    nowMs,
+  });
+
+  if (child) {
+    await dispatchEventAlerts({
+      childId: child.id,
+      childName: child.name,
+      childToken: child.access_token,
+      eventType: 'praise_item_approved',
+      title: `🎉 ${child.name} 항목 요청 승인 (${actorName})`,
+      body: `"${createdItem.title}" 항목이 추가되었어요!`,
+      targetParents: false,
+      targetChild: true,
+      tag: `praise-item-req-${reqRow.id}`,
+    });
+  }
+  return { request: updatedReq, item: createdItem };
+}
+
+// ---------- Money Settlement Requests (Weekly, Fri 17:00~Sun or Holiday Fri All Day) ----------
+function getEligibleMoneyChecks(childId) {
+  return db
+    .prepare(
+      `SELECT * FROM praise_checks
+       WHERE child_id = ? AND money_status = 'unsettled'
+         AND confirm_status IN ('auto_approved', 'approved')
+       ORDER BY check_date ASC, id ASC`
+    )
+    .all(childId);
+}
+
+function summarizeMoneyChecks(checks) {
+  let bonusSum = 0;
+  let penaltySum = 0;
+  for (const c of checks) {
+    if (c.result === 'achieved') bonusSum += Number(c.snapshot_bonus_amount || 0);
+    else penaltySum += Number(c.snapshot_penalty_amount || 0);
+  }
+  return { bonusSum, penaltySum, netAmount: bonusSum - penaltySum };
+}
+
+export async function createMoneySettlementRequest({ child, note = '', sourceDevice = 'child_ui', nowMs = Date.now() }) {
+  const win = getSettlementWindowStatus(child.id, nowMs);
+  if (!win.can_request) {
+    throw createPraiseError(403, win.block_reason || '현재는 정산 요청을 할 수 없습니다.');
+  }
+
+  const eligible = getEligibleMoneyChecks(child.id);
+  if (eligible.length === 0) {
+    throw createPraiseError(400, '정산 요청할 미정산 금액 항목이 없습니다.');
+  }
+
+  const { bonusSum, penaltySum, netAmount } = summarizeMoneyChecks(eligible);
+  const weekStart = win.week_start;
+  let created;
+
+  db.exec('BEGIN;');
+  try {
+    const info = db
+      .prepare(
+        `INSERT INTO money_settlements
+         (child_id, period_week_start, total_bonus_amount, total_penalty_amount, net_amount, item_count,
+          status, requested_by, requested_at, source_device, note)
+         VALUES (?, ?, ?, ?, ?, ?, 'requested', ?, ?, ?, ?)`
+      )
+      .run(
+        child.id,
+        weekStart,
+        bonusSum,
+        penaltySum,
+        netAmount,
+        eligible.length,
+        child.name,
+        nowMs,
+        sourceDevice,
+        String(note || '').trim()
+      );
+    const sid = Number(info.lastInsertRowid);
+    const updCheck = db.prepare(
+      "UPDATE praise_checks SET money_status = 'requested', money_settlement_id = ?, updated_at = ? WHERE id = ?"
+    );
+    for (const c of eligible) updCheck.run(sid, nowMs, c.id);
+    created = db.prepare('SELECT * FROM money_settlements WHERE id = ?').get(sid);
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+
+  writePraiseAuditLog({
+    entityType: 'money_settlement',
+    entityId: created.id,
+    childId: child.id,
+    action: 'request',
+    requestedByRole: 'child',
+    requestedByName: child.name,
+    actorRole: 'child',
+    actorName: child.name,
+    source: sourceDevice,
+    beforeObj: null,
+    afterObj: created,
+    reason: note || `${weekStart} 주간 금액 정산 요청`,
+    nowMs,
+  });
+
+  const signStr = netAmount >= 0 ? `+${netAmount.toLocaleString()}원` : `${netAmount.toLocaleString()}원 (정기 용돈 차감)`;
+  await dispatchEventAlerts({
+    childId: child.id,
+    childName: child.name,
+    childToken: child.access_token,
+    eventType: 'praise_settlement_requested',
+    title: `💰 ${child.name} 주간 보너스 금액 정산 요청`,
+    body: `${eligible.length}건 · 보너스 +${bonusSum.toLocaleString()}원 / 벌금 -${penaltySum.toLocaleString()}원 = ${signStr}`,
+    targetParents: true,
+    targetChild: false,
+    tag: `praise-settle-${created.id}`,
+    webhookPayload: { settlement_id: created.id, net_amount: netAmount },
+  });
+
+  return created;
+}
+
+export async function reviewMoneySettlement({ settlementId, decision, rejectionReason = '', actorName, nowMs = Date.now() }) {
+  if (!['approve', 'reject'].includes(decision)) {
+    throw createPraiseError(400, '결정은 approve 또는 reject여야 합니다.');
+  }
+  const sRow = db.prepare('SELECT * FROM money_settlements WHERE id = ?').get(Number(settlementId));
+  if (!sRow) throw createPraiseError(404, '정산 요청을 찾을 수 없습니다.');
+  if (sRow.status !== 'requested') throw createPraiseError(409, '이미 처리된 정산 요청입니다.');
+
+  const child = getChildById(sRow.child_id);
+  const cleanReason = String(rejectionReason || '').trim();
+  if (decision === 'reject' && !cleanReason) {
+    throw createPraiseError(400, '반려 시 사유를 반드시 입력해 주세요.');
+  }
+
+  let updated;
+  let linkedEntry = null;
+
+  db.exec('BEGIN;');
+  try {
+    if (decision === 'reject') {
+      db.prepare(
+        `UPDATE money_settlements
+         SET status = 'rejected', rejection_reason = ?, reviewed_by = ?, reviewed_at = ?
+         WHERE id = ?`
+      ).run(cleanReason, actorName, nowMs, sRow.id);
+      db.prepare(
+        `UPDATE praise_checks
+         SET money_status = 'unsettled', money_settlement_id = NULL, updated_at = ?
+         WHERE money_settlement_id = ?`
+      ).run(nowMs, sRow.id);
+    } else {
+      const todayStr = getKstParts(nowMs).dateStr;
+      let deductedFromRegular = 0;
+      let entryId = null;
+
+      if (sRow.net_amount !== 0) {
+        const isNegative = sRow.net_amount < 0;
+        if (isNegative) deductedFromRegular = Math.abs(sRow.net_amount);
+        const entryType = isNegative ? 'penalty' : 'praise_bonus';
+        const title = isNegative
+          ? `${formatWeekRangeKo(sRow.period_week_start)} 벌금 초과분 (정기 용돈 차감)`
+          : `${formatWeekRangeKo(sRow.period_week_start)} 칭찬 보너스 정산`;
+
+        const entryInfo = db
+          .prepare(
+            `INSERT INTO allowance_entries
+             (child_id, entry_type, category, title, source_person, amount, entry_date,
+              settlement_status, settled_at, settled_by, linked_settlement_id, memo,
+              created_by_role, created_by_name, created_at, updated_at)
+             VALUES (?, ?, '칭찬정산', ?, '칭찬 정산 연동', ?, ?, 'settled', ?, ?, ?, ?, 'parent', ?, ?, ?)`
+          )
+          .run(
+            sRow.child_id,
+            entryType,
+            title,
+            sRow.net_amount,
+            todayStr,
+            nowMs,
+            actorName,
+            sRow.id,
+            `${sRow.item_count}건 정산 (+${sRow.total_bonus_amount.toLocaleString()}원 / -${sRow.total_penalty_amount.toLocaleString()}원)`,
+            actorName,
+            nowMs,
+            nowMs
+          );
+        entryId = Number(entryInfo.lastInsertRowid);
+        linkedEntry = db.prepare('SELECT * FROM allowance_entries WHERE id = ?').get(entryId);
+      }
+
+      db.prepare(
+        `UPDATE money_settlements
+         SET status = 'approved', deducted_from_regular = ?, linked_allowance_entry_id = ?, reviewed_by = ?, reviewed_at = ?
+         WHERE id = ?`
+      ).run(deductedFromRegular, entryId, actorName, nowMs, sRow.id);
+
+      db.prepare(
+        "UPDATE praise_checks SET money_status = 'settled', updated_at = ? WHERE money_settlement_id = ?"
+      ).run(nowMs, sRow.id);
+    }
+
+    updated = db.prepare('SELECT * FROM money_settlements WHERE id = ?').get(sRow.id);
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+
+  writePraiseAuditLog({
+    entityType: 'money_settlement',
+    entityId: sRow.id,
+    childId: sRow.child_id,
+    action: decision === 'approve' ? 'settle' : 'reject',
+    requestedByRole: 'child',
+    requestedByName: child?.name || sRow.requested_by,
+    actorRole: 'parent',
+    actorName,
+    source: 'web_ui',
+    beforeObj: sRow,
+    afterObj: updated,
+    reason: cleanReason || (decision === 'approve' ? '주간 정산 승인 및 용돈 원장 반영' : ''),
+    nowMs,
+  });
+
+  if (child) {
+    await dispatchEventAlerts({
+      childId: child.id,
+      childName: child.name,
+      childToken: child.access_token,
+      eventType: decision === 'approve' ? 'praise_settlement_approved' : 'praise_settlement_rejected',
+      title:
+        decision === 'approve'
+          ? `✅ ${child.name} 주간 금액 정산 완료 (${actorName})`
+          : `↩️ ${child.name} 금액 정산 반려 (${actorName})`,
+      body:
+        decision === 'approve'
+          ? sRow.net_amount >= 0
+            ? `+${sRow.net_amount.toLocaleString()}원이 용돈 원장에 반영되었어요!`
+            : `벌금 초과분 ${Math.abs(sRow.net_amount).toLocaleString()}원이 정기 용돈에서 차감 반영되었어요.`
+          : `반려 사유: ${cleanReason}`,
+      targetParents: false,
+      targetChild: true,
+      tag: `praise-settle-${sRow.id}`,
+    });
+  }
+
+  return { settlement: updated, allowance_entry: linkedEntry };
+}
+
+// ---------- Media Bonus/Penalty Time Requests (User chooses Current vs Next Week) ----------
+function getEligibleTimeChecks(childId) {
+  return db
+    .prepare(
+      `SELECT * FROM praise_checks
+       WHERE child_id = ? AND time_status = 'unapplied'
+         AND confirm_status IN ('auto_approved', 'approved')
+       ORDER BY check_date ASC, id ASC`
+    )
+    .all(childId);
+}
+
+function summarizeTimeChecks(checks) {
+  let bonusMinutes = 0;
+  let penaltyMinutes = 0;
+  for (const c of checks) {
+    if (c.result === 'achieved') bonusMinutes += Number(c.snapshot_bonus_minutes || 0);
+    else penaltyMinutes += Number(c.snapshot_penalty_minutes || 0);
+  }
+  return { bonusMinutes, penaltyMinutes, netMinutes: bonusMinutes - penaltyMinutes };
+}
+
+export async function createTimeRequest({
+  child,
+  targetWeek = 'current',
+  targetWeekStart = null,
+  note = '',
+  sourceDevice = 'child_ui',
+  nowMs = Date.now(),
+}) {
+  const currentWeek = getWeekStart(nowMs);
+  let resolvedWeek = currentWeek;
+  if (targetWeekStart && isValidDateStr(targetWeekStart)) {
+    resolvedWeek = getWeekStart(targetWeekStart);
+  } else if (targetWeek === 'next') {
+    resolvedWeek = getNextWeekStart(currentWeek);
+  }
+
+  const eligible = getEligibleTimeChecks(child.id);
+  if (eligible.length === 0) {
+    throw createPraiseError(400, '적용 요청할 미적용 보너스/차감 시간 항목이 없습니다.');
+  }
+
+  const { bonusMinutes, penaltyMinutes, netMinutes } = summarizeTimeChecks(eligible);
+  let created;
+
+  db.exec('BEGIN;');
+  try {
+    const info = db
+      .prepare(
+        `INSERT INTO time_requests
+         (child_id, target_week_start, total_bonus_minutes, total_penalty_minutes, net_minutes, item_count,
+          status, requested_by, requested_at, source_device, note)
+         VALUES (?, ?, ?, ?, ?, ?, 'requested', ?, ?, ?, ?)`
+      )
+      .run(
+        child.id,
+        resolvedWeek,
+        bonusMinutes,
+        penaltyMinutes,
+        netMinutes,
+        eligible.length,
+        child.name,
+        nowMs,
+        sourceDevice,
+        String(note || '').trim()
+      );
+    const tid = Number(info.lastInsertRowid);
+    const updCheck = db.prepare(
+      "UPDATE praise_checks SET time_status = 'requested', time_request_id = ?, updated_at = ? WHERE id = ?"
+    );
+    for (const c of eligible) updCheck.run(tid, nowMs, c.id);
+    created = db.prepare('SELECT * FROM time_requests WHERE id = ?').get(tid);
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+
+  writePraiseAuditLog({
+    entityType: 'time_request',
+    entityId: created.id,
+    childId: child.id,
+    action: 'request',
+    requestedByRole: 'child',
+    requestedByName: child.name,
+    actorRole: 'child',
+    actorName: child.name,
+    source: sourceDevice,
+    beforeObj: null,
+    afterObj: created,
+    reason: note || `${resolvedWeek} 주차 미디어 시간 적용 요청`,
+    nowMs,
+  });
+
+  const signStr = netMinutes >= 0 ? `+${netMinutes}분` : `${netMinutes}분`;
+  await dispatchEventAlerts({
+    childId: child.id,
+    childName: child.name,
+    childToken: child.access_token,
+    eventType: 'praise_time_requested',
+    title: `⏱️ ${child.name} 미디어 시간 적용 요청 (${signStr})`,
+    body: `희망 주차: ${formatWeekRangeKo(resolvedWeek)} · ${eligible.length}건 (+${bonusMinutes}분 / -${penaltyMinutes}분)`,
+    targetParents: true,
+    targetChild: false,
+    tag: `praise-timereq-${created.id}`,
+    webhookPayload: { time_request_id: created.id, net_minutes: netMinutes, target_week_start: resolvedWeek },
+  });
+
+  return created;
+}
+
+export async function reviewTimeRequest({
+  timeRequestId,
+  decision,
+  overrideTargetWeekStart = null,
+  rejectionReason = '',
+  actorName,
+  nowMs = Date.now(),
+}) {
+  if (!['approve', 'reject'].includes(decision)) {
+    throw createPraiseError(400, '결정은 approve 또는 reject여야 합니다.');
+  }
+  const tRow = db.prepare('SELECT * FROM time_requests WHERE id = ?').get(Number(timeRequestId));
+  if (!tRow) throw createPraiseError(404, '시간 적용 요청을 찾을 수 없습니다.');
+  if (tRow.status !== 'requested') throw createPraiseError(409, '이미 처리된 요청입니다.');
+
+  const child = getChildById(tRow.child_id);
+  const cleanReason = String(rejectionReason || '').trim();
+  if (decision === 'reject' && !cleanReason) {
+    throw createPraiseError(400, '반려 시 사유를 반드시 입력해 주세요.');
+  }
+
+  const targetWeek =
+    overrideTargetWeekStart && isValidDateStr(overrideTargetWeekStart)
+      ? getWeekStart(overrideTargetWeekStart)
+      : tRow.target_week_start;
+
+  let updated;
+  let adjustmentId = null;
+
+  db.exec('BEGIN;');
+  try {
+    if (decision === 'reject') {
+      db.prepare(
+        `UPDATE time_requests
+         SET status = 'rejected', rejection_reason = ?, reviewed_by = ?, reviewed_at = ?
+         WHERE id = ?`
+      ).run(cleanReason, actorName, nowMs, tRow.id);
+      db.prepare(
+        `UPDATE praise_checks
+         SET time_status = 'unapplied', time_request_id = NULL, updated_at = ?
+         WHERE time_request_id = ?`
+      ).run(nowMs, tRow.id);
+    } else {
+      if (tRow.net_minutes !== 0) {
+        ensureWeekLedger(tRow.child_id, targetWeek, nowMs);
+        const reasonText = `칭찬·벌금 시간 적용 (${tRow.item_count}건: +${tRow.total_bonus_minutes}분 / -${tRow.total_penalty_minutes}분)`;
+        const adjInfo = db
+          .prepare(
+            `INSERT INTO adjustments (child_id, week_start, delta_minutes, reason, kind, source_type, source_id, created_by, created_at)
+             VALUES (?, ?, ?, ?, 'praise', 'time_request', ?, ?, ?)`
+          )
+          .run(tRow.child_id, targetWeek, tRow.net_minutes, reasonText, tRow.id, actorName, nowMs);
+        adjustmentId = Number(adjInfo.lastInsertRowid);
+      }
+
+      db.prepare(
+        `UPDATE time_requests
+         SET status = 'approved', target_week_start = ?, linked_adjustment_id = ?, reviewed_by = ?, reviewed_at = ?
+         WHERE id = ?`
+      ).run(targetWeek, adjustmentId, actorName, nowMs, tRow.id);
+
+      db.prepare(
+        "UPDATE praise_checks SET time_status = 'applied', updated_at = ? WHERE time_request_id = ?"
+      ).run(nowMs, tRow.id);
+    }
+
+    updated = db.prepare('SELECT * FROM time_requests WHERE id = ?').get(tRow.id);
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+
+  writePraiseAuditLog({
+    entityType: 'time_request',
+    entityId: tRow.id,
+    childId: tRow.child_id,
+    action: decision === 'approve' ? 'apply_time' : 'reject',
+    requestedByRole: 'child',
+    requestedByName: child?.name || tRow.requested_by,
+    actorRole: 'parent',
+    actorName,
+    source: 'web_ui',
+    beforeObj: tRow,
+    afterObj: updated,
+    reason: cleanReason || `${targetWeek} 주차 가감 시간 반영`,
+    nowMs,
+  });
+
+  if (child) {
+    const signStr = tRow.net_minutes >= 0 ? `+${formatMinutesKo(tRow.net_minutes)}` : formatMinutesKo(tRow.net_minutes);
+    await dispatchEventAlerts({
+      childId: child.id,
+      childName: child.name,
+      childToken: child.access_token,
+      eventType: decision === 'approve' ? 'praise_time_approved' : 'praise_time_rejected',
+      title:
+        decision === 'approve'
+          ? `✅ ${child.name} 미디어 시간 ${signStr} 반영 (${actorName})`
+          : `↩️ ${child.name} 시간 적용 요청 반려 (${actorName})`,
+      body:
+        decision === 'approve'
+          ? `${formatWeekRangeKo(targetWeek)} 사용 가능 시간에 반영되었습니다.`
+          : `반려 사유: ${cleanReason}`,
+      targetParents: false,
+      targetChild: true,
+      tag: `praise-timereq-${tRow.id}`,
+    });
+  }
+
+  return { time_request: updated, adjustment_id: adjustmentId };
+}
+
+// ---------- Allowance Rules & Ledger ----------
+export function getAllowanceRules(childId = null) {
+  if (childId != null) {
+    return db
+      .prepare(
+        `SELECT r.*, c.name AS child_name
+         FROM allowance_rules r
+         JOIN children c ON c.id = r.child_id
+         WHERE r.child_id = ?
+         ORDER BY r.is_active DESC, r.id ASC`
+      )
+      .all(childId);
+  }
+  return db
+    .prepare(
+      `SELECT r.*, c.name AS child_name
+       FROM allowance_rules r
+       JOIN children c ON c.id = r.child_id
+       ORDER BY r.is_active DESC, c.sort_order ASC, r.id ASC`
+    )
+    .all();
+}
+
+export function createAllowanceRule(body, actorName, nowMs = Date.now()) {
+  const childId = Number(body.child_id);
+  const child = getChildById(childId);
+  if (!child) throw createPraiseError(400, '대상 자녀를 선택해 주세요.');
+  const title = String(body.title || '').trim();
+  if (!title) throw createPraiseError(400, '정기 용돈 이름을 입력해 주세요.');
+  const amount = parseNonNegInt(body.amount, '정기 용돈 금액', 0, 10_000_000);
+  if (amount <= 0) throw createPraiseError(400, '정기 용돈 금액은 0원보다 커야 합니다.');
+  const cycle = body.cycle === 'monthly' ? 'monthly' : 'weekly';
+  const payDay = Number(body.pay_day ?? (cycle === 'weekly' ? 0 : 1));
+  if (cycle === 'weekly' && (!Number.isInteger(payDay) || payDay < 0 || payDay > 6)) {
+    throw createPraiseError(400, '주간 지급 요일은 0(일)~6(토) 사이여야 합니다.');
+  }
+  if (cycle === 'monthly' && (!Number.isInteger(payDay) || payDay < 1 || payDay > 31)) {
+    throw createPraiseError(400, '월간 지급일은 1~31 사이여야 합니다.');
+  }
+  const payTime = String(body.pay_time_hhmm || '09:00').trim();
+  if (!isValidHhmm(payTime)) throw createPraiseError(400, '지급 시각(HH:MM) 형식이 올바르지 않습니다.');
+  const startDate = String(body.start_date || '').trim() || getKstParts(nowMs).dateStr;
+  if (!isValidDateStr(startDate)) throw createPraiseError(400, '시작일 형식(YYYY-MM-DD)이 올바르지 않습니다.');
+  const endDateRaw = String(body.end_date || '').trim();
+  const endDate = endDateRaw || null;
+  if (endDate && (!isValidDateStr(endDate) || endDate < startDate)) {
+    throw createPraiseError(400, '종료일이 올바르지 않습니다.');
+  }
+  const isActive = body.is_active === false ? 0 : 1;
+
+  const info = db
+    .prepare(
+      `INSERT INTO allowance_rules
+       (child_id, title, amount, cycle, pay_day, pay_time_hhmm, start_date, end_date, is_active, created_by, updated_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(childId, title, amount, cycle, payDay, payTime, startDate, endDate, isActive, actorName, actorName, nowMs, nowMs);
+
+  const created = db.prepare('SELECT r.*, c.name AS child_name FROM allowance_rules r JOIN children c ON c.id = r.child_id WHERE r.id = ?').get(Number(info.lastInsertRowid));
+  writePraiseAuditLog({
+    entityType: 'allowance_rule',
+    entityId: created.id,
+    childId,
+    action: 'create',
+    requestedByRole: 'parent',
+    requestedByName: actorName,
+    actorRole: 'parent',
+    actorName,
+    source: 'web_ui',
+    afterObj: created,
+    nowMs,
+  });
+  return created;
+}
+
+export function updateAllowanceRule(id, body, actorName, nowMs = Date.now()) {
+  const existing = db.prepare('SELECT * FROM allowance_rules WHERE id = ?').get(Number(id));
+  if (!existing) throw createPraiseError(404, '정기 용돈 규칙을 찾을 수 없습니다.');
+
+  const title = body.title != null ? String(body.title).trim() : existing.title;
+  if (!title) throw createPraiseError(400, '정기 용돈 이름을 입력해 주세요.');
+  const amount = body.amount != null ? parseNonNegInt(body.amount, '정기 용돈 금액', existing.amount, 10_000_000) : existing.amount;
+  if (amount <= 0) throw createPraiseError(400, '금액은 0원보다 커야 합니다.');
+  const cycle = body.cycle != null ? (body.cycle === 'monthly' ? 'monthly' : 'weekly') : existing.cycle;
+  const payDay = body.pay_day != null ? Number(body.pay_day) : existing.pay_day;
+  const payTime = body.pay_time_hhmm != null ? String(body.pay_time_hhmm).trim() : existing.pay_time_hhmm;
+  if (!isValidHhmm(payTime)) throw createPraiseError(400, '지급 시각(HH:MM) 형식이 올바르지 않습니다.');
+  const startDate = body.start_date != null ? String(body.start_date).trim() : existing.start_date;
+  const endDate =
+    body.end_date !== undefined ? (String(body.end_date || '').trim() || null) : existing.end_date;
+  const isActive = body.is_active != null ? (body.is_active ? 1 : 0) : existing.is_active;
+
+  db.prepare(
+    `UPDATE allowance_rules
+     SET title = ?, amount = ?, cycle = ?, pay_day = ?, pay_time_hhmm = ?,
+         start_date = ?, end_date = ?, is_active = ?, updated_by = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(title, amount, cycle, payDay, payTime, startDate, endDate, isActive, actorName, nowMs, existing.id);
+
+  const updated = db.prepare('SELECT r.*, c.name AS child_name FROM allowance_rules r JOIN children c ON c.id = r.child_id WHERE r.id = ?').get(existing.id);
+  writePraiseAuditLog({
+    entityType: 'allowance_rule',
+    entityId: existing.id,
+    childId: existing.child_id,
+    action: 'update',
+    requestedByRole: 'parent',
+    requestedByName: actorName,
+    actorRole: 'parent',
+    actorName,
+    source: 'web_ui',
+    beforeObj: existing,
+    afterObj: updated,
+    nowMs,
+  });
+  return updated;
+}
+
+export function deleteAllowanceRule(id, actorName, nowMs = Date.now()) {
+  const existing = db.prepare('SELECT * FROM allowance_rules WHERE id = ?').get(Number(id));
+  if (!existing) throw createPraiseError(404, '정기 용돈 규칙을 찾을 수 없습니다.');
+  db.prepare('DELETE FROM allowance_rules WHERE id = ?').run(existing.id);
+  writePraiseAuditLog({
+    entityType: 'allowance_rule',
+    entityId: existing.id,
+    childId: existing.child_id,
+    action: 'delete',
+    requestedByRole: 'parent',
+    requestedByName: actorName,
+    actorRole: 'parent',
+    actorName,
+    source: 'web_ui',
+    beforeObj: existing,
+    nowMs,
+  });
+  return { ok: true };
+}
+
+export function createAllowanceEntry({ body, actorRole, actorName, forcedChildId = null, source = 'web_ui', nowMs = Date.now() }) {
+  const childId = forcedChildId != null ? Number(forcedChildId) : Number(body.child_id);
+  const child = getChildById(childId);
+  if (!child) throw createPraiseError(400, '대상 자녀를 선택해 주세요.');
+
+  const validTypes = actorRole === 'child' ? ['expense'] : ['regular', 'praise_bonus', 'gift', 'other', 'penalty', 'expense'];
+  const entryType = actorRole === 'child' ? 'expense' : String(body.entry_type || 'gift').trim();
+  if (!validTypes.includes(entryType)) {
+    throw createPraiseError(400, '올바르지 않은 용돈 구분입니다.');
+  }
+
+  const title = String(body.title || '').trim();
+  if (!title) throw createPraiseError(400, '내용을 입력해 주세요.');
+
+  const rawAmt = Number(body.amount);
+  if (!Number.isFinite(rawAmt) || !Number.isInteger(rawAmt) || rawAmt === 0) {
+    throw createPraiseError(400, '금액은 0이 아닌 정수(원)여야 합니다.');
+  }
+  const absAmt = Math.abs(rawAmt);
+  if (absAmt > 100_000_000) throw createPraiseError(400, '금액이 너무 큽니다.');
+  const signedAmount = entryType === 'expense' || entryType === 'penalty' ? -absAmt : absAmt;
+
+  const entryDate = String(body.entry_date || '').trim() || getKstParts(nowMs).dateStr;
+  if (!isValidDateStr(entryDate)) throw createPraiseError(400, '날짜 형식(YYYY-MM-DD)이 올바르지 않습니다.');
+
+  const category = String(body.category || (entryType === 'expense' ? '간식' : '')).trim();
+  const sourcePerson = String(
+    body.source_person || (actorRole === 'child' ? `${child.name} 입력` : `${actorName} 입력`)
+  ).trim();
+  const memo = String(body.memo || '').trim();
+  const settlementStatus =
+    actorRole === 'child' || entryType === 'expense'
+      ? 'settled'
+      : body.settlement_status === 'pending'
+        ? 'pending'
+        : 'settled';
+  const settledAt = settlementStatus === 'settled' ? nowMs : null;
+  const settledBy = settlementStatus === 'settled' ? actorName : '';
+
+  const info = db
+    .prepare(
+      `INSERT INTO allowance_entries
+       (child_id, entry_type, category, title, source_person, amount, entry_date,
+        settlement_status, settled_at, settled_by, memo, created_by_role, created_by_name, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      childId,
+      entryType,
+      category,
+      title,
+      sourcePerson,
+      signedAmount,
+      entryDate,
+      settlementStatus,
+      settledAt,
+      settledBy,
+      memo,
+      actorRole,
+      actorName,
+      nowMs,
+      nowMs
+    );
+
+  const created = db
+    .prepare('SELECT e.*, c.name AS child_name FROM allowance_entries e JOIN children c ON c.id = e.child_id WHERE e.id = ?')
+    .get(Number(info.lastInsertRowid));
+
+  writePraiseAuditLog({
+    entityType: 'allowance_entry',
+    entityId: created.id,
+    childId,
+    action: 'create',
+    requestedByRole: actorRole,
+    requestedByName: actorName,
+    actorRole,
+    actorName,
+    source,
+    afterObj: created,
+    nowMs,
+  });
+  return created;
+}
+
+export function settleAllowanceEntry(id, actorName, nowMs = Date.now()) {
+  const existing = db.prepare('SELECT * FROM allowance_entries WHERE id = ?').get(Number(id));
+  if (!existing) throw createPraiseError(404, '용돈 내역을 찾을 수 없습니다.');
+  db.prepare(
+    "UPDATE allowance_entries SET settlement_status = 'settled', settled_at = ?, settled_by = ?, updated_at = ? WHERE id = ?"
+  ).run(nowMs, actorName, nowMs, existing.id);
+  const updated = db
+    .prepare('SELECT e.*, c.name AS child_name FROM allowance_entries e JOIN children c ON c.id = e.child_id WHERE e.id = ?')
+    .get(existing.id);
+  writePraiseAuditLog({
+    entityType: 'allowance_entry',
+    entityId: existing.id,
+    childId: existing.child_id,
+    action: 'settle',
+    requestedByRole: 'parent',
+    requestedByName: actorName,
+    actorRole: 'parent',
+    actorName,
+    source: 'web_ui',
+    beforeObj: existing,
+    afterObj: updated,
+    reason: '용돈 지급/정산 완료 처리',
+    nowMs,
+  });
+  return updated;
+}
+
+export function deleteAllowanceEntry(id, actorName, nowMs = Date.now()) {
+  const existing = db.prepare('SELECT * FROM allowance_entries WHERE id = ?').get(Number(id));
+  if (!existing) throw createPraiseError(404, '용돈 내역을 찾을 수 없습니다.');
+  db.prepare('DELETE FROM allowance_entries WHERE id = ?').run(existing.id);
+  writePraiseAuditLog({
+    entityType: 'allowance_entry',
+    entityId: existing.id,
+    childId: existing.child_id,
+    action: 'delete',
+    requestedByRole: 'parent',
+    requestedByName: actorName,
+    actorRole: 'parent',
+    actorName,
+    source: 'web_ui',
+    beforeObj: existing,
+    nowMs,
+  });
+  return { ok: true };
+}
+
+export function getChildAllowanceBalance(childId) {
+  return (
+    db.prepare('SELECT COALESCE(SUM(amount), 0) AS total FROM allowance_entries WHERE child_id = ?').get(childId).total || 0
+  );
+}
+
+export function getAllowanceSummary({ childId = null, month = null, fromDate = null, toDate = null } = {}) {
+  const kst = getKstParts();
+  const targetMonth = month && isValidMonthStr(month) ? month : kst.dateStr.slice(0, 7);
+  const clauses = [];
+  const params = [];
+
+  if (childId != null) {
+    clauses.push('e.child_id = ?');
+    params.push(childId);
+  }
+  if (fromDate && isValidDateStr(fromDate)) {
+    clauses.push('e.entry_date >= ?');
+    params.push(fromDate);
+  } else if (!toDate && targetMonth) {
+    clauses.push('e.entry_date LIKE ?');
+    params.push(`${targetMonth}%`);
+  }
+  if (toDate && isValidDateStr(toDate)) {
+    clauses.push('e.entry_date <= ?');
+    params.push(toDate);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const entries = db
+    .prepare(
+      `SELECT e.*, c.name AS child_name
+       FROM allowance_entries e
+       JOIN children c ON c.id = e.child_id
+       ${where}
+       ORDER BY e.entry_date DESC, e.id DESC
+       LIMIT 200`
+    )
+    .all(...params);
+
+  const children = childId != null ? [getChildById(childId)].filter(Boolean) : getAllChildren();
+  const balances = children.map((c) => ({
+    child_id: c.id,
+    child_name: c.name,
+    balance: getChildAllowanceBalance(c.id),
+  }));
+
+  let regularTotal = 0;
+  let irregularTotal = 0;
+  let praiseBonusTotal = 0;
+  let penaltyTotal = 0;
+  let expenseTotal = 0;
+
+  for (const e of entries) {
+    if (e.entry_type === 'regular') regularTotal += e.amount;
+    else if (e.entry_type === 'praise_bonus') praiseBonusTotal += e.amount;
+    else if (e.entry_type === 'gift' || e.entry_type === 'other') irregularTotal += e.amount;
+    else if (e.entry_type === 'penalty') penaltyTotal += e.amount;
+    else if (e.entry_type === 'expense') expenseTotal += e.amount;
+  }
+
+  return {
+    month: targetMonth,
+    balances,
+    rules: getAllowanceRules(childId),
+    entries,
+    totals: {
+      regular: regularTotal,
+      praise_bonus: praiseBonusTotal,
+      irregular: irregularTotal,
+      penalty: penaltyTotal,
+      expense: expenseTotal,
+    },
+  };
+}
+
+// ---------- Queries: Pending Inbox, Child State, History, Calendar, Audit ----------
+export function getPraisePendingSummary() {
+  const itemReqCount = db.prepare("SELECT COUNT(*) AS cnt FROM praise_item_requests WHERE status = 'pending'").get().cnt;
+  const checkConfirmCount = db.prepare("SELECT COUNT(*) AS cnt FROM praise_checks WHERE confirm_status = 'pending'").get().cnt;
+  const settlementCount = db.prepare("SELECT COUNT(*) AS cnt FROM money_settlements WHERE status = 'requested'").get().cnt;
+  const timeReqCount = db.prepare("SELECT COUNT(*) AS cnt FROM time_requests WHERE status = 'requested'").get().cnt;
+  return {
+    item_requests: itemReqCount,
+    check_confirms: checkConfirmCount,
+    money_settlements: settlementCount,
+    time_requests: timeReqCount,
+    total: itemReqCount + checkConfirmCount + settlementCount + timeReqCount,
+  };
+}
+
+export function getParentPraiseInbox() {
+  const itemRequests = db
+    .prepare(
+      `SELECT r.*, c.name AS child_name
+       FROM praise_item_requests r
+       JOIN children c ON c.id = r.child_id
+       WHERE r.status = 'pending'
+       ORDER BY r.created_at ASC`
+    )
+    .all();
+
+  const checkConfirms = db
+    .prepare(
+      `SELECT pc.*, c.name AS child_name
+       FROM praise_checks pc
+       JOIN children c ON c.id = pc.child_id
+       WHERE pc.confirm_status = 'pending'
+       ORDER BY pc.check_date DESC, pc.id ASC`
+    )
+    .all();
+
+  const moneySettlements = db
+    .prepare(
+      `SELECT ms.*, c.name AS child_name,
+         (SELECT COALESCE(SUM(ae.amount), 0) FROM allowance_entries ae WHERE ae.child_id = ms.child_id AND ae.entry_type = 'regular' AND ae.settlement_status = 'pending') AS pending_regular_amount
+       FROM money_settlements ms
+       JOIN children c ON c.id = ms.child_id
+       WHERE ms.status = 'requested'
+       ORDER BY ms.requested_at ASC`
+    )
+    .all();
+
+  const timeRequests = db
+    .prepare(
+      `SELECT tr.*, c.name AS child_name
+       FROM time_requests tr
+       JOIN children c ON c.id = tr.child_id
+       WHERE tr.status = 'requested'
+       ORDER BY tr.requested_at ASC`
+    )
+    .all();
+
+  const summary = getPraisePendingSummary();
+  return {
+    summary,
+    item_requests: itemRequests,
+    check_confirms: checkConfirms,
+    money_settlements: moneySettlements,
+    time_requests: timeRequests,
+  };
+}
+
+export function buildChildPraiseState(childId, dateStr = null, nowMs = Date.now()) {
+  const kst = getKstParts(nowMs);
+  const selectedDate = dateStr && isValidDateStr(dateStr) ? dateStr : kst.dateStr;
+  const weekStart = getWeekStart(selectedDate);
+  const monthKey = selectedDate.slice(0, 7);
+
+  const items = db
+    .prepare(
+      `SELECT pi.*, c.name AS child_name
+       FROM praise_items pi
+       LEFT JOIN children c ON c.id = pi.child_id
+       WHERE pi.is_active = 1
+         AND (pi.child_id IS NULL OR pi.child_id = ?)
+         AND pi.start_date <= ?
+         AND (pi.end_date IS NULL OR pi.end_date >= ?)
+       ORDER BY pi.sort_order ASC, pi.id ASC`
+    )
+    .all(childId, selectedDate, selectedDate);
+
+  const dayChecks = db
+    .prepare('SELECT * FROM praise_checks WHERE child_id = ? AND check_date = ?')
+    .all(childId, selectedDate);
+  const dayCheckByItem = new Map();
+  for (const ck of dayChecks) dayCheckByItem.set(ck.item_id, ck);
+
+  const weekCounts = db
+    .prepare("SELECT item_id, COUNT(*) AS cnt FROM praise_checks WHERE child_id = ? AND week_start = ? AND result = 'achieved' GROUP BY item_id")
+    .all(childId, weekStart);
+  const weekCountMap = new Map(weekCounts.map((r) => [r.item_id, r.cnt]));
+
+  const monthCounts = db
+    .prepare("SELECT item_id, COUNT(*) AS cnt FROM praise_checks WHERE child_id = ? AND check_date LIKE ? AND result = 'achieved' GROUP BY item_id")
+    .all(childId, `${monthKey}%`);
+  const monthCountMap = new Map(monthCounts.map((r) => [r.item_id, r.cnt]));
+
+  const enrichedItems = items.map((it) => ({
+    ...it,
+    requires_parent_confirm: Boolean(it.requires_parent_confirm),
+    is_active: Boolean(it.is_active),
+    today_check: dayCheckByItem.get(it.id) || null,
+    week_achieved_count: weekCountMap.get(it.id) || 0,
+    month_achieved_count: monthCountMap.get(it.id) || 0,
+  }));
+
+  const eligibleMoney = getEligibleMoneyChecks(childId);
+  const moneySummary = summarizeMoneyChecks(eligibleMoney);
+  const eligibleTime = getEligibleTimeChecks(childId);
+  const timeSummary = summarizeTimeChecks(eligibleTime);
+
+  const itemRequests = db
+    .prepare('SELECT * FROM praise_item_requests WHERE child_id = ? ORDER BY created_at DESC LIMIT 20')
+    .all(childId);
+  const moneySettlements = db
+    .prepare('SELECT * FROM money_settlements WHERE child_id = ? ORDER BY requested_at DESC LIMIT 15')
+    .all(childId);
+  const timeRequests = db
+    .prepare('SELECT * FROM time_requests WHERE child_id = ? ORDER BY requested_at DESC LIMIT 15')
+    .all(childId);
+
+  const currentWeekStart = getWeekStart(nowMs);
+  const nextWeekStart = getNextWeekStart(currentWeekStart);
+
+  return {
+    server_now_ms: nowMs,
+    today_date: kst.dateStr,
+    selected_date: selectedDate,
+    current_week_start: currentWeekStart,
+    current_week_label: formatWeekRangeKo(currentWeekStart),
+    next_week_start: nextWeekStart,
+    next_week_label: formatWeekRangeKo(nextWeekStart),
+    items: enrichedItems,
+    summary: {
+      total_items: enrichedItems.length,
+      checked_achieved_today: enrichedItems.filter((it) => it.today_check?.result === 'achieved').length,
+      checked_missed_today: enrichedItems.filter((it) => it.today_check?.result === 'missed').length,
+      unsettled_bonus_amount: moneySummary.bonusSum,
+      unsettled_penalty_amount: moneySummary.penaltySum,
+      unsettled_net_amount: moneySummary.netAmount,
+      unsettled_money_count: eligibleMoney.length,
+      unapplied_bonus_minutes: timeSummary.bonusMinutes,
+      unapplied_penalty_minutes: timeSummary.penaltyMinutes,
+      unapplied_net_minutes: timeSummary.netMinutes,
+      unapplied_time_count: eligibleTime.length,
+      allowance_balance: getChildAllowanceBalance(childId),
+    },
+    settlement_window: getSettlementWindowStatus(childId, nowMs),
+    item_requests: itemRequests,
+    money_settlements: moneySettlements,
+    time_requests: timeRequests,
+  };
+}
+
+export function searchPraiseHistory({
+  childId = null,
+  fromDate = null,
+  toDate = null,
+  cycle = null,
+  settlementStatus = null,
+  query = '',
+  limit = 150,
+} = {}) {
+  const clauses = [];
+  const params = [];
+  if (childId != null) {
+    clauses.push('pc.child_id = ?');
+    params.push(childId);
+  }
+  if (fromDate && isValidDateStr(fromDate)) {
+    clauses.push('pc.check_date >= ?');
+    params.push(fromDate);
+  }
+  if (toDate && isValidDateStr(toDate)) {
+    clauses.push('pc.check_date <= ?');
+    params.push(toDate);
+  }
+  if (cycle && VALID_CYCLES.includes(cycle)) {
+    clauses.push('pc.period_type = ?');
+    params.push(cycle);
+  }
+  if (settlementStatus && settlementStatus !== 'all') {
+    if (['unsettled', 'requested', 'settled', 'rejected'].includes(settlementStatus)) {
+      clauses.push('(pc.money_status = ? OR pc.time_status = ?)');
+      params.push(settlementStatus, settlementStatus === 'unsettled' ? 'unapplied' : settlementStatus === 'settled' ? 'applied' : settlementStatus);
+    }
+  }
+  const q = String(query || '').trim();
+  if (q) {
+    clauses.push('(pc.snapshot_title LIKE ? OR pc.note LIKE ?)');
+    params.push(`%${q}%`, `%${q}%`);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  return db
+    .prepare(
+      `SELECT pc.*, c.name AS child_name
+       FROM praise_checks pc
+       JOIN children c ON c.id = pc.child_id
+       ${where}
+       ORDER BY pc.check_date DESC, pc.id DESC
+       LIMIT ?`
+    )
+    .all(...params, Math.max(1, Math.min(500, Number(limit) || 150)));
+}
+
+export function getPraiseCalendarSummary({ childId = null, month = null } = {}) {
+  const targetMonth = month && isValidMonthStr(month) ? month : getKstParts().dateStr.slice(0, 7);
+  const clauses = ['pc.check_date LIKE ?'];
+  const params = [`${targetMonth}%`];
+  if (childId != null) {
+    clauses.push('pc.child_id = ?');
+    params.push(childId);
+  }
+  const rows = db
+    .prepare(
+      `SELECT pc.check_date,
+              SUM(CASE WHEN pc.result = 'achieved' THEN 1 ELSE 0 END) AS achieved_count,
+              SUM(CASE WHEN pc.result = 'missed' THEN 1 ELSE 0 END) AS missed_count,
+              SUM(CASE WHEN pc.money_status = 'settled' THEN 1 ELSE 0 END) AS settled_count
+       FROM praise_checks pc
+       WHERE ${clauses.join(' AND ')}
+       GROUP BY pc.check_date
+       ORDER BY pc.check_date ASC`
+    )
+    .all(...params);
+  return { month: targetMonth, days: rows };
+}
+
+export function getPraiseAuditLogs({ childId = null, entityType = null, source = null, query = '', limit = 150 } = {}) {
+  const clauses = [];
+  const params = [];
+  if (childId != null) {
+    clauses.push('l.child_id = ?');
+    params.push(childId);
+  }
+  if (entityType && entityType !== 'all') {
+    clauses.push('l.entity_type = ?');
+    params.push(entityType);
+  }
+  if (source && source !== 'all') {
+    clauses.push('l.source = ?');
+    params.push(source);
+  }
+  const q = String(query || '').trim();
+  if (q) {
+    clauses.push('(l.actor_name LIKE ? OR l.requested_by_name LIKE ? OR l.reason LIKE ? OR l.after_json LIKE ? OR l.before_json LIKE ?)');
+    params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  return db
+    .prepare(
+      `SELECT l.*, c.name AS child_name
+       FROM praise_audit_logs l
+       LEFT JOIN children c ON c.id = l.child_id
+       ${where}
+       ORDER BY l.created_at DESC, l.id DESC
+       LIMIT ?`
+    )
+    .all(...params, Math.max(1, Math.min(500, Number(limit) || 150)));
+}
+
+// ---------- Scheduler: Regular Allowance Auto-Generation ----------
+function daysInMonth(year, month1To12) {
+  return new Date(Date.UTC(year, month1To12, 0)).getUTCDate();
+}
+
+export async function runRegularAllowanceScheduler(nowMs = Date.now(), broadcast = null) {
+  const kst = getKstParts(nowMs);
+  const rules = db
+    .prepare('SELECT r.*, c.name AS child_name FROM allowance_rules r JOIN children c ON c.id = r.child_id WHERE r.is_active = 1')
+    .all();
+
+  const generated = [];
+  for (const rule of rules) {
+    if (kst.dateStr < rule.start_date) continue;
+    if (rule.end_date && kst.dateStr > rule.end_date) continue;
+    if (kst.hhmm < (rule.pay_time_hhmm || '09:00')) continue;
+
+    let due = false;
+    let linkedKey = '';
+    let entryTitle = '';
+
+    if (rule.cycle === 'weekly') {
+      if (kst.dayOfWeek === Number(rule.pay_day)) {
+        due = true;
+        linkedKey = `w:${getWeekStart(nowMs)}`;
+        entryTitle = `${rule.title} (${formatWeekRangeKo(getWeekStart(nowMs))})`;
+      }
+    } else if (rule.cycle === 'monthly') {
+      const targetDay = Math.min(Number(rule.pay_day || 1), daysInMonth(kst.year, kst.month));
+      if (kst.day === targetDay) {
+        due = true;
+        linkedKey = `m:${kst.dateStr.slice(0, 7)}`;
+        entryTitle = `${rule.title} (${kst.year}년 ${kst.month}월)`;
+      }
+    }
+
+    if (!due || !linkedKey) continue;
+
+    const existing = db
+      .prepare('SELECT id FROM allowance_entries WHERE linked_rule_id = ? AND linked_key = ?')
+      .get(rule.id, linkedKey);
+    if (existing) continue;
+
+    try {
+      const info = db
+        .prepare(
+          `INSERT INTO allowance_entries
+           (child_id, entry_type, category, title, source_person, amount, entry_date,
+            settlement_status, linked_rule_id, linked_key, memo,
+            created_by_role, created_by_name, created_at, updated_at)
+           VALUES (?, 'regular', '정기용돈', ?, '스케줄러 자동', ?, ?, 'pending', ?, ?, ?, 'system', '스케줄러', ?, ?)`
+        )
+        .run(rule.child_id, entryTitle, rule.amount, kst.dateStr, rule.id, linkedKey, `${rule.cycle === 'weekly' ? '주간' : '월간'} 정기 자동 생성`, nowMs, nowMs);
+
+      db.prepare('UPDATE allowance_rules SET last_generated_key = ?, updated_at = ? WHERE id = ?').run(linkedKey, nowMs, rule.id);
+      const entryId = Number(info.lastInsertRowid);
+      const entry = db.prepare('SELECT * FROM allowance_entries WHERE id = ?').get(entryId);
+      writePraiseAuditLog({
+        entityType: 'allowance_entry',
+        entityId: entryId,
+        childId: rule.child_id,
+        action: 'create',
+        requestedByRole: 'system',
+        requestedByName: '스케줄러',
+        actorRole: 'system',
+        actorName: '스케줄러',
+        source: 'scheduler',
+        afterObj: entry,
+        reason: `정기 용돈 자동 생성 (${linkedKey})`,
+        nowMs,
+      });
+      generated.push(entry);
+    } catch {
+      // ignore unique constraint race
+    }
+  }
+
+  if (generated.length > 0 && broadcast) broadcast(null);
+  return generated;
+}
+
+// ---------- Scheduler: Periodic Parent Approval Reminder ----------
+export function isWithinQuietHours(hhmm, startHhmm = '22:00', endHhmm = '08:00') {
+  if (!isValidHhmm(hhmm) || !isValidHhmm(startHhmm) || !isValidHhmm(endHhmm)) return false;
+  if (startHhmm === endHhmm) return false;
+  if (startHhmm < endHhmm) {
+    return hhmm >= startHhmm && hhmm < endHhmm;
+  }
+  // Wrap-around midnight (e.g. 22:00 ~ 08:00)
+  return hhmm >= startHhmm || hhmm < endHhmm;
+}
+
+export async function runPraisePendingReminderIfNeeded(nowMs = Date.now()) {
+  const settings = getSettings();
+  if (!settings || !settings.praise_remind_enabled) return { sent: false, reason: 'disabled' };
+
+  const intervalMin = Math.max(15, Number(settings.praise_remind_interval_minutes || 120));
+  const lastSent = Number(settings.praise_remind_last_sent_at || 0);
+  if (nowMs - lastSent < intervalMin * 60_000) {
+    return { sent: false, reason: 'interval' };
+  }
+
+  const kst = getKstParts(nowMs);
+  if (isWithinQuietHours(kst.hhmm, settings.praise_remind_quiet_start || '22:00', settings.praise_remind_quiet_end || '08:00')) {
+    return { sent: false, reason: 'quiet_hours' };
+  }
+
+  const pending = getPraisePendingSummary();
+  if (pending.total <= 0) {
+    return { sent: false, reason: 'no_pending' };
+  }
+
+  db.prepare('UPDATE settings SET praise_remind_last_sent_at = ? WHERE id = 1').run(nowMs);
+
+  const parts = [];
+  if (pending.item_requests > 0) parts.push(`항목요청 ${pending.item_requests}`);
+  if (pending.money_settlements > 0) parts.push(`정산 ${pending.money_settlements}`);
+  if (pending.time_requests > 0) parts.push(`시간적용 ${pending.time_requests}`);
+  if (pending.check_confirms > 0) parts.push(`달성확인 ${pending.check_confirms}`);
+
+  await dispatchEventAlerts({
+    childId: null,
+    eventType: 'praise_pending_reminder',
+    title: `🔔 미처리 칭찬 승인 요청 ${pending.total}건`,
+    body: `${parts.join(' · ')} — 부모 화면 [칭찬·용돈] 승인 대기함에서 확인해 주세요.`,
+    targetParents: true,
+    targetChild: false,
+    tag: 'praise-pending-reminder',
+    parentUrl: '/parent',
+    webhookPayload: { pending },
+  });
+
+  return { sent: true, pending };
+}

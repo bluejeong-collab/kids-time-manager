@@ -205,11 +205,197 @@ export function initSchema() {
       created_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS praise_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      child_id INTEGER REFERENCES children(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT '생활',
+      bonus_amount INTEGER NOT NULL DEFAULT 500 CHECK (bonus_amount >= 0),
+      penalty_amount INTEGER NOT NULL DEFAULT 0 CHECK (penalty_amount >= 0),
+      bonus_minutes INTEGER NOT NULL DEFAULT 0 CHECK (bonus_minutes >= 0),
+      penalty_minutes INTEGER NOT NULL DEFAULT 0 CHECK (penalty_minutes >= 0),
+      cycle TEXT NOT NULL DEFAULT 'daily' CHECK (cycle IN ('daily', 'weekly', 'monthly', 'once')),
+      start_date TEXT NOT NULL,
+      end_date TEXT,
+      requires_parent_confirm INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT NOT NULL DEFAULT '',
+      updated_by TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      archived_at INTEGER
+    );
+
+    CREATE TABLE IF NOT EXISTS praise_item_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT '생활',
+      proposed_bonus_amount INTEGER NOT NULL DEFAULT 500 CHECK (proposed_bonus_amount >= 0),
+      proposed_penalty_amount INTEGER NOT NULL DEFAULT 0 CHECK (proposed_penalty_amount >= 0),
+      proposed_bonus_minutes INTEGER NOT NULL DEFAULT 0 CHECK (proposed_bonus_minutes >= 0),
+      proposed_penalty_minutes INTEGER NOT NULL DEFAULT 0 CHECK (proposed_penalty_minutes >= 0),
+      proposed_cycle TEXT NOT NULL DEFAULT 'daily' CHECK (proposed_cycle IN ('daily', 'weekly', 'monthly', 'once')),
+      proposed_start_date TEXT,
+      proposed_end_date TEXT,
+      child_note TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'cancelled')),
+      rejection_reason TEXT NOT NULL DEFAULT '',
+      approved_item_id INTEGER REFERENCES praise_items(id) ON DELETE SET NULL,
+      reviewed_by TEXT NOT NULL DEFAULT '',
+      reviewed_at INTEGER,
+      source_device TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS money_settlements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+      period_week_start TEXT NOT NULL,
+      total_bonus_amount INTEGER NOT NULL DEFAULT 0,
+      total_penalty_amount INTEGER NOT NULL DEFAULT 0,
+      net_amount INTEGER NOT NULL DEFAULT 0,
+      deducted_from_regular INTEGER NOT NULL DEFAULT 0,
+      item_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'requested' CHECK (status IN ('requested', 'approved', 'rejected', 'cancelled')),
+      requested_by TEXT NOT NULL DEFAULT '',
+      requested_at INTEGER NOT NULL,
+      reviewed_by TEXT NOT NULL DEFAULT '',
+      reviewed_at INTEGER,
+      rejection_reason TEXT NOT NULL DEFAULT '',
+      linked_allowance_entry_id INTEGER,
+      source_device TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS time_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+      target_week_start TEXT NOT NULL,
+      total_bonus_minutes INTEGER NOT NULL DEFAULT 0,
+      total_penalty_minutes INTEGER NOT NULL DEFAULT 0,
+      net_minutes INTEGER NOT NULL DEFAULT 0,
+      item_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'requested' CHECK (status IN ('requested', 'approved', 'rejected', 'cancelled')),
+      requested_by TEXT NOT NULL DEFAULT '',
+      requested_at INTEGER NOT NULL,
+      reviewed_by TEXT NOT NULL DEFAULT '',
+      reviewed_at INTEGER,
+      rejection_reason TEXT NOT NULL DEFAULT '',
+      linked_adjustment_id INTEGER REFERENCES adjustments(id) ON DELETE SET NULL,
+      source_device TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS praise_checks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      item_id INTEGER REFERENCES praise_items(id) ON DELETE SET NULL,
+      child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+      check_date TEXT NOT NULL,
+      period_type TEXT NOT NULL CHECK (period_type IN ('daily', 'weekly', 'monthly', 'once')),
+      period_key TEXT NOT NULL,
+      week_start TEXT NOT NULL,
+      result TEXT NOT NULL CHECK (result IN ('achieved', 'missed')),
+      snapshot_title TEXT NOT NULL,
+      snapshot_category TEXT NOT NULL DEFAULT '생활',
+      snapshot_bonus_amount INTEGER NOT NULL DEFAULT 0,
+      snapshot_penalty_amount INTEGER NOT NULL DEFAULT 0,
+      snapshot_bonus_minutes INTEGER NOT NULL DEFAULT 0,
+      snapshot_penalty_minutes INTEGER NOT NULL DEFAULT 0,
+      confirm_status TEXT NOT NULL DEFAULT 'auto_approved' CHECK (confirm_status IN ('auto_approved', 'pending', 'approved', 'rejected')),
+      confirmed_by TEXT NOT NULL DEFAULT '',
+      confirmed_at INTEGER,
+      confirm_note TEXT NOT NULL DEFAULT '',
+      money_status TEXT NOT NULL DEFAULT 'none' CHECK (money_status IN ('none', 'unsettled', 'requested', 'settled', 'rejected')),
+      money_settlement_id INTEGER REFERENCES money_settlements(id) ON DELETE SET NULL,
+      time_status TEXT NOT NULL DEFAULT 'none' CHECK (time_status IN ('none', 'unapplied', 'requested', 'applied', 'rejected')),
+      time_request_id INTEGER REFERENCES time_requests(id) ON DELETE SET NULL,
+      note TEXT NOT NULL DEFAULT '',
+      created_by_role TEXT NOT NULL DEFAULT 'child',
+      created_by_name TEXT NOT NULL DEFAULT '',
+      source_device TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      UNIQUE(item_id, child_id, check_date)
+    );
+
+    CREATE TABLE IF NOT EXISTS allowance_rules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      amount INTEGER NOT NULL CHECK (amount > 0),
+      cycle TEXT NOT NULL DEFAULT 'weekly' CHECK (cycle IN ('weekly', 'monthly')),
+      pay_day INTEGER NOT NULL DEFAULT 0,
+      pay_time_hhmm TEXT NOT NULL DEFAULT '09:00',
+      start_date TEXT NOT NULL,
+      end_date TEXT,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      last_generated_key TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT '',
+      updated_by TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS allowance_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+      entry_type TEXT NOT NULL CHECK (entry_type IN ('regular', 'praise_bonus', 'gift', 'other', 'penalty', 'expense')),
+      category TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      source_person TEXT NOT NULL DEFAULT '',
+      amount INTEGER NOT NULL,
+      entry_date TEXT NOT NULL,
+      settlement_status TEXT NOT NULL DEFAULT 'settled' CHECK (settlement_status IN ('pending', 'settled')),
+      settled_at INTEGER,
+      settled_by TEXT NOT NULL DEFAULT '',
+      linked_rule_id INTEGER REFERENCES allowance_rules(id) ON DELETE SET NULL,
+      linked_key TEXT,
+      linked_settlement_id INTEGER REFERENCES money_settlements(id) ON DELETE SET NULL,
+      memo TEXT NOT NULL DEFAULT '',
+      created_by_role TEXT NOT NULL DEFAULT 'parent',
+      created_by_name TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS praise_audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entity_type TEXT NOT NULL,
+      entity_id INTEGER,
+      child_id INTEGER REFERENCES children(id) ON DELETE SET NULL,
+      action TEXT NOT NULL,
+      requested_by_role TEXT NOT NULL DEFAULT '',
+      requested_by_name TEXT NOT NULL DEFAULT '',
+      actor_role TEXT NOT NULL,
+      actor_name TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'web_ui',
+      before_json TEXT,
+      after_json TEXT,
+      diff_json TEXT,
+      reason TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_sessions_child_week ON sessions(child_id, week_start);
     CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
     CREATE INDEX IF NOT EXISTS idx_holidays_child_date ON holidays(child_id, holiday_date);
     CREATE INDEX IF NOT EXISTS idx_adjustments_child_week ON adjustments(child_id, week_start);
     CREATE INDEX IF NOT EXISTS idx_notif_created ON notifications_log(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_praise_items_active ON praise_items(is_active, child_id, cycle);
+    CREATE INDEX IF NOT EXISTS idx_praise_checks_child_date ON praise_checks(child_id, check_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_praise_checks_settlement ON praise_checks(money_settlement_id);
+    CREATE INDEX IF NOT EXISTS idx_praise_checks_timereq ON praise_checks(time_request_id);
+    CREATE INDEX IF NOT EXISTS idx_praise_item_req_status ON praise_item_requests(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_money_settlements_child_week ON money_settlements(child_id, period_week_start);
+    CREATE INDEX IF NOT EXISTS idx_time_requests_child_status ON time_requests(child_id, status);
+    CREATE INDEX IF NOT EXISTS idx_allowance_entries_child_date ON allowance_entries(child_id, entry_date DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_allowance_rule_key ON allowance_entries(linked_rule_id, linked_key) WHERE linked_rule_id IS NOT NULL AND linked_key IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_praise_audit_created ON praise_audit_logs(created_at DESC, id DESC);
   `);
 
   const settingCols = db.prepare('PRAGMA table_info(settings)').all();
@@ -218,6 +404,29 @@ export function initSchema() {
   }
   if (!settingCols.some((c) => c.name === 'ha_webhook_url_parent')) {
     db.exec("ALTER TABLE settings ADD COLUMN ha_webhook_url_parent TEXT NOT NULL DEFAULT ''");
+  }
+  if (!settingCols.some((c) => c.name === 'praise_remind_enabled')) {
+    db.exec('ALTER TABLE settings ADD COLUMN praise_remind_enabled INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!settingCols.some((c) => c.name === 'praise_remind_interval_minutes')) {
+    db.exec('ALTER TABLE settings ADD COLUMN praise_remind_interval_minutes INTEGER NOT NULL DEFAULT 120');
+  }
+  if (!settingCols.some((c) => c.name === 'praise_remind_quiet_start')) {
+    db.exec("ALTER TABLE settings ADD COLUMN praise_remind_quiet_start TEXT NOT NULL DEFAULT '22:00'");
+  }
+  if (!settingCols.some((c) => c.name === 'praise_remind_quiet_end')) {
+    db.exec("ALTER TABLE settings ADD COLUMN praise_remind_quiet_end TEXT NOT NULL DEFAULT '08:00'");
+  }
+  if (!settingCols.some((c) => c.name === 'praise_remind_last_sent_at')) {
+    db.exec('ALTER TABLE settings ADD COLUMN praise_remind_last_sent_at INTEGER NOT NULL DEFAULT 0');
+  }
+
+  const adjCols = db.prepare('PRAGMA table_info(adjustments)').all();
+  if (!adjCols.some((c) => c.name === 'source_type')) {
+    db.exec("ALTER TABLE adjustments ADD COLUMN source_type TEXT NOT NULL DEFAULT ''");
+  }
+  if (!adjCols.some((c) => c.name === 'source_id')) {
+    db.exec('ALTER TABLE adjustments ADD COLUMN source_id INTEGER');
   }
 
   const childCols = db.prepare('PRAGMA table_info(children)').all();
@@ -420,7 +629,7 @@ export function computeWeekBalance(childId, weekStart, nowMs = Date.now()) {
   const manualAdjSum =
     db
       .prepare(
-        "SELECT COALESCE(SUM(delta_minutes), 0) AS total FROM adjustments WHERE child_id = ? AND week_start = ? AND kind = 'manual'"
+        "SELECT COALESCE(SUM(delta_minutes), 0) AS total FROM adjustments WHERE child_id = ? AND week_start = ? AND kind IN ('manual', 'praise')"
       )
       .get(childId, weekStart).total || 0;
 

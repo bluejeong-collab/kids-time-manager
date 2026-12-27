@@ -52,6 +52,8 @@ import {
   triggerHomeAssistantWebhook,
 } from './push.js';
 import { startScheduler } from './scheduler.js';
+import { getPraisePendingSummary } from './praise.js';
+import { handleChildPraiseRoute, handleParentPraiseRoute } from './praiseRoutes.js';
 
 initSchema();
 
@@ -323,6 +325,7 @@ function buildParentOverview(nowMs = Date.now()) {
       endpoint_hash: hashEndpoint(endpoint),
     }));
   const notifications = getNotificationsLog(40);
+  const praisePending = getPraisePendingSummary();
 
   return {
     server_now_ms: nowMs,
@@ -333,7 +336,12 @@ function buildParentOverview(nowMs = Date.now()) {
       ha_webhook_url: settings.ha_webhook_url,
       ha_webhook_url_parent: settings.ha_webhook_url_parent || '',
       ha_webhook_enabled: Boolean(settings.ha_webhook_enabled),
+      praise_remind_enabled: Boolean(settings.praise_remind_enabled),
+      praise_remind_interval_minutes: Number(settings.praise_remind_interval_minutes || 120),
+      praise_remind_quiet_start: settings.praise_remind_quiet_start || '22:00',
+      praise_remind_quiet_end: settings.praise_remind_quiet_end || '08:00',
     },
+    praise_pending_summary: praisePending,
     parents,
     children: snapshots,
     tablets,
@@ -862,6 +870,23 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, summary);
       }
 
+      if (subPath.startsWith('/praise/') || subPath.startsWith('/allowance')) {
+        const handled = await handleChildPraiseRoute({
+          req,
+          res,
+          method,
+          subPath,
+          parsedUrl,
+          child,
+          sourceDevice: 'child_ui',
+          readJsonBody,
+          sendJson,
+          sendError,
+          broadcastUpdate,
+        });
+        if (handled !== false) return;
+      }
+
       return sendError(res, 404, '존재하지 않는 요청입니다.');
     }
 
@@ -995,6 +1020,31 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, summary);
       }
 
+      if (subPath.startsWith('/praise/') || subPath.startsWith('/allowance')) {
+        const queryChild = parsedUrl.searchParams.get('child_id');
+        const targetChildId = queryChild ? Number(queryChild) : tablet.default_child_id;
+        if (!targetChildId) return sendError(res, 400, '대상 자녀를 선택해 주세요.');
+        if (!tablet.allow_switch && tablet.default_child_id && targetChildId !== tablet.default_child_id) {
+          return sendError(res, 403, '이 태블릿은 지정된 자녀만 사용할 수 있습니다.');
+        }
+        const targetChild = getChildById(targetChildId);
+        if (!targetChild) return sendError(res, 404, '자녀 정보를 찾을 수 없습니다.');
+        const handled = await handleChildPraiseRoute({
+          req,
+          res,
+          method,
+          subPath,
+          parsedUrl,
+          child: targetChild,
+          sourceDevice: 'tablet_ui',
+          readJsonBody,
+          sendJson,
+          sendError,
+          broadcastUpdate,
+        });
+        if (handled !== false) return;
+      }
+
       return sendError(res, 404, '존재하지 않는 요청입니다.');
     }
 
@@ -1078,6 +1128,21 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, buildParentOverview(Date.now()));
       }
 
+      const handledPraise = await handleParentPraiseRoute({
+        req,
+        res,
+        method,
+        pathname,
+        parsedUrl,
+        session,
+        readJsonBody,
+        sendJson,
+        sendError,
+        broadcastUpdate,
+        securityHeaders: SECURITY_HEADERS,
+      });
+      if (handledPraise !== false) return;
+
       const weekHistMatch = pathname.match(/^\/api\/parent\/children\/(\d+)\/week\/(\d{4}-\d{2}-\d{2})$/);
       if (method === 'GET' && weekHistMatch) {
         const childId = Number(weekHistMatch[1]);
@@ -1101,7 +1166,7 @@ const server = http.createServer(async (req, res) => {
           .all(childId, weekStart);
         const holidayBonus = holidays.reduce((sum, h) => sum + h.bonus_minutes, 0);
         const manualAdj = adjustments
-          .filter((a) => a.kind === 'manual')
+          .filter((a) => a.kind === 'manual' || a.kind === 'praise')
           .reduce((sum, a) => sum + a.delta_minutes, 0);
         const usedSeconds = sessions
           .filter((s) => s.status !== 'running')

@@ -13,7 +13,7 @@
   <link rel="manifest" href="__MANIFEST_HREF__" />
   <link rel="apple-touch-icon" href="__APPLE_ICON_HREF__" />
   <link rel="icon" type="image/png" href="__APPLE_ICON_HREF__" />
-  <link rel="stylesheet" href="/src/styles/app.css?v=19" />
+  <link rel="stylesheet" href="/src/styles/app.css?v=20" />
   <script>
     (function(){
       try {
@@ -26,7 +26,15 @@
         var dark = m === 'dark' || (m !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
         var a = localStorage.getItem('ktm_button_theme') || 'cobalt';
-        document.documentElement.dataset.accent = a;
+        if (/^#[0-9a-f]{6}$/i.test(a)) {
+          document.documentElement.dataset.accent = 'custom';
+          document.documentElement.style.setProperty('--accent', a);
+          document.documentElement.style.setProperty('--accent-top', a);
+          document.documentElement.style.setProperty('--accent-lip', a);
+          document.documentElement.style.setProperty('--accent-hover', a);
+        } else {
+          document.documentElement.dataset.accent = a;
+        }
         var mt = document.querySelector('meta[name="theme-color"]');
         if (mt) {
           var bgMap = {
@@ -49,6 +57,6 @@
       <p>불러오는 중...</p>
     </div>
   </div>
-  <script type="module" src="/src/main.js?v=19"></script>
+  <script type="module" src="/src/main.js?v=20"></script>
 </body>
 </html>

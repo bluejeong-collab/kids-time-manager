@@ -130,8 +130,9 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
 - **HA 알림**: Home Assistant 모바일 앱 알림 배너 수신 여부
 - **HA 소리**: Home Assistant 알림음·음성(TTS) 재생 여부 (`HA 알림`을 끄고 `HA 소리`만 켜는 것도 가능)
 
-> **💡 iPhone · Android에서 "HA 알림 빼고 소리만(방법 B)" 쓰는 법**
-> - **iPhone / iPad (`지우` · `준우` · `엄마` · `아이패드`)**: iPhone/iPad **설정 > 알림 > Home Assistant**에서 `잠금 화면`·`알림 센터`·`배너` 체크를 끄고 **사운드**만 켜 두세요. YAML에서 **`HA 알림 OFF + HA 소리 ON`** 및 **`test_webhook`(소리 테스트)** 은 항상 **`critical: 0`** 으로 전송되므로 화면 배너 없이 복사한 `.wav` 소리만 재생됩니다. *(단, Apple 정책상 `critical: 0`은 무음 스위치/집중모드를 뚫지 못하므로 벨소리 켜짐 상태여야 하며, `HA 알림 ON + HA 소리 ON`의 종료/초과 시에만 `critical: 1`이 적용됩니다.)*
+> **💡 iPhone · Android에서 "HA 알림 빼고 소리만(방법 B)" 및 긴급 알림 볼륨 쓰는 법**
+> - **지우 · 준우 iPhone (`notify.mobile_app_jiu_iphone` · `notify.mobile_app_junu_iphone`)**: 일반 알림(`critical: 0`) 소리가 작을 수 있어, 아래 YAML은 두 아이 핸드폰의 **모든 HA 소리 이벤트(`test_webhook`, 시작, 10분/5분 전, 종료/초과)** 를 **`critical: 1`** + 설정 볼륨(`0.6`~`1.0`)으로 전송합니다. *(iPhone `설정 > 알림 > Home Assistant > 긴급 알림`이 켜져 있어야 최대 볼륨이 적용되며, Apple 정책상 `critical: 1` 전송 시에는 알림 배너가 함께 뜰 수 있습니다.)*
+> - **엄마 iPhone · 아이패드 (`엄마` · `아이패드`)**: 기존과 동일하게 **`HA 알림 OFF + HA 소리 ON`** 및 **`test_webhook`** 은 `critical: 0` 일반 사운드로 동작해 배너를 끈 상태에서 소리만 낼 수 있고, `HA 알림 ON + HA 소리 ON`의 종료/초과 시에만 `critical: 1`이 적용됩니다.
 > - **Android (`아빠` · `안드로이드 패드`)**: 두 기기 모두 효과음 대신 **TTS 한국어 음성**으로 안내하며, `HA 알림 ON + HA 소리 ON`은 무음 알림(`silent` 채널) + `TTS`, `HA 알림 OFF + HA 소리 ON`은 배너 없이 `TTS`만(`media_stream: alarm_stream`) 재생합니다.
 
 1. Home Assistant **설정 > 자동화 및 장면 > 자동화 만들기** 우측 상단 `⋮` → **YAML로 편집**을 누르고 아래 전체 자동화를 붙여넣습니다.
@@ -140,7 +141,7 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
    http://NAS_내부_IP:8123/api/webhook/kids_time_alert
    ```
    *(같은 NAS 내부 포트 `8123`을 그대로 호출하거나, 외부 도메인 `https://ha.yourname.synology.me/api/webhook/kids_time_alert` 사용 가능. 원하면 `대상별 개별 Webhook URL`에서 부모 공용/아빠/엄마/지우폰/준우폰/태블릿용 Webhook을 따로 분리할 수도 있습니다.)*
-3. 아래 YAML에는 확인된 기기 ID(`notify.mobile_app_fold8`, `notify.mobile_app_jiu_iphone`, `notify.mobile_app_junu_iphone`, `notify.mobile_app_jeonghongsigyi_ipad`, `notify.mobile_app_t65_row`), 폴드8·안드로이드 패드 **TTS 음성**, 이벤트별 iOS 커스텀 사운드(`01_start.wav` ~ `05_overtime.wav`), 그리고 **테스트 및 `HA 알림 OFF` 시 `critical: 0`** 규칙이 반영되어 있습니다. 엄마 기기(`notify.mobile_app_iphone_16_pro`)만 HA 앱 설치·엔티티명과 일치하는지 확인해 주세요:
+3. 아래 YAML에는 확인된 기기 ID(`notify.mobile_app_fold8`, `notify.mobile_app_jiu_iphone`, `notify.mobile_app_junu_iphone`, `notify.mobile_app_jeonghongsigyi_ipad`, `notify.mobile_app_t65_row`), 폴드8·안드로이드 패드 **TTS 음성**, 이벤트별 iOS 커스텀 사운드(`01_start.wav` ~ `05_overtime.wav`), **지우·준우 핸드폰 전용 `critical: 1` 사운드 볼륨 적용**, 그리고 **엄마·아이패드 일반 `critical: 0` 유지** 규칙이 반영되어 있습니다. 엄마 기기(`notify.mobile_app_iphone_16_pro`)만 HA 앱 설치·엔티티명과 일치하는지 확인해 주세요:
    ```yaml
    alias: 주말 시간 관리 알림 (6개 기기 · 앱/HA 알림/HA 소리 독립 제어)
    description: kids-time-manager 웹훅을 받아 아빠·엄마·지우폰·준우폰·아이패드·안드로이드패드 알림 및 소리/TTS 독립 제어
@@ -161,7 +162,7 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
          tts_msg: >-
            {% set cname = payload.child_name | default('') %}
            {{ (cname ~ '. ' ~ message) if cname else message }}
-         # test_webhook 및 일반 이벤트·HA 알림 OFF 시 일반 알림(sound 문자열) 사용, HA 알림 ON + 종료/초과만 critical: 1
+         # 엄마/아이패드는 HA 알림 ON + 종료/초과만 critical: 1, 지우/준우 핸드폰은 사운드 ON 시 항상 critical: 1
          is_urgent: "{{ evt in ['overtime_reached', 'overtime_repeat'] }}"
          ios_sound: >-
            {{ {
@@ -281,33 +282,21 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
                    push:
                      sound: none
 
-     # 3) 지우 핸드폰 (iOS - notify.mobile_app_jiu_iphone)
+     # 3) 지우 핸드폰 (iOS - notify.mobile_app_jiu_iphone · 소리 충분한 확보를 위해 항상 critical: 1 적용)
      - if:
          - condition: template
            value_template: "{{ sound_jiwoo_phone }}"
        then:
-         - if:
-             - condition: template
-               value_template: "{{ is_urgent and notify_jiwoo_phone }}"
-           then:
-             - action: notify.mobile_app_jiu_iphone
-               data:
-                 title: "{{ title }}"
-                 message: "{{ message }}"
-                 data:
-                   push:
-                     sound:
-                       name: "{{ ios_sound }}"
-                       critical: 1
-                       volume: "{{ ios_volume | float }}"
-           else:
-             - action: notify.mobile_app_jiu_iphone
-               data:
-                 title: "{{ title }}"
-                 message: "{{ message }}"
-                 data:
-                   push:
-                     sound: "{{ ios_sound }}"
+         - action: notify.mobile_app_jiu_iphone
+           data:
+             title: "{{ title }}"
+             message: "{{ message }}"
+             data:
+               push:
+                 sound:
+                   name: "{{ ios_sound }}"
+                   critical: 1
+                   volume: "{{ ios_volume | float }}"
          # 지우 방 스피커 TTS (사용 시 주석 해제)
          # - action: tts.speak
          #   target:
@@ -328,33 +317,21 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
                    push:
                      sound: none
 
-     # 4) 준우 핸드폰 (iOS - notify.mobile_app_junu_iphone)
+     # 4) 준우 핸드폰 (iOS - notify.mobile_app_junu_iphone · 소리 충분한 확보를 위해 항상 critical: 1 적용)
      - if:
          - condition: template
            value_template: "{{ sound_junwoo_phone }}"
        then:
-         - if:
-             - condition: template
-               value_template: "{{ is_urgent and notify_junwoo_phone }}"
-           then:
-             - action: notify.mobile_app_junu_iphone
-               data:
-                 title: "{{ title }}"
-                 message: "{{ message }}"
-                 data:
-                   push:
-                     sound:
-                       name: "{{ ios_sound }}"
-                       critical: 1
-                       volume: "{{ ios_volume | float }}"
-           else:
-             - action: notify.mobile_app_junu_iphone
-               data:
-                 title: "{{ title }}"
-                 message: "{{ message }}"
-                 data:
-                   push:
-                     sound: "{{ ios_sound }}"
+         - action: notify.mobile_app_junu_iphone
+           data:
+             title: "{{ title }}"
+             message: "{{ message }}"
+             data:
+               push:
+                 sound:
+                   name: "{{ ios_sound }}"
+                   critical: 1
+                   volume: "{{ ios_volume | float }}"
          # 준우 방 스피커 TTS (사용 시 주석 해제)
          # - action: tts.speak
          #   target:

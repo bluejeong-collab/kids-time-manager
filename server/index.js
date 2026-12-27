@@ -1566,7 +1566,7 @@ const server = http.createServer(async (req, res) => {
         const validThemes = ['cobalt', 'mint', 'indigo', 'coral', 'rose'];
         const buttonTheme =
           body.button_theme != null ? String(body.button_theme).trim() : currentSettings.button_theme || 'cobalt';
-        if (!validThemes.includes(buttonTheme)) {
+        if (!validThemes.includes(buttonTheme) && !/^#[0-9a-f]{6}$/i.test(buttonTheme)) {
           return sendError(res, 400, '유효하지 않은 버튼 색상 테마입니다.');
         }
 

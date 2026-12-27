@@ -27,7 +27,6 @@ import {
 import { showToast } from '../components/toast.js';
 import {
   DESIGN_STYLES,
-  BUTTON_THEMES,
   applyDesignStyle,
   applyButtonTheme,
   applyColorMode,
@@ -37,6 +36,9 @@ import {
   getResolvedColorScheme,
   toggleQuickDarkLight,
   renderDesignStylePicker,
+  getAccentDisplayMeta,
+  renderAccentColorPicker,
+  updateAccentPickerDom,
 } from '../utils/theme.js';
 import { renderDotClockMarkup, updateDotClockBoard } from '../utils/dotMatrix.js';
 import { ICONS } from '../utils/icons.js';
@@ -1703,16 +1705,7 @@ export function mountParentView(root) {
           </div>
           <div>
             <label class="form-label">버튼 · 포인트 색상</label>
-            <div class="theme-swatch-grid">
-              ${BUTTON_THEMES.map(
-                (t) => `
-                  <button type="button" class="theme-swatch-btn ${curBtnTheme === t.id ? 'active' : ''}" data-action="set-button-theme" data-val="${t.id}">
-                    <span class="theme-swatch-dot" style="background:${t.color};"></span>
-                    <span>${escapeHtml(t.label.split(' ')[1] || t.label)}</span>
-                  </button>
-                `
-              ).join('')}
-            </div>
+            ${renderAccentColorPicker(curBtnTheme)}
           </div>
         </section>
       </div>
@@ -2376,6 +2369,9 @@ export function mountParentView(root) {
       root.querySelectorAll('[data-action="pick-overtime-interval"]').forEach((c) => {
         c.classList.toggle('active', parsed >= 1 && Number(c.dataset.val) === parsed);
       });
+    } else if (e.target.matches('[data-accent-input]')) {
+      const applied = applyButtonTheme(e.target.value);
+      updateAccentPickerDom(root, applied);
     }
   });
 
@@ -2383,6 +2379,12 @@ export function mountParentView(root) {
     if (e.target.id === 'cs-apply-week') ui.childSettingsDraft.apply_to_current_week = e.target.checked;
     else if (e.target.id === 'cs-weekday-allowed') ui.childSettingsDraft.weekday_allowed = e.target.checked;
     else if (e.target.id === 'ts-allow-switch') ui.tabletSettingsDraft.allow_switch = e.target.checked;
+    else if (e.target.matches('[data-accent-input]')) {
+      const applied = applyButtonTheme(e.target.value);
+      const meta = getAccentDisplayMeta(applied);
+      showToast(`'${meta.label} (${meta.hex})' 색상을 이 기기에 적용했습니다.`);
+      render();
+    }
   });
 
   root.addEventListener('click', async (e) => {
@@ -2895,10 +2897,9 @@ export function mountParentView(root) {
     }
 
     if (action === 'set-button-theme') {
-      const themeId = btn.dataset.val;
-      const applied = applyButtonTheme(themeId);
-      const themeObj = BUTTON_THEMES.find((t) => t.id === applied);
-      showToast(`'${themeObj?.label || applied}' 색상을 이 기기에 적용했습니다.`);
+      const applied = applyButtonTheme(btn.dataset.val);
+      const meta = getAccentDisplayMeta(applied);
+      showToast(`'${meta.label} (${meta.hex})' 색상을 이 기기에 적용했습니다.`);
       render();
       return;
     }

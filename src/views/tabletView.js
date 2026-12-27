@@ -22,7 +22,6 @@ import {
 import { showToast } from '../components/toast.js';
 import {
   DESIGN_STYLES,
-  BUTTON_THEMES,
   applyDesignStyle,
   applyButtonTheme,
   applyColorMode,
@@ -32,6 +31,9 @@ import {
   getResolvedColorScheme,
   toggleQuickDarkLight,
   renderDesignStylePicker,
+  getAccentDisplayMeta,
+  renderAccentColorPicker,
+  updateAccentPickerDom,
 } from '../utils/theme.js';
 import { renderDotClockMarkup, updateDotClockBoard } from '../utils/dotMatrix.js';
 import { ICONS } from '../utils/icons.js';
@@ -530,16 +532,7 @@ export function mountTabletView(root, token) {
 
           <div>
             <label class="form-label">버튼 · 포인트 색상</label>
-            <div class="theme-swatch-grid">
-              ${BUTTON_THEMES.map(
-                (t) => `
-                <button type="button" class="theme-swatch-btn ${curAccent === t.id ? 'active' : ''}" data-action="set-button-theme" data-val="${t.id}">
-                  <span class="theme-swatch-dot" style="background:${t.color};"></span>
-                  <span>${escapeHtml(t.label.split(' ')[1] || t.label)}</span>
-                </button>
-              `
-              ).join('')}
-            </div>
+            ${renderAccentColorPicker(curAccent)}
           </div>
 
           <div style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border);">
@@ -1022,6 +1015,18 @@ export function mountTabletView(root, token) {
       ui.startDraft.planned_detail = e.target.value;
     } else if (e.target.id === 'end-detail-input') {
       ui.endDraft.detail = e.target.value;
+    } else if (e.target.matches('[data-accent-input]')) {
+      const applied = applyButtonTheme(e.target.value);
+      updateAccentPickerDom(root, applied);
+    }
+  });
+
+  root.addEventListener('change', (e) => {
+    if (e.target.matches('[data-accent-input]')) {
+      const applied = applyButtonTheme(e.target.value);
+      const meta = getAccentDisplayMeta(applied);
+      showToast(`'${meta.label} (${meta.hex})' 색상으로 변경했습니다.`);
+      render();
     }
   });
 
@@ -1062,9 +1067,9 @@ export function mountTabletView(root, token) {
       return;
     }
     if (action === 'set-button-theme') {
-      const tid = applyButtonTheme(btn.dataset.val);
-      const tObj = BUTTON_THEMES.find((t) => t.id === tid);
-      showToast(`${tObj?.label || tid} 색상으로 변경했습니다.`);
+      const applied = applyButtonTheme(btn.dataset.val);
+      const meta = getAccentDisplayMeta(applied);
+      showToast(`'${meta.label} (${meta.hex})' 색상으로 변경했습니다.`);
       render();
       return;
     }

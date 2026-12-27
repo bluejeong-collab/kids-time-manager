@@ -10,6 +10,7 @@
   --accent-hover: #1d4ed8;
   --accent-soft: #eff6ff;
   --accent-glow: rgba(37, 99, 235, 0.28);
+  --accent-ink: #ffffff;
 
   --jiwoo: #2563eb;
   --junwoo: #0d9488;
@@ -959,7 +960,7 @@ body.is-overtime-screen .list-item {
   position: relative;
   overflow: hidden;
   background: linear-gradient(135deg, var(--accent-top) 0%, var(--accent) 100%);
-  color: #ffffff;
+  color: var(--accent-ink, #ffffff);
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 6px 16px -4px var(--accent-glow);
 }
@@ -1931,7 +1932,135 @@ body.is-overtime-screen .tab-btn.active {
   margin-top: 2px;
 }
 
-/* Theme Swatch Selector */
+/* Theme Swatch Selector & Custom Color Spectrum Picker */
+.accent-picker-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.accent-wheel-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 13px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface-subtle);
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.12s ease;
+}
+
+.accent-wheel-card:hover {
+  border-color: var(--accent);
+}
+
+.accent-wheel-card:active {
+  transform: scale(0.99);
+}
+
+.accent-wheel-swatch {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 2.5px solid #ffffff;
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 4px 10px rgba(0, 0, 0, 0.18);
+}
+
+.accent-wheel-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.accent-wheel-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.accent-wheel-hex {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.accent-wheel-cta {
+  flex-shrink: 0;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 750;
+  background: conic-gradient(from 0deg, #ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ec4899, #ef4444);
+  color: #ffffff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.65), 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+
+.accent-native-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+
+.accent-palette-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (min-width: 640px) {
+  .accent-palette-grid {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+}
+
+.accent-swatch-chip {
+  height: 36px;
+  padding: 4px;
+  border-radius: 11px;
+  border: 1.5px solid var(--border);
+  background: var(--surface-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.accent-swatch-chip:active {
+  transform: scale(0.92);
+}
+
+.accent-swatch-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.accent-swatch-fill {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.2), 0 1px 4px rgba(0, 0, 0, 0.16);
+}
+
 .theme-swatch-grid {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
@@ -1995,7 +2124,7 @@ body.is-overtime-screen .tab-btn.active {
 .chip.active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-ink, #ffffff);
   box-shadow: 0 4px 12px var(--accent-glow);
 }
 
@@ -3016,7 +3145,9 @@ body.is-overtime-screen .dot-clock-pair .dot-clock-text {
 :root[data-style='liquid'] .btn-outline,
 :root[data-style='liquid'] .icon-btn-theme,
 :root[data-style='liquid'] .chip,
-:root[data-style='liquid'] .choice-card {
+:root[data-style='liquid'] .choice-card,
+:root[data-style='liquid'] .accent-wheel-card,
+:root[data-style='liquid'] .accent-swatch-chip {
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.86) 0%, rgba(255, 255, 255, 0.42) 55%, rgba(235, 245, 255, 0.68) 100%);
   backdrop-filter: blur(18px) saturate(190%);
   -webkit-backdrop-filter: blur(18px) saturate(190%);
@@ -3033,7 +3164,9 @@ body.is-overtime-screen .dot-clock-pair .dot-clock-text {
 :root[data-style='liquid'][data-theme='dark'] .btn-outline,
 :root[data-style='liquid'][data-theme='dark'] .icon-btn-theme,
 :root[data-style='liquid'][data-theme='dark'] .chip,
-:root[data-style='liquid'][data-theme='dark'] .choice-card {
+:root[data-style='liquid'][data-theme='dark'] .choice-card,
+:root[data-style='liquid'][data-theme='dark'] .accent-wheel-card,
+:root[data-style='liquid'][data-theme='dark'] .accent-swatch-chip {
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.2) 0%, rgba(255, 255, 255, 0.07) 56%, rgba(147, 197, 253, 0.13) 100%);
   border: 1px solid rgba(255, 255, 255, 0.24);
   border-top-color: rgba(255, 255, 255, 0.44);
@@ -3058,7 +3191,7 @@ body.is-overtime-screen .dot-clock-pair .dot-clock-text {
     linear-gradient(135deg, var(--accent-top) 0%, var(--accent) 100%);
   border-color: rgba(255, 255, 255, 0.58);
   border-top-color: rgba(255, 255, 255, 0.88);
-  color: #ffffff;
+  color: var(--accent-ink, #ffffff);
   box-shadow:
     inset 0 1.5px 2px rgba(255, 255, 255, 0.65),
     0 6px 16px -3px var(--accent-glow);
@@ -3524,12 +3657,14 @@ body.is-overtime-screen .dot-clock-pair .dot-clock-text {
 
 :root[data-style='pop'] .btn-primary {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--accent-ink, #ffffff);
 }
 
 :root[data-style='pop'] .icon-btn-theme,
 :root[data-style='pop'] .chip,
-:root[data-style='pop'] .choice-card {
+:root[data-style='pop'] .choice-card,
+:root[data-style='pop'] .accent-wheel-card,
+:root[data-style='pop'] .accent-swatch-chip {
   border: 2px solid var(--border);
   box-shadow: 2px 2px 0 var(--border);
 }

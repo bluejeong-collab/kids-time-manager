@@ -575,8 +575,16 @@ describe('HTTP Authorization, Session Lifecycle, Pre-warnings, Overtime, & Carry
     assert.equal(setCoral.status, 200);
     assert.equal(setCoral.json.overview.settings.button_theme, 'coral');
 
+    const setHex = await api('/api/parent/settings', {
+      method: 'PUT',
+      cookie: parentCookie,
+      body: { button_theme: '#9333ea' },
+    });
+    assert.equal(setHex.status, 200);
+    assert.equal(setHex.json.overview.settings.button_theme, '#9333ea');
+
     const childSnapTheme = await api(`/api/child/${child1.access_token}/state`);
-    assert.equal(childSnapTheme.json.settings.button_theme, 'coral');
+    assert.equal(childSnapTheme.json.settings.button_theme, '#9333ea');
   });
 
   test('Sunday 20:00 carryover decision -> post-20:00 usage adjustment -> Monday 00:00 rollover & new week log', async () => {
@@ -2191,6 +2199,27 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.ok(pickerHtml.includes('data-val="pop"'));
     assert.ok(pickerHtml.includes('style-option-card is-preview-dot active'));
 
+    // Custom accent color picker + contrast ink + palette derivation
+    assert.equal(themeJs.normalizeAccentColor('#2563EB'), 'cobalt');
+    assert.equal(themeJs.normalizeAccentColor('#9333EA'), '#9333ea');
+    assert.equal(themeJs.normalizeAccentColor('#abc'), '#aabbcc');
+    assert.equal(themeJs.normalizeAccentColor('invalid'), 'cobalt');
+    assert.equal(themeJs.resolveAccentHex('mint'), '#0d9488');
+    assert.equal(themeJs.getAccentDisplayMeta('#9333ea').label, '바이올렛 퍼플');
+    assert.equal(themeJs.getAccentDisplayMeta('#123456').label, '사용자 지정 색상');
+
+    const brightTokens = themeJs.computeAccentTokens('#fde047', 'light');
+    assert.equal(brightTokens['--accent-ink'], '#0f172a');
+    const darkNavyTokens = themeJs.computeAccentTokens('#1e3a8a', 'dark');
+    assert.equal(darkNavyTokens['--accent-ink'], '#ffffff');
+    assert.notEqual(darkNavyTokens['--accent'], '#1e3a8a');
+
+    const accentPickerHtml = themeJs.renderAccentColorPicker('#9333ea');
+    assert.ok(accentPickerHtml.includes('type="color"'));
+    assert.ok(accentPickerHtml.includes('data-accent-input="true"'));
+    assert.ok(accentPickerHtml.includes('value="#9333ea"'));
+    assert.ok(accentPickerHtml.includes('accent-swatch-chip active'));
+
     // Safe sanitization + crisp SVG circle matrix
     assert.equal(dotJs.sanitizeDotClockText('42:15'), '42:15');
     assert.equal(dotJs.sanitizeDotClockText('<script>12'), '::::::::12');
@@ -2205,10 +2234,20 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.ok(svgHtml.includes('dot-px-accent'));
     assert.ok(svgHtml.includes('dot-px-off'));
 
+    const readmeMd = fs.readFileSync(path.join(process.cwd(), 'README_SYNOLOGY.md'), 'utf8');
+    const jiwooSec = readmeMd.split('# 3) 지우 핸드폰')[1].split('# 4) 준우 핸드폰')[0];
+    const junwooSec = readmeMd.split('# 4) 준우 핸드폰')[1].split('# 5) 아이패드')[0];
+    const momSec = readmeMd.split('# 2) 엄마')[1].split('# 3) 지우 핸드폰')[0];
+    const ipadSec = readmeMd.split('# 5) 아이패드')[1].split('# 6) 안드로이드 패드')[0];
+    assert.ok(jiwooSec.includes('critical: 1') && !jiwooSec.includes('is_urgent'));
+    assert.ok(junwooSec.includes('critical: 1') && !junwooSec.includes('is_urgent'));
+    assert.ok(momSec.includes('is_urgent and notify_mom'));
+    assert.ok(ipadSec.includes('is_urgent and notify_ipad'));
+
     const indexHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const swCode = fs.readFileSync(path.join(process.cwd(), 'public', 'sw.js'), 'utf8');
-    assert.ok(indexHtml.includes('/src/styles/app.css?v=19'));
-    assert.ok(swCode.includes("ktm-assets-v19"));
+    assert.ok(indexHtml.includes('/src/styles/app.css?v=20'));
+    assert.ok(swCode.includes("ktm-assets-v20"));
   });
 });
 

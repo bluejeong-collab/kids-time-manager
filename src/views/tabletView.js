@@ -20,6 +20,7 @@ import {
   computeOvertimeSeconds,
 } from '../utils/format.js';
 import { showToast } from '../components/toast.js';
+import { renderVersionPill } from '../utils/version.js';
 import {
   DESIGN_STYLES,
   KOREAN_FONTS,
@@ -1027,6 +1028,7 @@ export function mountTabletView(root, token) {
           <div>
             <h1 class="top-title" style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
               <span>${escapeHtml(child.name)} 약속 수첩</span>
+              ${renderVersionPill()}
               <span class="badge badge-neutral" style="font-size:11px; padding:2px 8px;">${ICONS.tablet}<span>${escapeHtml(tablet.name)}</span></span>
               ${tablet.allow_switch ? `<span class="badge badge-accent" style="font-size:11px; padding:2px 8px;">${ICONS.users}<span>공용 ON</span></span>` : ''}
             </h1>

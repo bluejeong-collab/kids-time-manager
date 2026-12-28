@@ -7,7 +7,12 @@ ENV PORT=3000
 ENV TZ=Asia/Seoul
 ENV DATA_DIR=/app/data
 
-COPY package.json ./
+ARG APP_BUILD_SHA=""
+ARG APP_BUILD_TIME=""
+ENV APP_BUILD_SHA=${APP_BUILD_SHA}
+ENV APP_BUILD_TIME=${APP_BUILD_TIME}
+
+COPY package.json version.json ./
 COPY server ./server
 COPY src ./src
 COPY public ./public

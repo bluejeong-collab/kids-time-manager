@@ -444,7 +444,6 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           <div class="praise-toolbar-btns">
             <button type="button" class="btn btn-sm" data-action="pp-export-xlsx">${ICONS.download}<span>현재 항목 엑셀(.xlsx) 받기</span></button>
             <button type="button" class="btn btn-sm praise-accent-outline" data-action="pp-trigger-import">${ICONS.upload}<span>수정한 엑셀 업로드</span></button>
-            <input type="file" id="pp-xlsx-input" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style="display:none;" />
             <button type="button" class="btn btn-sm btn-primary" data-action="pp-open-add-item">${ICONS.plus}<span>항목 추가</span></button>
           </div>
         </div>
@@ -1206,27 +1205,34 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     return false;
   }
 
+  let persistentXlsxInput = null;
+
+  async function handleXlsxFile(file) {
+    if (!file) return;
+    showToast(`엑셀 파일(${file.name})을 확인하는 중...`);
+    try {
+      const ab = await file.arrayBuffer();
+      const res = await fetch('/api/parent/praise/items/import/preview', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+        body: ab,
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || `엑셀 미리보기 실패 (HTTP ${res.status})`);
+      state.excelPreview = json;
+      state.modal = { type: 'excel_preview' };
+      getRender()();
+    } catch (err) {
+      showToast(err.message || '엑셀 파일을 읽지 못했습니다.', true);
+    }
+  }
+
   async function handleChange(e) {
     if (e.target.id === 'pp-xlsx-input') {
       const file = e.target.files?.[0];
       e.target.value = '';
-      if (!file) return true;
-      try {
-        const ab = await file.arrayBuffer();
-        const res = await fetch('/api/parent/praise/items/import/preview', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
-          body: ab,
-        });
-        const json = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(json.error || '엑셀 미리보기 실패');
-        state.excelPreview = json;
-        state.modal = { type: 'excel_preview' };
-        getRender()();
-      } catch (err) {
-        showToast(err.message, true);
-      }
+      await handleXlsxFile(file);
       return true;
     }
     if (e.target.dataset.ppRemind === 'interval') {
@@ -1391,7 +1397,11 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       return true;
     }
     if (act === 'pp-trigger-import') {
-      document.getElementById('pp-xlsx-input')?.click();
+      const inp = persistentXlsxInput || document.getElementById('pp-xlsx-input');
+      if (inp) {
+        inp.value = '';
+        inp.click();
+      }
       return true;
     }
     if (act === 'pp-commit-xlsx') {
@@ -1624,7 +1634,32 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
 
   function bindRoot(rootEl) {
     mountedRootEl = rootEl;
-    return calCtrl.bindDragEvents(rootEl);
+    const unbindDrag = calCtrl.bindDragEvents(rootEl);
+
+    if (typeof document !== 'undefined' && !persistentXlsxInput) {
+      const inp = document.createElement('input');
+      inp.type = 'file';
+      inp.id = 'pp-xlsx-input';
+      inp.accept = '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      inp.style.display = 'none';
+      const onInputChange = async () => {
+        const file = inp.files?.[0];
+        inp.value = '';
+        await handleXlsxFile(file);
+      };
+      inp.addEventListener('change', onInputChange);
+      document.body.appendChild(inp);
+      persistentXlsxInput = inp;
+
+      return () => {
+        unbindDrag?.();
+        inp.removeEventListener('change', onInputChange);
+        inp.remove();
+        if (persistentXlsxInput === inp) persistentXlsxInput = null;
+      };
+    }
+
+    return unbindDrag;
   }
 
   async function setSubTab(tab) {

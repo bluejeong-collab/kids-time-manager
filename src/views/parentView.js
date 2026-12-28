@@ -25,6 +25,7 @@ import {
   computeOvertimeSeconds,
 } from '../utils/format.js';
 import { showToast } from '../components/toast.js';
+import { getAppVersionInfo, formatBuildTimeKst, renderVersionPill } from '../utils/version.js';
 import {
   DESIGN_STYLES,
   KOREAN_FONTS,
@@ -587,7 +588,7 @@ export function mountParentView(root) {
           </div>
           <div style="text-align:center; margin-bottom: 18px;">
             <img src="/icons/parent-180.png?v=26" alt="부모 앱 아이콘" class="brand-mark" style="width:56px; height:56px; border-radius:16px; margin-bottom: 10px;" />
-            <h1 class="top-title" style="font-size: 21px;">우리 아이 약속 수첩 (부모)</h1>
+            <h1 class="top-title title-with-version" style="font-size: 21px; justify-content: center;"><span>우리 아이 약속 수첩 (부모)</span>${renderVersionPill()}</h1>
             <p class="helper-text">미디어·게임 시간과 칭찬 보상 · 용돈을 함께 관리합니다.</p>
           </div>
 
@@ -2149,9 +2150,25 @@ export function mountParentView(root) {
               ? renderDisplaySection()
               : renderAlertsSection();
 
+    const verInfo = getAppVersionInfo();
+    const builtKst = formatBuildTimeKst(verInfo.build_time);
+    const versionBarHtml = verInfo.version
+      ? `
+        <section class="card settings-version-bar" aria-label="배포 버전 정보">
+          <div class="settings-version-meta">
+            <span>배포 버전</span>
+            <strong class="tabular">${escapeHtml(verInfo.display_version || verInfo.version)}</strong>
+            ${builtKst ? `<span class="tabular">· 빌드 ${escapeHtml(builtKst)}</span>` : ''}
+          </div>
+          <button type="button" class="btn btn-xs btn-outline" data-action="check-app-version">배포 확인</button>
+        </section>
+      `
+      : '';
+
     return `
       ${subNavHtml}
       ${bodyHtml}
+      ${versionBarHtml}
     `;
   }
 
@@ -2678,7 +2695,7 @@ export function mountParentView(root) {
         <div class="top-bar-left">
           <img src="/icons/parent-180.png?v=26" alt="부모 앱 아이콘" class="brand-mark" />
           <div>
-            <h1 class="top-title">우리 아이 약속 수첩 (부모)</h1>
+            <h1 class="top-title title-with-version"><span>우리 아이 약속 수첩 (부모)</span>${renderVersionPill()}</h1>
             <div class="top-subtitle">
               <span class="live-dot${ui.sseConnected ? '' : ' offline'}" data-conn-dot></span>
               <span>${escapeHtml(ui.auth.actor)} 접속 중</span>
@@ -3029,6 +3046,29 @@ export function mountParentView(root) {
       ui.appMode = 'timer';
       ui.timerTab = 'settings';
       render();
+      return;
+    }
+
+    if (action === 'check-app-version') {
+      const current = getAppVersionInfo();
+      try {
+        const res = await fetch('/api/health', { cache: 'no-store', credentials: 'same-origin' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.version) throw new Error('서버 버전 정보를 확인하지 못했습니다.');
+        const same =
+          data.version === current.version &&
+          String(data.build_sha || '') === String(current.build_sha || '') &&
+          String(data.build_time || '') === String(current.build_time || '');
+        const serverLabel = data.display_version || data.version;
+        if (same) {
+          showToast(`최신 배포 버전(${serverLabel})을 실행 중입니다.`);
+        } else {
+          showToast(`새 버전(${serverLabel})이 감지되어 새로고침합니다...`);
+          setTimeout(() => window.location.reload(), 650);
+        }
+      } catch (err) {
+        showToast(err.message || '배포 버전 확인 중 오류가 발생했습니다.', true);
+      }
       return;
     }
 

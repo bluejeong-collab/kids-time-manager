@@ -2329,11 +2329,40 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.ok(parentViewJs.includes('/api/parent/records/calendar'));
     assert.ok(parentViewJs.includes('지난주 총 사용'));
 
+    const versionJson = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'version.json'), 'utf8'));
+    const pkgJson = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'));
+    const releaseNum = String(versionJson.version || '').replace(/^v/, '');
+    const assetVer = Number(versionJson.asset_version);
+    assert.ok(/^\d+$/.test(releaseNum));
+    assert.ok(Number.isInteger(assetVer) && assetVer >= 29);
+    assert.equal(versionJson.version, 'v1');
+    assert.equal(pkgJson.version, `${releaseNum}.0.0`);
+
     const indexHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const swCode = fs.readFileSync(path.join(process.cwd(), 'public', 'sw.js'), 'utf8');
-    assert.ok(indexHtml.includes('/src/styles/app.css?v=28'));
-    assert.ok(indexHtml.includes('/src/main.js?v=28'));
-    assert.ok(swCode.includes("ktm-assets-v28"));
+    assert.ok(indexHtml.includes(`/src/styles/app.css?v=${assetVer}`));
+    assert.ok(indexHtml.includes(`/src/main.js?v=${assetVer}`));
+    assert.ok(swCode.includes(`ktm-assets-v${assetVer}`));
+    assert.ok(parentViewJs.includes('renderVersionPill'));
+    assert.ok(parentViewJs.includes('check-app-version'));
+
+    const childViewJs = fs.readFileSync(path.join(process.cwd(), 'src', 'views', 'childView.js'), 'utf8');
+    const tabletViewJs = fs.readFileSync(path.join(process.cwd(), 'src', 'views', 'tabletView.js'), 'utf8');
+    const parentPraiseJs = fs.readFileSync(path.join(process.cwd(), 'src', 'views', 'parentPraiseView.js'), 'utf8');
+    assert.ok(childViewJs.includes('renderVersionPill'));
+    assert.ok(tabletViewJs.includes('renderVersionPill'));
+    assert.ok(parentPraiseJs.includes('persistentXlsxInput'));
+
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.version, versionJson.version);
+    assert.ok(healthJson.display_version.includes(versionJson.version));
+
+    const parentHtmlRes = await fetch(`${baseUrl}/parent`);
+    assert.equal(parentHtmlRes.status, 200);
+    const parentHtml = await parentHtmlRes.text();
+    assert.ok(parentHtml.includes(`"version":"${versionJson.version}"`));
   });
 });
 

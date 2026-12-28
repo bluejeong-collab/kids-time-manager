@@ -54,6 +54,12 @@ jobs:
             type=raw,value=latest
             type=sha,prefix=sha-
 
+      - name: Prepare build metadata
+        id: build_meta
+        run: |
+          echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
         with:
@@ -62,5 +68,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            APP_BUILD_SHA=${{ steps.build_meta.outputs.sha }}
+            APP_BUILD_TIME=${{ steps.build_meta.outputs.time }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

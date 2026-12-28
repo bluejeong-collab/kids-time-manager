@@ -59,6 +59,7 @@ import {
 import { startScheduler } from './scheduler.js';
 import { getPraisePendingSummary } from './praise.js';
 import { handleChildPraiseRoute, handleParentPraiseRoute } from './praiseRoutes.js';
+import { getAppVersionInfo } from './version.js';
 
 initSchema();
 
@@ -267,7 +268,10 @@ function renderIndexHtml({ title, manifestHref, appleIconHref, appleAppTitle, bo
     .replaceAll('__MANIFEST_HREF__', escapeHtml(manifestHref))
     .replaceAll('__APPLE_ICON_HREF__', escapeHtml(appleIconHref))
     .replaceAll('__APPLE_APP_TITLE__', escapeHtml(appleAppTitle))
-    .replaceAll('__BOOT_SCRIPT__', `<script>window.__APP_BOOT__ = ${JSON.stringify(bootData)};</script>`);
+    .replaceAll(
+      '__BOOT_SCRIPT__',
+      `<script>window.__APP_BOOT__ = ${JSON.stringify({ ...bootData, version: getAppVersionInfo() })};</script>`
+    );
   return html;
 }
 
@@ -486,7 +490,7 @@ const server = http.createServer(async (req, res) => {
     // -------------------- Health & VAPID --------------------
     if (method === 'GET' && pathname === '/api/health') {
       const kst = getKstParts();
-      return sendJson(res, 200, { ok: true, kst_date: kst.dateStr, kst_time: kst.hhmm });
+      return sendJson(res, 200, { ok: true, kst_date: kst.dateStr, kst_time: kst.hhmm, ...getAppVersionInfo() });
     }
 
     if (method === 'GET' && pathname === '/api/push/vapid-key') {

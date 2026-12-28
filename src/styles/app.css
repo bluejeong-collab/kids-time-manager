@@ -422,6 +422,7 @@
 
 /* Shared Dark Mode Semantic Colors */
 :root[data-theme='dark'] {
+  color-scheme: dark;
   --media: #60a5fa;
   --media-soft: rgba(59, 130, 246, 0.18);
   --game: #34d399;
@@ -1879,6 +1880,28 @@ body.is-overtime-screen .tab-btn.active {
 .select:focus {
   border-color: var(--accent);
   background: var(--surface-solid);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+select option,
+select optgroup {
+  background-color: var(--surface-solid);
+  color: var(--ink);
+}
+
+:root[data-style='liquid'] select option,
+:root[data-style='liquid'] select optgroup {
+  background-color: #f7faff;
+  color: #0f172a;
+}
+
+:root[data-style='liquid'][data-theme='dark'] select option,
+:root[data-style='liquid'][data-theme='dark'] select optgroup {
+  background-color: #10182a;
+  color: #f8fafc;
 }
 
 .textarea {

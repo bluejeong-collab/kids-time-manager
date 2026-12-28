@@ -2331,12 +2331,16 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
 
     const versionJson = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'version.json'), 'utf8'));
     const pkgJson = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'));
-    const releaseNum = String(versionJson.version || '').replace(/^v/, '');
+    const releaseParts = String(versionJson.version || '').replace(/^v/, '').split('.');
     const assetVer = Number(versionJson.asset_version);
-    assert.ok(/^\d+$/.test(releaseNum));
-    assert.ok(Number.isInteger(assetVer) && assetVer >= 29);
-    assert.equal(versionJson.version, 'v1');
-    assert.equal(pkgJson.version, `${releaseNum}.0.0`);
+    assert.ok(releaseParts.length >= 1 && releaseParts.every((p) => /^\d+$/.test(p)));
+    assert.ok(Number.isInteger(assetVer) && assetVer >= 30);
+    assert.equal(versionJson.version, 'v1.1');
+    const expectedPkg = [releaseParts[0], releaseParts[1] || '0', releaseParts[2] || '0'].join('.');
+    assert.equal(pkgJson.version, expectedPkg);
+    assert.ok(appCss.includes('color-scheme: dark;'));
+    assert.ok(appCss.includes('select option'));
+    assert.ok(appCss.includes('background-color: #10182a;'));
 
     const indexHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf8');
     const swCode = fs.readFileSync(path.join(process.cwd(), 'public', 'sw.js'), 'utf8');

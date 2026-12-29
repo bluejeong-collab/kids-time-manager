@@ -851,7 +851,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           <div class="card praise-manual-settle-card">
             <div class="praise-req-top" style="margin-bottom:8px;">
               <strong style="font-size:13.5px;">부모 수시 정산 (요일 제한 없음)</strong>
-              <span class="helper-text" style="margin:0;">1단계 요청 · 2단계 즉시 완료</span>
+              <span class="helper-text" style="margin:0;">미승인 체크 포함 한 번에 정산 완료</span>
             </div>
             <div class="praise-stack" style="gap:8px;">
               ${candidates
@@ -859,27 +859,30 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                   const parts = [];
                   if (c.pending_check_count > 0) parts.push(`승인대기 ${c.pending_check_count}건`);
                   if (c.unsettled_check_count > 0) parts.push(`미정산 ${formatWonSigned(c.unsettled_net_amount)}`);
-                  if (c.requested_settlement_count > 0) parts.push(`요청됨 ${formatWonSigned(c.requested_settlement_net)}`);
+                  if (c.requested_settlement_count > 0 && Number(c.requested_settlement_net || 0) !== 0) {
+                    parts.push(`요청됨 ${formatWonSigned(c.requested_settlement_net)}`);
+                  }
                   if (c.pending_regular_amount > 0) parts.push(`정기용돈 ${c.pending_regular_amount.toLocaleString('ko-KR')}원`);
-                  const showRequestBtn =
-                    c.pending_check_count > 0 ||
+                  const totalAmt =
+                    Number(c.unsettled_net_amount || 0) +
+                    Number(c.requested_settlement_net || 0) +
+                    Number(c.pending_regular_amount || 0);
+                  const hasMoney =
                     c.unsettled_check_count > 0 ||
-                    (c.pending_regular_amount > 0 && c.requested_settlement_count === 0);
+                    Number(c.requested_settlement_net || 0) !== 0 ||
+                    c.pending_regular_amount > 0;
+                  const totalLabel =
+                    totalAmt >= 0
+                      ? `총 ${totalAmt.toLocaleString('ko-KR')}원`
+                      : `총 ${formatWonSigned(totalAmt)}`;
                   return `
                     <div class="praise-manual-settle-row">
                       <div class="praise-manual-settle-meta">
                         <strong style="font-size:13px;">${escapeHtml(c.child_name)}</strong>
-                        <span class="helper-text tabular" style="margin:0;">${escapeHtml(parts.join(' · '))}</span>
+                        ${parts.length > 0 ? `<span class="helper-text tabular" style="margin:0;">${escapeHtml(parts.join(' · '))}</span>` : ''}
+                        ${hasMoney ? `<span class="praise-pill ${totalAmt < 0 ? 'is-danger' : 'is-ok'} tabular">${escapeHtml(totalLabel)}</span>` : ''}
                       </div>
                       <div class="praise-settle-group" role="group" aria-label="${escapeHtml(c.child_name)} 수시 정산">
-                        ${
-                          showRequestBtn
-                            ? `<button type="button" class="btn btn-sm praise-settle-seg is-request" data-action="pp-exec-settle" data-child-id="${c.child_id}" data-settle-now="0" title="승인 대기 체크를 승인하고 송금 전 정산 요청 상태로 올립니다" ${state.busy ? 'disabled' : ''}>
-                                 <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.requested}</span>
-                                 <span>자동승인·정산요청</span>
-                               </button>`
-                            : ''
-                        }
                         <button type="button" class="btn btn-sm praise-settle-seg is-complete" data-action="pp-exec-settle" data-child-id="${c.child_id}" data-settle-now="1" title="승인부터 용돈 원장 반영·지급 완료까지 한 번에 처리합니다" ${state.busy ? 'disabled' : ''}>
                           <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span>
                           <span>바로 정산 완료</span>

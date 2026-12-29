@@ -4830,6 +4830,11 @@ body.is-overtime-screen .dock-btn.active {
   }
 }
 
+.praise-card-grid > .card {
+  margin-top: 0;
+  height: 100%;
+}
+
 .praise-item-card {
   display: flex;
   flex-direction: column;
@@ -4947,6 +4952,11 @@ body.is-overtime-screen .dock-btn.active {
   }
 }
 
+.praise-inbox-grid > .card {
+  margin-top: 0;
+  height: 100%;
+}
+
 .praise-inbox-card {
   display: flex;
   flex-direction: column;
@@ -4964,6 +4974,7 @@ body.is-overtime-screen .dock-btn.active {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  margin-top: auto;
   padding-top: 8px;
   border-top: var(--divider-style);
 }

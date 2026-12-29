@@ -354,14 +354,16 @@ export async function checkSunday20CarryoverNotice(nowMs = Date.now(), broadcast
   }
 }
 
-export async function runSchedulerTick(nowMs = Date.now(), broadcast = null) {
+export async function runSchedulerTick(nowMs = Date.now(), broadcast = null, opts = {}) {
   if (tickInFlight) return;
   tickInFlight = true;
   try {
     await runWeeklyRolloverIfNeeded(nowMs, broadcast);
     await checkRunningSessions(nowMs, broadcast);
     await checkSunday20CarryoverNotice(nowMs, broadcast);
-    await runRegularAllowanceScheduler(nowMs, broadcast);
+    await runRegularAllowanceScheduler(nowMs, broadcast, {
+      promoteExistingPending: Boolean(opts.promoteExistingPending),
+    });
     await runPraisePendingReminderIfNeeded(nowMs);
   } catch (err) {
     console.error('[Scheduler Error]', err);
@@ -371,7 +373,7 @@ export async function runSchedulerTick(nowMs = Date.now(), broadcast = null) {
 }
 
 export function startScheduler(broadcast) {
-  runSchedulerTick(Date.now(), broadcast);
+  runSchedulerTick(Date.now(), broadcast, { promoteExistingPending: true });
   const timer = setInterval(() => {
     runSchedulerTick(Date.now(), broadcast);
   }, 10_000);

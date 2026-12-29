@@ -1169,4 +1169,71 @@ describe('Parent direct praise checks (auto-approve, bonus/penalty toggle, delet
     const sidRow = dbMod.db.prepare('SELECT status FROM money_settlements WHERE id = ?').get(linkedSid);
     assert.equal(sidRow.status, 'cancelled');
   });
+
+  test('promotes untouched existing current-week pending regular allowance on boot without resurrecting cancelled settlements', async () => {
+    const tue09 = Date.parse('2026-12-29T09:00:00+09:00');
+    const tue22 = Date.parse('2026-12-29T22:30:00+09:00');
+    const legacyRule = praiseMod.createAllowanceRule(
+      {
+        child_id: jiwoo.id,
+        title: '기존 v1.8 정기 용돈',
+        amount: 3000,
+        cycle: 'weekly',
+        pay_day: 2,
+        pay_time_hhmm: '09:00',
+        start_date: '2026-12-01',
+      },
+      '아빠'
+    );
+    // Clear prior test state for jiwoo to simulate pre-v1.9 untouched pending regular row
+    dbMod.db.prepare('UPDATE allowance_rules SET is_active = 0 WHERE child_id = ?').run(jiwoo.id);
+    dbMod.db.prepare('DELETE FROM money_settlements WHERE child_id = ?').run(jiwoo.id);
+    dbMod.db.prepare("DELETE FROM allowance_entries WHERE child_id = ? AND entry_type = 'regular'").run(jiwoo.id);
+    dbMod.db
+      .prepare(
+        `INSERT INTO allowance_entries
+         (child_id, entry_type, category, title, source_person, amount, entry_date,
+          settlement_status, linked_rule_id, linked_key, memo,
+          created_by_role, created_by_name, created_at, updated_at)
+         VALUES (?, 'regular', '정기용돈', '기존 용돈', '스케줄러 자동', 3000, '2026-12-29',
+                 'pending', ?, 'w:2026-12-28', 'v1.8 생성분', 'system', '스케줄러', ?, ?)`
+      )
+      .run(jiwoo.id, legacyRule.id, tue09, tue09);
+
+    // Default 10s tick must NOT promote existing entries
+    await praiseMod.runRegularAllowanceScheduler(tue22);
+    const openBeforeBoot = dbMod.db
+      .prepare("SELECT * FROM money_settlements WHERE child_id = ? AND status = 'requested'")
+      .all(jiwoo.id);
+    assert.equal(openBeforeBoot.length, 0);
+
+    // Boot call promotes untouched current-week pending regular allowance into unified auto-settlement request
+    await praiseMod.runRegularAllowanceScheduler(tue22, null, { promoteExistingPending: true });
+    const openAfterBoot = dbMod.db
+      .prepare("SELECT * FROM money_settlements WHERE child_id = ? AND status = 'requested'")
+      .all(jiwoo.id);
+    assert.equal(openAfterBoot.length, 1);
+    assert.equal(openAfterBoot[0].source_device, 'scheduler');
+
+    // Approve + undo -> subsequent reboot must NOT resurrect the cancelled settlement!
+    await praiseMod.reviewMoneySettlement({
+      settlementId: openAfterBoot[0].id,
+      decision: 'approve',
+      settlePendingRegular: true,
+      actorName: '아빠',
+      nowMs: tue22 + 1000,
+    });
+    praiseMod.undoMoneySettlement({
+      settlementId: openAfterBoot[0].id,
+      actorName: '아빠',
+      reason: '재부팅 복원 방지 테스트',
+      nowMs: tue22 + 2000,
+    });
+
+    await praiseMod.runRegularAllowanceScheduler(tue22 + 5000, null, { promoteExistingPending: true });
+    const openAfterReboot = dbMod.db
+      .prepare("SELECT * FROM money_settlements WHERE child_id = ? AND status = 'requested'")
+      .all(jiwoo.id);
+    assert.equal(openAfterReboot.length, 0);
+  });
 });

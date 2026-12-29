@@ -2766,7 +2766,11 @@ function daysInMonth(year, month1To12) {
   return new Date(Date.UTC(year, month1To12, 0)).getUTCDate();
 }
 
-export async function runRegularAllowanceScheduler(nowMs = Date.now(), broadcast = null) {
+export async function runRegularAllowanceScheduler(
+  nowMs = Date.now(),
+  broadcast = null,
+  { promoteExistingPending = false } = {}
+) {
   const kst = getKstParts(nowMs);
   const rules = db
     .prepare('SELECT r.*, c.name AS child_name FROM allowance_rules r JOIN children c ON c.id = r.child_id WHERE r.is_active = 1')
@@ -2879,7 +2883,49 @@ export async function runRegularAllowanceScheduler(nowMs = Date.now(), broadcast
     });
   }
 
-  if (generated.length > 0 && broadcast) broadcast(null);
+  let promotedCount = 0;
+  if (promoteExistingPending) {
+    const currentWeekStart = getWeekStart(nowMs);
+    const currentWeekKey = `w:${currentWeekStart}`;
+    const currentMonthKey = `m:${kst.dateStr.slice(0, 7)}`;
+    const childRows = db
+      .prepare(
+        `SELECT DISTINCT ae.child_id
+         FROM allowance_entries ae
+         WHERE ae.entry_type = 'regular'
+           AND ae.settlement_status = 'pending'
+           AND ae.updated_at = ae.created_at
+           AND (ae.linked_key = ? OR ae.linked_key = ?)
+           AND NOT EXISTS (
+             SELECT 1 FROM money_settlements ms
+             WHERE ms.child_id = ae.child_id
+               AND ms.status = 'requested'
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM money_settlements ms
+             WHERE ms.child_id = ae.child_id
+               AND ms.period_week_start = ?
+               AND ms.source_device = 'scheduler'
+               AND ms.status IN ('cancelled', 'rejected')
+           )`
+      )
+      .all(currentWeekKey, currentMonthKey, currentWeekStart);
+
+    for (const row of childRows) {
+      const { settlement } = prepareAutoSettlement({
+        childId: row.child_id,
+        actorRole: 'system',
+        actorName: '스케줄러(자동)',
+        sourceDevice: 'scheduler',
+        note: '기존 미지급 정기 용돈 자동 정산 요청 승격',
+        createIfRegularPending: true,
+        nowMs,
+      });
+      if (settlement) promotedCount += 1;
+    }
+  }
+
+  if ((generated.length > 0 || promotedCount > 0) && broadcast) broadcast(null);
   return generated;
 }
 

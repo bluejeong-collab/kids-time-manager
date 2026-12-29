@@ -695,13 +695,23 @@ export function mountTabletView(root, token) {
             </div>
             ${
               ui.pushDiag
-                ? `<div class="helper-text" style="margin-top:8px; padding:8px 10px; border-radius:10px; background:rgba(148,163,184,0.12); color:${
+                ? `<div class="helper-text push-diag-row" style="margin-top:8px; padding:8px 10px; border-radius:10px; background:rgba(148,163,184,0.12); color:${
                     ui.pushDiag.type === 'error'
                       ? 'var(--danger)'
                       : ui.pushDiag.type === 'ok'
                         ? 'var(--ok, #16a34a)'
-                        : 'var(--ink-secondary)'
-                  }; line-height:1.45;">${escapeHtml(ui.pushDiag.text)}</div>`
+                        : ui.pushDiag.type === 'warn'
+                          ? 'var(--warn-ink, #b45309)'
+                          : 'var(--ink-secondary)'
+                  }; line-height:1.45;">${
+                    ui.pushDiag.type === 'ok'
+                      ? ICONS.check
+                      : ui.pushDiag.type === 'error'
+                        ? ICONS.xMark
+                        : ui.pushDiag.type === 'warn'
+                          ? ICONS.alert
+                          : ICONS.clock
+                  }<span>${escapeHtml(ui.pushDiag.text)}</span></div>`
                 : ''
             }
           </div>
@@ -1557,12 +1567,12 @@ export function mountTabletView(root, token) {
         const modeLabel = res.standalone ? 'PWA 앱' : 'Chrome/브라우저';
         ui.pushDiag = {
           type: 'ok',
-          text: `✅ ${modeLabel}에서 OS로 직접 알림 전달됨(보관 ${res.activeCount}개${res.fallbackUsed ? ', 기본모드' : ''}). 상단창에 '알림 없음'이면 100% Android OS 차단입니다 — [설정 > 앱 > Chrome / 설치된 웹앱 > 알림] 또는 Chrome 탭으로 열어 확인하세요.`,
+          text: `${modeLabel}에서 OS로 직접 알림 전달됨(보관 ${res.activeCount}개${res.fallbackUsed ? ', 기본모드' : ''}). 상단창에 '알림 없음'이면 100% Android OS 차단입니다 — [설정 > 앱 > Chrome / 설치된 웹앱 > 알림] 또는 Chrome 탭으로 열어 확인하세요.`,
         };
         if (ui.modal === 'theme') render();
         showToast('브라우저 직접 알림을 보냈습니다. 상단 알림창을 확인해 주세요.');
       } catch (err) {
-        ui.pushDiag = { type: 'error', text: `❌ 직접 알림 실패: ${err.message}` };
+        ui.pushDiag = { type: 'error', text: `직접 알림 실패: ${err.message}` };
         if (ui.modal === 'theme') render();
         showToast(err.message, true);
       }
@@ -1597,7 +1607,7 @@ export function mountTabletView(root, token) {
             cleanupDiag();
             ui.pushDiag = {
               type: 'ok',
-              text: `✅ 이 기기 SW가 푸시 수신 및 알림 호출 완료(보관 ${msg.activeCount ?? 0}개${msg.fallbackUsed ? ', 기본모드' : ''}). 상단창에 안 보이면 OS 앱/웹앱 알림 차단입니다.`,
+              text: `이 기기 SW가 푸시 수신 및 알림 호출 완료(보관 ${msg.activeCount ?? 0}개${msg.fallbackUsed ? ', 기본모드' : ''}). 상단창에 안 보이면 OS 앱/웹앱 알림 차단입니다.`,
             };
             if (ui.modal === 'theme') render();
             showToast('이 기기에서 푸시 수신이 확인되었습니다!');
@@ -1606,7 +1616,7 @@ export function mountTabletView(root, token) {
             cleanupDiag();
             ui.pushDiag = {
               type: 'error',
-              text: `❌ 푸시는 도착했으나 알림 표시 실패: ${msg.error || '알 수 없음'}`,
+              text: `푸시는 도착했으나 알림 표시 실패: ${msg.error || '알 수 없음'}`,
             };
             if (ui.modal === 'theme') render();
             showToast(`푸시 표시 실패: ${msg.error || '알 수 없음'}`, true);
@@ -1630,7 +1640,7 @@ export function mountTabletView(root, token) {
             cleanupDiag();
             ui.pushDiag = {
               type: 'warn',
-              text: '⚠️ 서버(FCM) 201 전송 완료 · 5초 내 이 기기 SW 미수신 — 먼저 [직접 알림]으로 OS 차단 여부를 확인하고, Chrome/Play 서비스 배터리 제한 해제를 확인하세요.',
+              text: '서버(FCM) 201 전송 완료 · 5초 내 이 기기 SW 미수신 — 먼저 [직접 알림]으로 OS 차단 여부를 확인하고, Chrome/Play 서비스 배터리 제한 해제를 확인하세요.',
             };
             if (ui.modal === 'theme') render();
           }, 5000);
@@ -1640,7 +1650,7 @@ export function mountTabletView(root, token) {
         showToast(feedback.message, feedback.isError);
       } catch (err) {
         cleanupDiag();
-        ui.pushDiag = { type: 'error', text: `❌ 푸시 테스트 실패: ${err.message}` };
+        ui.pushDiag = { type: 'error', text: `푸시 테스트 실패: ${err.message}` };
         if (ui.modal === 'theme') render();
         showToast(err.message, true);
       }

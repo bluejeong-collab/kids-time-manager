@@ -2173,20 +2173,21 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.equal(fbDiag.fallbackUsed, true);
   });
 
-  test('supports 5 distinct design styles (including Smoked Broth), Korean + Google Fonts, liquid color, 1↔6-week calendar helpers, and SVG dot-matrix clocks', async () => {
+  test('supports 6 distinct design styles (including Smoked Broth and Warm Clay), Korean + Google Fonts, liquid color, 1↔6-week calendar helpers, and SVG dot-matrix clocks', async () => {
     const themeJs = await import('../src/utils/theme.js');
     const dotJs = await import('../src/utils/dotMatrix.js');
     const wcalJs = await import('../src/views/weeklyCalendar.js');
 
     assert.deepEqual(
       themeJs.DESIGN_STYLES.map((s) => s.id),
-      ['liquid', 'puck', 'pop', 'dot', 'broth']
+      ['liquid', 'puck', 'pop', 'dot', 'broth', 'clay']
     );
     assert.equal(themeJs.normalizeDesignStyle('linear'), 'puck');
     assert.equal(themeJs.normalizeDesignStyle('fintech'), 'pop');
     assert.equal(themeJs.normalizeDesignStyle('liquid'), 'liquid');
     assert.equal(themeJs.normalizeDesignStyle('dot'), 'dot');
     assert.equal(themeJs.normalizeDesignStyle('broth'), 'broth');
+    assert.equal(themeJs.normalizeDesignStyle('clay'), 'clay');
     assert.equal(themeJs.normalizeDesignStyle('unknown-style'), 'liquid');
 
     assert.equal(themeJs.getThemeColorMetaValue('liquid', 'light'), '#dce9fc');
@@ -2197,12 +2198,15 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.equal(themeJs.getThemeColorMetaValue('dot', 'dark'), '#171412');
     assert.equal(themeJs.getThemeColorMetaValue('broth', 'light'), '#ede5da');
     assert.equal(themeJs.getThemeColorMetaValue('broth', 'dark'), '#120f0d');
+    assert.equal(themeJs.getThemeColorMetaValue('clay', 'light'), '#dedede');
+    assert.equal(themeJs.getThemeColorMetaValue('clay', 'dark'), '#1e1f1e');
 
     const pickerHtml = themeJs.renderDesignStylePicker('dot');
     assert.ok(pickerHtml.includes('data-val="liquid"'));
     assert.ok(pickerHtml.includes('data-val="puck"'));
     assert.ok(pickerHtml.includes('data-val="pop"'));
     assert.ok(pickerHtml.includes('data-val="broth"'));
+    assert.ok(pickerHtml.includes('data-val="clay"'));
     assert.ok(pickerHtml.includes('style-option-card is-preview-dot active'));
 
     // Name-only Korean preset font picker + Google Fonts parser & input box
@@ -2319,6 +2323,8 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.ok(appCss.includes("var(--dot-bezel-inset)"));
     assert.ok(appCss.includes("var(--dot-puck-shadow)"));
     assert.ok(appCss.includes(":root[data-style='broth']"));
+    assert.ok(appCss.includes(":root[data-style='clay']"));
+    assert.ok(appCss.includes(":root[data-style='clay'] .dock-center-fab"));
     assert.ok(appCss.includes(":root[data-font='google']"));
     assert.ok(appCss.includes('.records-card-foot'));
     assert.ok(appCss.includes('.praise-ledger-head'));
@@ -2334,8 +2340,8 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     const releaseParts = String(versionJson.version || '').replace(/^v/, '').split('.');
     const assetVer = Number(versionJson.asset_version);
     assert.ok(releaseParts.length >= 1 && releaseParts.every((p) => /^\d+$/.test(p)));
-    assert.ok(Number.isInteger(assetVer) && assetVer >= 31);
-    assert.equal(versionJson.version, 'v1.2');
+    assert.ok(Number.isInteger(assetVer) && assetVer >= 32);
+    assert.equal(versionJson.version, 'v1.3');
     const expectedPkg = [releaseParts[0], releaseParts[1] || '0', releaseParts[2] || '0'].join('.');
     assert.equal(pkgJson.version, expectedPkg);
     assert.ok(appCss.includes('color-scheme: dark;'));

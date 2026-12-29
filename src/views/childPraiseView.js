@@ -1,7 +1,7 @@
 import { apiFetch } from '../utils/api.js';
 import { escapeHtml, getTodayKstDateStr } from '../utils/format.js';
 import { showToast } from '../components/toast.js';
-import { ICONS } from '../utils/icons.js';
+import { ICONS, STATUS_ICONS } from '../utils/icons.js';
 import { createWeeklyCalendarController } from './weeklyCalendar.js';
 import {
   CYCLE_LABELS,
@@ -13,6 +13,8 @@ import {
   clampNonNegInt,
   renderRewardPills,
   renderStatusBadge,
+  renderStatusIcon,
+  renderPraiseLegend,
   renderAmountStepperMarkup,
 } from './praiseUtils.js';
 
@@ -132,14 +134,14 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                           ${
                             hasBonus
                               ? `<button type="button" class="btn praise-achieve-btn ${isAch ? 'is-done' : 'btn-primary'}" data-action="cp-check" data-item-id="${it.id}" data-check-id="${ck?.id || ''}" data-result="achieved" ${locked ? 'disabled' : ''}>
-                                   ${ICONS.check}<span>${isAch ? '달성 완료!' : '달성 체크'}</span>
+                                   ${STATUS_ICONS.achieved}<span>${isAch ? '달성 완료!' : '달성 체크'}</span>
                                  </button>`
                               : ''
                           }
                           ${
                             hasPenalty
                               ? `<button type="button" class="btn praise-miss-btn ${hasBonus ? 'is-secondary' : 'is-solo'} ${isMiss ? 'is-done' : ''}" data-action="cp-check" data-item-id="${it.id}" data-check-id="${ck?.id || ''}" data-result="missed" ${locked ? 'disabled' : ''}>
-                                   ${isMiss ? '미달성됨' : '미달성'}
+                                   ${STATUS_ICONS.missed}<span>${isMiss ? '미달성됨' : '미달성'}</span>
                                  </button>`
                               : ''
                           }
@@ -156,7 +158,11 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                   `;
                 })
                 .join('')}
-            </div>`
+            </div>
+            ${renderPraiseLegend([
+              { title: '결과', items: ['achieved', 'missed'] },
+              { title: '상태', items: [{ key: 'pending', label: '대기/미정산' }, 'requested', { key: 'settled', label: '완료' }] },
+            ])}`
       }
     `;
   }
@@ -351,6 +357,11 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                   ].join('')
             }
           </div>
+          <div class="card" style="padding:0; overflow:hidden;">
+            ${renderPraiseLegend([
+              { title: '상태', items: ['pending', 'approved', 'rejected', { key: 'settled', label: '완료' }] },
+            ])}
+          </div>
         </div>
       `;
     } else if (state.section === 'allowance') {
@@ -407,9 +418,7 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                         <div class="praise-hist-row">
                           <div class="praise-req-top">
                             <strong>${escapeHtml(formatShortDateNoWeekday(r.check_date))} · ${escapeHtml(r.snapshot_title)}</strong>
-                            <span class="tabular ${r.result === 'missed' ? 'praise-neg' : 'praise-pos'}" style="font-weight:700;">
-                              ${r.result === 'achieved' ? '달성' : '미달성'}
-                            </span>
+                            ${renderStatusIcon(r.result === 'achieved' ? 'achieved' : 'missed', { size: 'sm' })}
                           </div>
                           ${r.item_description ? `<div class="helper-text" style="margin-top:2px;">${escapeHtml(r.item_description)}</div>` : ''}
                           <div class="praise-pill-row">
@@ -422,6 +431,10 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                     .join('')}
                 </div>`
           }
+          ${renderPraiseLegend([
+            { title: '결과', items: ['achieved', 'missed'] },
+            { title: '상태', items: [{ key: 'pending', label: '대기/미정산' }, 'requested', { key: 'settled', label: '완료' }] },
+          ])}
         </div>
       `;
     }

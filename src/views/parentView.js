@@ -1571,13 +1571,13 @@ export function mountParentView(root) {
           }
           <div class="notif-pagination-bar">
             <button type="button" class="btn btn-xs btn-outline" data-action="notif-page" data-page="${page - 1}" ${page <= 1 || ui.notifLoading ? 'disabled' : ''}>
-              ◀ 이전
+              ${ICONS.chevronLeft}<span>이전</span>
             </button>
             <span class="helper-text tabular" style="margin:0; font-weight:750;">
               ${page} / ${totalPages} 페이지 (총 ${total}건)
             </span>
             <button type="button" class="btn btn-xs btn-outline" data-action="notif-page" data-page="${page + 1}" ${page >= totalPages || ui.notifLoading ? 'disabled' : ''}>
-              다음 ▶
+              <span>다음</span>${ICONS.chevronRight}
             </button>
           </div>
         </section>
@@ -2188,8 +2188,8 @@ export function mountParentView(root) {
             <div class="form-group">
               <label class="form-label">구분</label>
               <div class="choice-grid-2">
-                <button type="button" class="choice-card ${ui.adjustDraft.sign === 1 ? 'selected-primary' : ''}" data-action="pick-adj-sign" data-val="1">➕ 보너스 추가</button>
-                <button type="button" class="choice-card ${ui.adjustDraft.sign === -1 ? 'selected-danger' : ''}" data-action="pick-adj-sign" data-val="-1">➖ 시간 차감</button>
+                <button type="button" class="choice-card ${ui.adjustDraft.sign === 1 ? 'selected-primary' : ''}" data-action="pick-adj-sign" data-val="1">${ICONS.plus}<span>보너스 추가</span></button>
+                <button type="button" class="choice-card ${ui.adjustDraft.sign === -1 ? 'selected-danger' : ''}" data-action="pick-adj-sign" data-val="-1">${ICONS.minus}<span>시간 차감</span></button>
               </div>
             </div>
             <div class="form-group">
@@ -2241,7 +2241,7 @@ export function mountParentView(root) {
                     const checked = ui.holidayDraft.child_ids.includes(s.child.id);
                     return `
                       <button type="button" class="choice-card ${checked ? 'selected-primary' : ''}" data-action="toggle-holiday-child" data-child-id="${s.child.id}">
-                        ${checked ? '✅ ' : ''}${escapeHtml(s.child.name)}
+                        ${checked ? ICONS.check : ''}<span>${escapeHtml(s.child.name)}</span>
                       </button>
                     `;
                   })
@@ -2643,6 +2643,7 @@ export function mountParentView(root) {
           <span class="dock-label">사용 이력</span>
           <span class="dock-indicator" aria-hidden="true"></span>
         </button>
+        <button type="button" class="dock-center-fab" data-action="open-holiday-all" title="공휴일 · 추가 시간" aria-label="공휴일 · 추가 시간">${ICONS.plus}</button>
         <button type="button" role="tab" aria-selected="${ui.timerTab === 'notifications' ? 'true' : 'false'}" class="dock-btn ${ui.timerTab === 'notifications' ? 'active' : ''}" data-action="switch-tab" data-tab="notifications">
           <span class="dock-ico">${ICONS.bell}</span>
           <span class="dock-label">알림 기록</span>
@@ -2662,14 +2663,14 @@ export function mountParentView(root) {
         <div class="dock-slider" style="transform: translateX(${nextTabIdx * 100}%);"></div>
         <button type="button" role="tab" aria-selected="${pSub === 'inbox' ? 'true' : 'false'}" class="dock-btn ${pSub === 'inbox' ? 'active' : ''}" data-action="switch-praise-dock" data-tab="inbox">
           <span class="dock-ico">
-            ${ICONS.bell}
+            ${ICONS.shieldCheck}
             ${
               pendingPraiseTotal > 0
                 ? `<span class="dock-badge tabular" aria-label="대기 요청 ${pendingPraiseTotal}건">${pendingPraiseTotal}</span>`
                 : ''
             }
           </span>
-          <span class="dock-label">승인 대기</span>
+          <span class="dock-label">승인·체크</span>
           <span class="dock-indicator" aria-hidden="true"></span>
         </button>
         <button type="button" role="tab" aria-selected="${pSub === 'items' ? 'true' : 'false'}" class="dock-btn ${pSub === 'items' ? 'active' : ''}" data-action="switch-praise-dock" data-tab="items">
@@ -2677,13 +2678,14 @@ export function mountParentView(root) {
           <span class="dock-label">항목·엑셀</span>
           <span class="dock-indicator" aria-hidden="true"></span>
         </button>
+        <button type="button" class="dock-center-fab" data-action="clay-dock-quick-check" title="오늘 직접 체크" aria-label="오늘 직접 체크">${ICONS.plus}</button>
         <button type="button" role="tab" aria-selected="${pSub === 'history' ? 'true' : 'false'}" class="dock-btn ${pSub === 'history' ? 'active' : ''}" data-action="switch-praise-dock" data-tab="history">
           <span class="dock-ico">${ICONS.calendar}</span>
           <span class="dock-label">조회·이력</span>
           <span class="dock-indicator" aria-hidden="true"></span>
         </button>
         <button type="button" role="tab" aria-selected="${pSub === 'allowance' ? 'true' : 'false'}" class="dock-btn ${pSub === 'allowance' ? 'active' : ''}" data-action="switch-praise-dock" data-tab="allowance">
-          <span class="dock-ico">${ICONS.star}</span>
+          <span class="dock-ico">${ICONS.wallet}</span>
           <span class="dock-label">용돈·지출</span>
           <span class="dock-indicator" aria-hidden="true"></span>
         </button>
@@ -3038,6 +3040,13 @@ export function mountParentView(root) {
       if (ui.appMode !== 'praise' || praiseCtrl.state.subTab !== nextSub) ui.animateSection = true;
       ui.appMode = 'praise';
       await praiseCtrl.setSubTab(nextSub);
+      return;
+    }
+
+    if (action === 'clay-dock-quick-check') {
+      ui.animateSection = true;
+      ui.appMode = 'praise';
+      await praiseCtrl.navigateTo({ tab: 'inbox', date: getTodayKstDateStr() });
       return;
     }
 

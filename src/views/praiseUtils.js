@@ -1,4 +1,5 @@
 import { escapeHtml } from '../utils/format.js';
+import { STATUS_ICONS } from '../utils/icons.js';
 
 export const CYCLE_LABELS = {
   daily: '일간',
@@ -93,39 +94,77 @@ export function clampNonNegInt(raw, fallback = 0) {
   return Math.max(0, Math.floor(n));
 }
 
+export const STATUS_META = {
+  achieved: ['달성', STATUS_ICONS.achieved],
+  missed: ['미달성', STATUS_ICONS.missed],
+  approved: ['승인', STATUS_ICONS.approved],
+  auto_approved: ['자동확인', STATUS_ICONS.auto_approved],
+  pending: ['대기', STATUS_ICONS.pending],
+  unsettled: ['미정산', STATUS_ICONS.pending],
+  unapplied: ['미적용', STATUS_ICONS.pending],
+  rejected: ['반려', STATUS_ICONS.rejected],
+  requested: ['요청됨', STATUS_ICONS.requested],
+  settled: ['정산완료', STATUS_ICONS.settled],
+  applied: ['적용완료', STATUS_ICONS.settled],
+  cancelled: ['취소', STATUS_ICONS.cancelled],
+  none: ['해당없음', ''],
+};
+
+export function renderStatusIcon(status, { size = 'md', title = '' } = {}) {
+  const [label, svg] = STATUS_META[status] || [String(status || ''), ''];
+  if (!svg) return `<span class="muted">${escapeHtml(label || '-')}</span>`;
+  const tip = title || label;
+  return `<span class="status-ico-only is-${size}" role="img" aria-label="${escapeHtml(tip)}" title="${escapeHtml(tip)}">${svg}</span>`;
+}
+
+export function renderPraiseLegend(groups = []) {
+  const parts = [];
+  for (let gi = 0; gi < groups.length; gi++) {
+    const g = groups[gi];
+    if (gi > 0) parts.push(`<span class="praise-legend-sep" aria-hidden="true">·</span>`);
+    if (g.title) parts.push(`<span class="praise-legend-group-lbl">${escapeHtml(g.title)}</span>`);
+    for (const item of g.items || []) {
+      const key = typeof item === 'string' ? item : item.key;
+      const customLabel = typeof item === 'string' ? '' : item.label;
+      const [defaultLabel, svg] = STATUS_META[key] || [key, ''];
+      if (!svg) continue;
+      parts.push(
+        `<span class="praise-legend-item"><span class="status-ico-only is-xs" aria-hidden="true">${svg}</span><span>${escapeHtml(customLabel || defaultLabel)}</span></span>`
+      );
+    }
+  }
+  return `<div class="praise-icon-legend">${parts.join('')}</div>`;
+}
+
 export function renderRewardPills(bonusAmt, bonusMin, penaltyAmt, penaltyMin) {
   const parts = [];
   if (bonusAmt > 0 || bonusMin > 0) {
     const segs = [];
     if (bonusAmt > 0) segs.push(`+${Number(bonusAmt).toLocaleString('ko-KR')}원`);
     if (bonusMin > 0) segs.push(`+${Number(bonusMin)}분`);
-    parts.push(`<span class="praise-pill is-ok">달성 ${segs.join(' · ')}</span>`);
+    const text = segs.join(' · ');
+    parts.push(`<span class="praise-pill is-ok" title="달성 ${escapeHtml(text)}" aria-label="달성 ${escapeHtml(text)}">${STATUS_ICONS.achieved}<span>${text}</span></span>`);
   }
   if (penaltyAmt > 0 || penaltyMin > 0) {
     const segs = [];
     if (penaltyAmt > 0) segs.push(`−${Number(penaltyAmt).toLocaleString('ko-KR')}원`);
     if (penaltyMin > 0) segs.push(`−${Number(penaltyMin)}분`);
-    parts.push(`<span class="praise-pill is-danger">미달성 ${segs.join(' · ')}</span>`);
+    const text = segs.join(' · ');
+    parts.push(`<span class="praise-pill is-danger" title="미달성 ${escapeHtml(text)}" aria-label="미달성 ${escapeHtml(text)}">${STATUS_ICONS.missed}<span>${text}</span></span>`);
   }
   return parts.join('');
 }
 
 export function renderStatusBadge(prefix, status) {
-  const map = {
-    none: ['해당없음', 'is-muted'],
-    unsettled: ['미정산', 'is-warn'],
-    unapplied: ['미적용', 'is-warn'],
-    pending: ['대기', 'is-warn'],
-    requested: ['요청됨', 'is-accent'],
-    settled: ['정산완료', 'is-ok'],
-    applied: ['적용완료', 'is-ok'],
-    approved: ['승인', 'is-ok'],
-    auto_approved: ['자동확인', 'is-muted'],
-    rejected: ['반려', 'is-danger'],
-    cancelled: ['취소', 'is-muted'],
-  };
-  const [label, cls] = map[status] || [String(status || ''), 'is-muted'];
-  return `<span class="praise-pill ${cls}">${escapeHtml(prefix ? `${prefix}: ${label}` : label)}</span>`;
+  const [label, svg] = STATUS_META[status] || [String(status || ''), ''];
+  if (!svg) {
+    return `<span class="praise-pill is-muted"><span>${escapeHtml(prefix ? `${prefix}: ${label}` : label)}</span></span>`;
+  }
+  if (prefix) {
+    const tip = `${prefix}: ${label}`;
+    return `<span class="praise-ico-tag" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}"><span>${escapeHtml(prefix)}</span><span class="status-ico-only is-xs" aria-hidden="true">${svg}</span></span>`;
+  }
+  return renderStatusIcon(status, { size: 'sm', title: label });
 }
 
 export function renderAmountStepperMarkup({ idPrefix, field, value, label, actionName }) {

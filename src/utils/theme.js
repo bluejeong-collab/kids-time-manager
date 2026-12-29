@@ -1,9 +1,12 @@
+import { ICONS } from './icons.js';
+
 export const DESIGN_STYLES = [
   { id: 'liquid', badge: 'A안', label: '리퀴드 글래스', desc: '3D 입체 투명 유리 · 오로라' },
   { id: 'puck', badge: 'B안', label: '소프트 퍽', desc: '쿨그레이 입체 보더 · 음양각' },
   { id: 'pop', badge: 'C안', label: '네오 팝 블록', desc: '굵은 테두리 · 3D 아케이드' },
   { id: 'dot', badge: 'D안', label: '도트 매트릭스', desc: '크림 페이퍼 · LED 도트' },
   { id: 'broth', badge: 'E안', label: '스모크 브로스', desc: '스모크 글래스 · 보글보글 육수 타이머' },
+  { id: 'clay', badge: 'F안', label: '웜 클레이', desc: '알라바스터 몰딩 · 오목/돌출 버튼 · 플로팅 독' },
 ];
 
 export const KOREAN_FONTS = [
@@ -61,7 +64,7 @@ export const BUTTON_THEMES = [
   { id: 'rose', label: '로즈 핑크', color: '#E11D48' },
 ];
 
-const STYLE_KEY = 'ktm_design_style'; // 'liquid' | 'puck' | 'pop' | 'dot' | 'broth'
+const STYLE_KEY = 'ktm_design_style'; // 'liquid' | 'puck' | 'pop' | 'dot' | 'broth' | 'clay'
 const MODE_KEY = 'ktm_color_mode'; // 'system' | 'light' | 'dark'
 const ACCENT_KEY = 'ktm_button_theme';
 const FONT_KEY = 'ktm_font_family'; // 'pretendard' | 'wanted' | 'suite' | 'nanumneo' | 'gmarket'
@@ -85,12 +88,14 @@ export function getThemeColorMetaValue(styleId, resolvedTheme) {
     if (normalized === 'pop') return '#151821';
     if (normalized === 'dot') return '#171412';
     if (normalized === 'broth') return '#120f0d';
+    if (normalized === 'clay') return '#1e1f1e';
     return '#070b15';
   }
   if (normalized === 'puck') return '#e4e7ec';
   if (normalized === 'pop') return '#fffbeb';
   if (normalized === 'dot') return '#faf2e0';
   if (normalized === 'broth') return '#ede5da';
+  if (normalized === 'clay') return '#dedede';
   return '#dce9fc';
 }
 
@@ -707,7 +712,7 @@ export function renderFontFamilyPicker(curFont = getFontPreference(), customGoog
         <div class="google-font-status">
           ${
             isGoogleActive
-              ? `✓ 구글 폰트 적용 중: <strong>${escapeAttr(savedGoogleName)}</strong>`
+              ? `<span class="inline-ico-label">${ICONS.check}<span>구글 폰트 적용 중: <strong>${escapeAttr(savedGoogleName)}</strong></span></span>`
               : 'Google Fonts 폰트명(영문 또는 한글 별칭)을 입력해 바로 적용할 수 있습니다.'
           }
         </div>

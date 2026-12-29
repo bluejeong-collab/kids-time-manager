@@ -1,4 +1,5 @@
 import { escapeHtml } from '../utils/format.js';
+import { ICONS } from '../utils/icons.js';
 
 const ROW_H = 46;
 const WEEKDAYS_KO = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'];
@@ -277,11 +278,11 @@ export function createWeeklyCalendarController({
         <div class="wcal-top-bar">
           <div class="wcal-nav-group">
             <button type="button" id="${idPrefix}-prev-btn" class="btn btn-xs btn-outline" data-action="${idPrefix}-shift" data-delta="${state.expanded ? -28 : -7}">
-              ◀ ${state.expanded ? '이전 달' : '이전 주'}
+              ${ICONS.chevronLeft}<span>${state.expanded ? '이전 달' : '이전 주'}</span>
             </button>
             <span id="${idPrefix}-month-title" class="wcal-month-title tabular">${selObj.getUTCFullYear()}년 ${selObj.getUTCMonth() + 1}월</span>
             <button type="button" id="${idPrefix}-next-btn" class="btn btn-xs btn-outline" data-action="${idPrefix}-shift" data-delta="${state.expanded ? 28 : 7}">
-              ${state.expanded ? '다음 달' : '다음 주'} ▶
+              <span>${state.expanded ? '다음 달' : '다음 주'}</span>${ICONS.chevronRight}
             </button>
           </div>
           <div class="wcal-legend">
@@ -394,11 +395,11 @@ export function createWeeklyCalendarController({
     const togLabel = calRoot.querySelector(`#${idPrefix}-toggle-label`);
     if (prevBtn) {
       prevBtn.dataset.delta = String(state.expanded ? -28 : -7);
-      prevBtn.textContent = `◀ ${state.expanded ? '이전 달' : '이전 주'}`;
+      prevBtn.innerHTML = `${ICONS.chevronLeft}<span>${state.expanded ? '이전 달' : '이전 주'}</span>`;
     }
     if (nextBtn) {
       nextBtn.dataset.delta = String(state.expanded ? 28 : 7);
-      nextBtn.textContent = `${state.expanded ? '다음 달' : '다음 주'} ▶`;
+      nextBtn.innerHTML = `<span>${state.expanded ? '다음 달' : '다음 주'}</span>${ICONS.chevronRight}`;
     }
     if (titleEl) {
       titleEl.textContent = `${selObj.getUTCFullYear()}년 ${selObj.getUTCMonth() + 1}월`;

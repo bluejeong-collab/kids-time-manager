@@ -8302,3 +8302,310 @@ br.praise-mobile-only {
   border-style: dotted;
   border-color: var(--dot-led-accent);
 }
+
+/* ==================== COMPACT DUAL-CHILD TOTAL SUMMARY ==================== */
+.praise-child-sum-totals {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 12px 12px;
+}
+
+.praise-child-sum-total-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md, 14px);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.praise-child-sum-total-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.praise-child-sum-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.praise-child-sum-total-val {
+  font-size: 16px;
+  font-weight: 850;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root[data-style='dot'] .praise-child-sum-total-card {
+  border: 1.5px dotted var(--border-strong);
+}
+
+:root[data-style='pop'] .praise-child-sum-total-card {
+  border: 2px solid var(--border);
+}
+
+@media (max-width: 340px) {
+  .praise-child-sum-totals {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ==================== COLLAPSIBLE INSIDE-DOCK ICON LEGEND (REFINED SPRING EASE) ==================== */
+.parent-dock.has-legend-fold {
+  --dock-fold-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  border-radius: 30px;
+  transition:
+    border-radius 0.44s var(--dock-fold-ease),
+    box-shadow 0.36s ease;
+}
+
+.parent-dock.has-legend-fold.is-legend-open {
+  border-radius: 24px;
+}
+
+:root[data-style='pop'] .parent-dock.has-legend-fold,
+:root[data-style='pop'] .parent-dock.has-legend-fold.is-legend-open {
+  border-radius: 16px;
+}
+
+:root[data-style='clay'] .parent-dock.has-legend-fold {
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+}
+
+.dock-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.dock-tabs-track {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(var(--dock-count, 4), minmax(0, 1fr));
+  align-items: center;
+}
+
+:root[data-style='clay'] .parent-dock.has-legend-fold .dock-tabs-track {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto minmax(0, 1fr) minmax(0, 1fr);
+  gap: 2px;
+}
+
+.parent-dock.has-legend-fold .dock-slider {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: calc(100% / var(--dock-count, 4));
+}
+
+.parent-dock.has-legend-fold .dock-btn {
+  min-height: 46px;
+  padding: 4px 2px 5px;
+  transition:
+    color 0.2s ease,
+    background 0.24s ease,
+    border-radius 0.38s var(--dock-fold-ease),
+    min-height 0.38s var(--dock-fold-ease),
+    transform 0.14s ease;
+}
+
+.parent-dock.has-legend-fold.is-legend-open .dock-btn {
+  min-height: 42px;
+}
+
+:root[data-style='clay'] .parent-dock.has-legend-fold.is-legend-open .dock-btn {
+  border-radius: 18px;
+}
+
+.parent-dock.has-legend-fold .dock-label {
+  font-size: 10.5px;
+}
+
+.dock-legend-toggle {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  margin-right: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    transform 0.38s cubic-bezier(0.32, 0.72, 0, 1),
+    background-color 0.24s ease,
+    color 0.22s ease,
+    border-color 0.22s ease,
+    box-shadow 0.26s ease;
+}
+
+.dock-legend-toggle .ui-ico {
+  width: 13px;
+  height: 13px;
+}
+
+.dock-legend-toggle:active {
+  transform: scale(0.88);
+}
+
+.dock-legend-toggle.is-open {
+  transform: rotate(180deg);
+  background: var(--nav-pill);
+  color: var(--ink);
+  border-color: var(--border-strong);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.14);
+}
+
+.dock-legend-toggle.is-open:active {
+  transform: rotate(180deg) scale(0.88);
+}
+
+:root[data-style='clay'] .dock-legend-toggle {
+  border: 1px solid var(--clay-groove);
+  background: var(--surface-subtle);
+}
+
+:root[data-style='clay'] .dock-legend-toggle.is-open {
+  background: var(--nav-pill);
+  box-shadow: 0 2px 6px rgba(42, 44, 40, 0.2), inset 0 1px 0 #ffffff;
+}
+
+:root[data-style='clay'][data-theme='dark'] .dock-legend-toggle.is-open {
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+:root[data-style='dot'] .dock-legend-toggle {
+  border: 1.5px dotted var(--border-strong);
+}
+
+:root[data-style='pop'] .dock-legend-toggle {
+  border: 2px solid var(--border);
+}
+
+/* Silky grid-rows collapse + inner fade/scale + delicate per-item stagger */
+.dock-legend-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-rows 0.3s cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 0.2s ease;
+}
+
+.dock-legend-collapse.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+  transition:
+    grid-template-rows 0.44s cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 0.28s ease 0.04s;
+}
+
+.dock-legend-clip {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.dock-legend-inner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 5px 10px 6px;
+  margin-top: 3px;
+  border-top: var(--divider-style);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow-x: auto;
+  opacity: 0;
+  transform: translateY(-6px) scale(0.985);
+  transition:
+    opacity 0.16s ease,
+    transform 0.24s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.dock-legend-collapse.is-open .dock-legend-inner {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition:
+    opacity 0.3s ease 0.07s,
+    transform 0.42s cubic-bezier(0.32, 0.72, 0, 1) 0.04s;
+}
+
+:root[data-style='dot'] .dock-legend-inner {
+  border-top: 1.5px dotted var(--border-strong);
+}
+
+.praise-dock-lg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  opacity: 0;
+  transform: translateY(4px);
+  transition:
+    opacity 0.14s ease,
+    transform 0.2s ease;
+}
+
+.dock-legend-collapse.is-open .praise-dock-lg-item {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity 0.28s ease calc(0.08s + var(--lg-i, 0) * 0.028s),
+    transform 0.36s cubic-bezier(0.32, 0.72, 0, 1) calc(0.06s + var(--lg-i, 0) * 0.028s);
+}
+
+.praise-dock-lg-item .status-img-ico {
+  width: 13px;
+  height: 13px;
+  filter: none;
+}
+
+@media (max-width: 350px) {
+  .dock-legend-inner {
+    gap: 7px;
+    font-size: 10px;
+  }
+  .parent-dock.has-legend-fold .dock-label {
+    font-size: 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .parent-dock.has-legend-fold,
+  .parent-dock.has-legend-fold .dock-btn,
+  .dock-legend-toggle,
+  .dock-legend-collapse,
+  .dock-legend-inner,
+  .praise-dock-lg-item {
+    transition: none !important;
+  }
+}

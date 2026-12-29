@@ -540,6 +540,34 @@ function computeInitialMoneyTimeStatuses(item, result, actorRole = 'child') {
   return { confirmStatus, moneyStatus, timeStatus };
 }
 
+function findPeriodAchievedCheck({ itemId, cycle, childId, checkDate, excludeCheckId = null }) {
+  if (!itemId || (cycle !== 'weekly' && cycle !== 'monthly')) return null;
+  const wherePeriod = cycle === 'weekly' ? 'week_start = ?' : 'substr(check_date, 1, 7) = ?';
+  const periodVal = cycle === 'weekly' ? getWeekStart(checkDate) : checkDate.slice(0, 7);
+  if (excludeCheckId != null) {
+    return db
+      .prepare(
+        `SELECT id, check_date, result, confirm_status
+         FROM praise_checks
+         WHERE item_id = ? AND child_id = ? AND ${wherePeriod}
+           AND result = 'achieved' AND confirm_status != 'rejected'
+           AND check_date != ? AND id != ?
+         ORDER BY check_date ASC, id ASC LIMIT 1`
+      )
+      .get(itemId, childId, periodVal, checkDate, Number(excludeCheckId));
+  }
+  return db
+    .prepare(
+      `SELECT id, check_date, result, confirm_status
+       FROM praise_checks
+       WHERE item_id = ? AND child_id = ? AND ${wherePeriod}
+         AND result = 'achieved' AND confirm_status != 'rejected'
+         AND check_date != ?
+       ORDER BY check_date ASC, id ASC LIMIT 1`
+    )
+    .get(itemId, childId, periodVal, checkDate);
+}
+
 export function upsertPraiseCheck({
   childId,
   itemId,
@@ -581,6 +609,24 @@ export function upsertPraiseCheck({
   if (existing) {
     if (['requested', 'settled'].includes(existing.money_status) || ['requested', 'applied'].includes(existing.time_status)) {
       throw createPraiseError(409, '이미 정산/시간 요청되었거나 처리 완료된 날짜의 기록은 변경할 수 없습니다.');
+    }
+  }
+
+  if (result === 'achieved' && (item.cycle === 'weekly' || item.cycle === 'monthly')) {
+    const dup = findPeriodAchievedCheck({
+      itemId: item.id,
+      cycle: item.cycle,
+      childId,
+      checkDate: resolvedDate,
+      excludeCheckId: existing?.id ?? null,
+    });
+    if (dup) {
+      const mmdd = `${Number(dup.check_date.slice(5, 7))}/${Number(dup.check_date.slice(8, 10))}`;
+      const periodLbl = item.cycle === 'weekly' ? '이번 주' : '이번 달';
+      throw createPraiseError(
+        409,
+        `${periodLbl}에 이미 달성한 항목입니다 (${mmdd}). 중복 달성할 수 없으며, 수정·취소는 해당 날짜 기록에서 가능합니다.`
+      );
     }
   }
 
@@ -733,6 +779,23 @@ export async function reviewPraiseCheck({ checkId, decision, note = '', actorNam
   const cleanNote = String(note || '').trim();
   if (decision === 'reject' && !cleanNote) {
     throw createPraiseError(400, '반려 사유를 입력해 주세요.');
+  }
+  if (decision === 'approve' && row.result === 'achieved' && row.item_id != null && (row.period_type === 'weekly' || row.period_type === 'monthly')) {
+    const dup = findPeriodAchievedCheck({
+      itemId: row.item_id,
+      cycle: row.period_type,
+      childId: row.child_id,
+      checkDate: row.check_date,
+      excludeCheckId: row.id,
+    });
+    if (dup) {
+      const mmdd = `${Number(dup.check_date.slice(5, 7))}/${Number(dup.check_date.slice(8, 10))}`;
+      const periodLbl = row.period_type === 'weekly' ? '이번 주' : '이번 달';
+      throw createPraiseError(
+        409,
+        `${periodLbl}에 이미 승인/대기 중인 달성 기록(${mmdd})이 있어 중복 승인할 수 없습니다. 기존 기록을 먼저 반려하거나 이 요청을 반려해 주세요.`
+      );
+    }
   }
 
   const nextConfirm = decision === 'approve' ? 'approved' : 'rejected';
@@ -1894,24 +1957,67 @@ export function buildChildPraiseState(childId, dateStr = null, nowMs = Date.now(
   const dayCheckByItem = new Map();
   for (const ck of dayChecks) dayCheckByItem.set(ck.item_id, ck);
 
-  const weekCounts = db
-    .prepare("SELECT item_id, COUNT(*) AS cnt FROM praise_checks WHERE child_id = ? AND week_start = ? AND result = 'achieved' GROUP BY item_id")
+  const weekAchRows = db
+    .prepare(
+      `SELECT id, item_id, check_date, result, confirm_status
+       FROM praise_checks
+       WHERE child_id = ? AND week_start = ? AND result = 'achieved' AND confirm_status != 'rejected'
+       ORDER BY check_date ASC, id ASC`
+    )
     .all(childId, weekStart);
-  const weekCountMap = new Map(weekCounts.map((r) => [r.item_id, r.cnt]));
+  const weekCountMap = new Map();
+  const weekAchByItem = new Map();
+  for (const r of weekAchRows) {
+    weekCountMap.set(r.item_id, (weekCountMap.get(r.item_id) || 0) + 1);
+    if (r.check_date !== selectedDate && !weekAchByItem.has(r.item_id)) {
+      weekAchByItem.set(r.item_id, {
+        id: r.id,
+        check_date: r.check_date,
+        result: r.result,
+        confirm_status: r.confirm_status,
+      });
+    }
+  }
 
-  const monthCounts = db
-    .prepare("SELECT item_id, COUNT(*) AS cnt FROM praise_checks WHERE child_id = ? AND check_date LIKE ? AND result = 'achieved' GROUP BY item_id")
-    .all(childId, `${monthKey}%`);
-  const monthCountMap = new Map(monthCounts.map((r) => [r.item_id, r.cnt]));
+  const monthAchRows = db
+    .prepare(
+      `SELECT id, item_id, check_date, result, confirm_status
+       FROM praise_checks
+       WHERE child_id = ? AND substr(check_date, 1, 7) = ? AND result = 'achieved' AND confirm_status != 'rejected'
+       ORDER BY check_date ASC, id ASC`
+    )
+    .all(childId, monthKey);
+  const monthCountMap = new Map();
+  const monthAchByItem = new Map();
+  for (const r of monthAchRows) {
+    monthCountMap.set(r.item_id, (monthCountMap.get(r.item_id) || 0) + 1);
+    if (r.check_date !== selectedDate && !monthAchByItem.has(r.item_id)) {
+      monthAchByItem.set(r.item_id, {
+        id: r.id,
+        check_date: r.check_date,
+        result: r.result,
+        confirm_status: r.confirm_status,
+      });
+    }
+  }
 
-  const enrichedItems = items.map((it) => ({
-    ...it,
-    requires_parent_confirm: Boolean(it.requires_parent_confirm),
-    is_active: Boolean(it.is_active),
-    today_check: dayCheckByItem.get(it.id) || null,
-    week_achieved_count: weekCountMap.get(it.id) || 0,
-    month_achieved_count: monthCountMap.get(it.id) || 0,
-  }));
+  const enrichedItems = items.map((it) => {
+    const periodCompleted =
+      it.cycle === 'weekly'
+        ? weekAchByItem.get(it.id) || null
+        : it.cycle === 'monthly'
+          ? monthAchByItem.get(it.id) || null
+          : null;
+    return {
+      ...it,
+      requires_parent_confirm: Boolean(it.requires_parent_confirm),
+      is_active: Boolean(it.is_active),
+      today_check: dayCheckByItem.get(it.id) || null,
+      week_achieved_count: weekCountMap.get(it.id) || 0,
+      month_achieved_count: monthCountMap.get(it.id) || 0,
+      period_completed_check: periodCompleted,
+    };
+  });
 
   const eligibleMoney = getEligibleMoneyChecks(childId);
   const moneySummary = summarizeMoneyChecks(eligibleMoney);

@@ -728,4 +728,170 @@ describe('Parent direct praise checks (auto-approve, bonus/penalty toggle, delet
     assert.equal(praiseMod.getPraiseItemById(matches[0].id).is_active, 0);
     assert.equal(praiseMod.getPraiseItemById(unselectedRow.payload.id).is_active, 1);
   });
+
+  test('enforces weekly (1/week) and monthly (1/month) achievement limits, frees quota on reject/delete, and keeps once repeatable', async () => {
+    const wkItem = praiseMod.createPraiseItem(
+      {
+        child_id: jiwoo.id,
+        title: '주간 독서 1권',
+        cycle: 'weekly',
+        bonus_amount: 1000,
+        penalty_amount: 500,
+        start_date: '2026-12-01',
+        requires_parent_confirm: false,
+      },
+      '아빠'
+    );
+    const moItem = praiseMod.createPraiseItem(
+      {
+        child_id: jiwoo.id,
+        title: '월간 대청소',
+        cycle: 'monthly',
+        bonus_amount: 3000,
+        start_date: '2026-12-01',
+        requires_parent_confirm: true,
+      },
+      '아빠'
+    );
+    const onceItem = praiseMod.createPraiseItem(
+      {
+        child_id: jiwoo.id,
+        title: '수시 심부름',
+        cycle: 'once',
+        bonus_amount: 500,
+        start_date: '2026-12-01',
+        requires_parent_confirm: false,
+      },
+      '아빠'
+    );
+
+    // Weekly: miss on Mon allowed, achieve on Tue allowed, duplicate achieve on Wed blocked (409), miss on Thu still allowed
+    praiseMod.upsertPraiseCheck({
+      childId: jiwoo.id,
+      itemId: wkItem.id,
+      checkDate: '2026-12-21', // Mon
+      result: 'missed',
+      actorRole: 'parent',
+      actorName: '아빠',
+    });
+    const tueCk = praiseMod.upsertPraiseCheck({
+      childId: jiwoo.id,
+      itemId: wkItem.id,
+      checkDate: '2026-12-22', // Tue
+      result: 'achieved',
+      actorRole: 'parent',
+      actorName: '아빠',
+    });
+    assert.throws(
+      () =>
+        praiseMod.upsertPraiseCheck({
+          childId: jiwoo.id,
+          itemId: wkItem.id,
+          checkDate: '2026-12-23', // Wed same week
+          result: 'achieved',
+          actorRole: 'child',
+          actorName: jiwoo.name,
+        }),
+      (err) => err.status === 409 && err.message.includes('이번 주')
+    );
+
+    // Child state exposes period_completed_check on Wed for weekly item
+    const wedState = praiseMod.buildChildPraiseState(jiwoo.id, '2026-12-23');
+    const wkEntry = wedState.items.find((it) => it.id === wkItem.id);
+    assert.equal(wkEntry.period_completed_check?.check_date, '2026-12-22');
+
+    // Next week (Mon 2026-12-28) is unlocked
+    const nextWkCk = praiseMod.upsertPraiseCheck({
+      childId: jiwoo.id,
+      itemId: wkItem.id,
+      checkDate: '2026-12-28',
+      result: 'achieved',
+      actorRole: 'parent',
+      actorName: '아빠',
+    });
+    assert.equal(nextWkCk.result, 'achieved');
+
+    // Deleting Tue check unlocks Wed in the same week
+    praiseMod.deletePraiseCheck({ checkId: tueCk.id, actorRole: 'parent', actorName: '아빠' });
+    const wedCk = praiseMod.upsertPraiseCheck({
+      childId: jiwoo.id,
+      itemId: wkItem.id,
+      checkDate: '2026-12-23',
+      result: 'achieved',
+      actorRole: 'parent',
+      actorName: '아빠',
+    });
+    assert.equal(wedCk.check_date, '2026-12-23');
+
+    // Monthly: pending on 12/05 blocks 12/20; rejecting 12/05 unlocks 12/20; next month 01/05 allowed
+    const moCk1 = praiseMod.upsertPraiseCheck({
+      childId: jiwoo.id,
+      itemId: moItem.id,
+      checkDate: '2026-12-05',
+      result: 'achieved',
+      actorRole: 'child',
+      actorName: jiwoo.name,
+    });
+    assert.throws(
+      () =>
+        praiseMod.upsertPraiseCheck({
+          childId: jiwoo.id,
+          itemId: moItem.id,
+          checkDate: '2026-12-20',
+          result: 'achieved',
+          actorRole: 'parent',
+          actorName: '아빠',
+        }),
+      (err) => err.status === 409 && err.message.includes('이번 달')
+    );
+    await praiseMod.reviewPraiseCheck({
+      checkId: moCk1.id,
+      decision: 'reject',
+      note: '정리 덜 됨',
+      actorName: '아빠',
+    });
+    const moCk2 = praiseMod.upsertPraiseCheck({
+      childId: jiwoo.id,
+      itemId: moItem.id,
+      checkDate: '2026-12-20',
+      result: 'achieved',
+      actorRole: 'parent',
+      actorName: '아빠',
+    });
+    assert.equal(moCk2.result, 'achieved');
+    const moNextCk = praiseMod.upsertPraiseCheck({
+      childId: jiwoo.id,
+      itemId: moItem.id,
+      checkDate: '2027-01-05',
+      result: 'achieved',
+      actorRole: 'parent',
+      actorName: '아빠',
+    });
+    assert.equal(moNextCk.check_date, '2027-01-05');
+
+    // Once (수시) stays repeatable across different days
+    const o1 = praiseMod.upsertPraiseCheck({
+      childId: jiwoo.id,
+      itemId: onceItem.id,
+      checkDate: '2026-12-22',
+      result: 'achieved',
+      actorRole: 'parent',
+      actorName: '아빠',
+    });
+    const o2 = praiseMod.upsertPraiseCheck({
+      childId: jiwoo.id,
+      itemId: onceItem.id,
+      checkDate: '2026-12-23',
+      result: 'achieved',
+      actorRole: 'parent',
+      actorName: '아빠',
+    });
+    assert.notEqual(o1.id, o2.id);
+
+    // Parent summary card renders compact dual-child totals without per-child tabs
+    const parentPraiseJs = fs.readFileSync(path.join(process.cwd(), 'src', 'views', 'parentPraiseView.js'), 'utf8');
+    assert.ok(parentPraiseJs.includes('praise-child-sum-totals'));
+    assert.ok(parentPraiseJs.includes('praise-child-sum-total-card'));
+    assert.ok(!parentPraiseJs.includes("actionName: 'pp-sum-child'"));
+  });
 });

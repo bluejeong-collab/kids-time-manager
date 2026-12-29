@@ -2328,20 +2328,22 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.ok(appCss.includes(":root[data-font='google']"));
     assert.ok(appCss.includes('.records-card-foot'));
     assert.ok(appCss.includes('.praise-ledger-head'));
+    assert.ok(appCss.includes('.dock-legend-collapse'));
     assert.ok(appCss.includes('padding: 13px 16px;'));
     assert.ok(appCss.includes('touch-action: manipulation;'));
 
     assert.ok(parentViewJs.includes('우리 아이 약속 수첩 (부모)'));
     assert.ok(parentViewJs.includes('/api/parent/records/calendar'));
     assert.ok(parentViewJs.includes('지난주 총 사용'));
+    assert.ok(parentViewJs.includes('toggle-praise-legend'));
 
     const versionJson = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'version.json'), 'utf8'));
     const pkgJson = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'));
     const releaseParts = String(versionJson.version || '').replace(/^v/, '').split('.');
     const assetVer = Number(versionJson.asset_version);
     assert.ok(releaseParts.length >= 1 && releaseParts.every((p) => /^\d+$/.test(p)));
-    assert.ok(Number.isInteger(assetVer) && assetVer >= 32);
-    assert.equal(versionJson.version, 'v1.3');
+    assert.ok(Number.isInteger(assetVer) && assetVer >= 33);
+    assert.equal(versionJson.version, 'v1.4');
     const expectedPkg = [releaseParts[0], releaseParts[1] || '0', releaseParts[2] || '0'].join('.');
     assert.equal(pkgJson.version, expectedPkg);
     assert.ok(appCss.includes('color-scheme: dark;'));

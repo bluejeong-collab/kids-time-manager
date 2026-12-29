@@ -58,7 +58,7 @@ import {
   renderBrothHeaderMiniPill,
   updateBrothLiveDom,
 } from '../utils/brothTimer.js';
-import { ICONS } from '../utils/icons.js';
+import { ICONS, STATUS_ICONS } from '../utils/icons.js';
 import { createParentPraiseController } from './parentPraiseView.js';
 import { createWeeklyCalendarController, parseYmdUtc } from './weeklyCalendar.js';
 
@@ -73,6 +73,7 @@ export function mountParentView(root) {
     serverOffsetMs: 0,
     sseConnected: false,
     appMode: 'timer', // 'timer' | 'praise'
+    praiseLegendOpen: localStorage.getItem('ktm_praise_legend_open') === '1',
     prevModeIdx: 0,
     timerTab: 'overview', // 'overview' | 'records' | 'notifications' | 'settings'
     notifPaged: null,
@@ -2658,37 +2659,81 @@ export function mountParentView(root) {
     `;
 
     const pSub = praiseCtrl.state.subTab;
+    const dockLegendMap = {
+      inbox: [
+        ['achieved', '달성'],
+        ['missed', '미달성'],
+        ['approved', '승인'],
+        ['pending', '대기'],
+        ['rejected', '반려'],
+      ],
+      items: [
+        ['achieved', '칭찬'],
+        ['missed', '벌금'],
+      ],
+      history: [
+        ['achieved', '달성'],
+        ['missed', '미달성'],
+        ['approved', '승인'],
+        ['pending', '대기'],
+        ['rejected', '반려'],
+      ],
+      allowance: [
+        ['requested', '요청'],
+        ['settled', '완료'],
+        ['rejected', '반려'],
+      ],
+    };
+    const dockLegendItemsHtml = (dockLegendMap[pSub] || dockLegendMap.history)
+      .map(
+        ([k, lbl], idx) =>
+          `<span class="praise-dock-lg-item" style="--lg-i:${idx};">${STATUS_ICONS[k] || ''}<span>${escapeHtml(lbl)}</span></span>`
+      )
+      .join('');
+    const legendOpen = Boolean(ui.praiseLegendOpen);
     const praiseDockHtml = `
-      <nav class="parent-dock" role="tablist" aria-label="칭찬·용돈 주요 메뉴" style="--dock-count: 4;">
-        <div class="dock-slider" style="transform: translateX(${nextTabIdx * 100}%);"></div>
-        <button type="button" role="tab" aria-selected="${pSub === 'inbox' ? 'true' : 'false'}" class="dock-btn ${pSub === 'inbox' ? 'active' : ''}" data-action="switch-praise-dock" data-tab="inbox">
-          <span class="dock-ico">
-            ${ICONS.shieldCheck}
-            ${
-              pendingPraiseTotal > 0
-                ? `<span class="dock-badge tabular" aria-label="대기 요청 ${pendingPraiseTotal}건">${pendingPraiseTotal}</span>`
-                : ''
-            }
-          </span>
-          <span class="dock-label">승인·체크</span>
-          <span class="dock-indicator" aria-hidden="true"></span>
-        </button>
-        <button type="button" role="tab" aria-selected="${pSub === 'items' ? 'true' : 'false'}" class="dock-btn ${pSub === 'items' ? 'active' : ''}" data-action="switch-praise-dock" data-tab="items">
-          <span class="dock-ico">${ICONS.table}</span>
-          <span class="dock-label">항목·엑셀</span>
-          <span class="dock-indicator" aria-hidden="true"></span>
-        </button>
-        <button type="button" class="dock-center-fab" data-action="clay-dock-quick-check" title="오늘 직접 체크" aria-label="오늘 직접 체크">${ICONS.plus}</button>
-        <button type="button" role="tab" aria-selected="${pSub === 'history' ? 'true' : 'false'}" class="dock-btn ${pSub === 'history' ? 'active' : ''}" data-action="switch-praise-dock" data-tab="history">
-          <span class="dock-ico">${ICONS.calendar}</span>
-          <span class="dock-label">조회·이력</span>
-          <span class="dock-indicator" aria-hidden="true"></span>
-        </button>
-        <button type="button" role="tab" aria-selected="${pSub === 'allowance' ? 'true' : 'false'}" class="dock-btn ${pSub === 'allowance' ? 'active' : ''}" data-action="switch-praise-dock" data-tab="allowance">
-          <span class="dock-ico">${ICONS.wallet}</span>
-          <span class="dock-label">용돈·지출</span>
-          <span class="dock-indicator" aria-hidden="true"></span>
-        </button>
+      <nav class="parent-dock praise-dock has-legend-fold ${legendOpen ? 'is-legend-open' : ''}" role="tablist" aria-label="칭찬·용돈 주요 메뉴" style="--dock-count: 4;">
+        <div class="dock-row">
+          <div class="dock-tabs-track">
+            <div class="dock-slider" style="transform: translateX(${nextTabIdx * 100}%);"></div>
+            <button type="button" role="tab" aria-selected="${pSub === 'inbox' ? 'true' : 'false'}" class="dock-btn ${pSub === 'inbox' ? 'active' : ''}" data-action="switch-praise-dock" data-tab="inbox">
+              <span class="dock-ico">
+                ${ICONS.shieldCheck}
+                ${
+                  pendingPraiseTotal > 0
+                    ? `<span class="dock-badge tabular" aria-label="대기 요청 ${pendingPraiseTotal}건">${pendingPraiseTotal}</span>`
+                    : ''
+                }
+              </span>
+              <span class="dock-label">승인·체크</span>
+              <span class="dock-indicator" aria-hidden="true"></span>
+            </button>
+            <button type="button" role="tab" aria-selected="${pSub === 'items' ? 'true' : 'false'}" class="dock-btn ${pSub === 'items' ? 'active' : ''}" data-action="switch-praise-dock" data-tab="items">
+              <span class="dock-ico">${ICONS.table}</span>
+              <span class="dock-label">항목·엑셀</span>
+              <span class="dock-indicator" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="dock-center-fab" data-action="clay-dock-quick-check" title="오늘 직접 체크" aria-label="오늘 직접 체크">${ICONS.plus}</button>
+            <button type="button" role="tab" aria-selected="${pSub === 'history' ? 'true' : 'false'}" class="dock-btn ${pSub === 'history' ? 'active' : ''}" data-action="switch-praise-dock" data-tab="history">
+              <span class="dock-ico">${ICONS.calendar}</span>
+              <span class="dock-label">조회·이력</span>
+              <span class="dock-indicator" aria-hidden="true"></span>
+            </button>
+            <button type="button" role="tab" aria-selected="${pSub === 'allowance' ? 'true' : 'false'}" class="dock-btn ${pSub === 'allowance' ? 'active' : ''}" data-action="switch-praise-dock" data-tab="allowance">
+              <span class="dock-ico">${ICONS.wallet}</span>
+              <span class="dock-label">용돈·지출</span>
+              <span class="dock-indicator" aria-hidden="true"></span>
+            </button>
+          </div>
+          <button type="button" class="dock-legend-toggle ${legendOpen ? 'is-open' : ''}" data-action="toggle-praise-legend" aria-expanded="${legendOpen ? 'true' : 'false'}" aria-controls="dock-legend-collapse" title="아이콘 설명 펼치기/접기" aria-label="아이콘 설명 펼치기/접기">${ICONS.chevronUp}</button>
+        </div>
+        <div class="dock-legend-collapse ${legendOpen ? 'is-open' : ''}" id="dock-legend-collapse" aria-hidden="${legendOpen ? 'false' : 'true'}">
+          <div class="dock-legend-clip">
+            <div class="dock-legend-inner" role="note" aria-label="아이콘 범례">
+              ${dockLegendItemsHtml}
+            </div>
+          </div>
+        </div>
       </nav>
     `;
 
@@ -3047,6 +3092,24 @@ export function mountParentView(root) {
       ui.animateSection = true;
       ui.appMode = 'praise';
       await praiseCtrl.navigateTo({ tab: 'inbox', date: getTodayKstDateStr() });
+      return;
+    }
+
+    if (action === 'toggle-praise-legend') {
+      ui.praiseLegendOpen = !ui.praiseLegendOpen;
+      try {
+        localStorage.setItem('ktm_praise_legend_open', ui.praiseLegendOpen ? '1' : '0');
+      } catch {}
+      const dock = root.querySelector('.parent-dock.has-legend-fold');
+      const collapse = root.querySelector('#dock-legend-collapse');
+      const open = Boolean(ui.praiseLegendOpen);
+      if (dock) dock.classList.toggle('is-legend-open', open);
+      if (collapse) {
+        collapse.classList.toggle('is-open', open);
+        collapse.setAttribute('aria-hidden', open ? 'false' : 'true');
+      }
+      btn.classList.toggle('is-open', open);
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
       return;
     }
 

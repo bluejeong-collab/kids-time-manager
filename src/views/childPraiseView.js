@@ -109,19 +109,24 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                     (ck &&
                       (['requested', 'settled'].includes(ck.money_status) ||
                         ['requested', 'applied'].includes(ck.time_status)));
-                  const cardStateClass = isAch ? 'is-achieved' : isMiss ? 'is-missed' : '';
+                  const periodDone = it.period_completed_check || null;
+                  const periodDoneLabel = periodDone
+                    ? `${it.cycle === 'weekly' ? '이번 주' : '이번 달'} 완료 (${Number(periodDone.check_date.slice(5, 7))}/${Number(periodDone.check_date.slice(8, 10))})`
+                    : '';
+                  const achieveLocked = locked || Boolean(periodDone);
+                  const cardStateClass = isAch || periodDone ? 'is-achieved' : isMiss ? 'is-missed' : '';
                   const extraCnt =
                     it.cycle === 'weekly'
-                      ? `이번 주 ${it.week_achieved_count || 0}회`
+                      ? periodDoneLabel || '주 1회'
                       : it.cycle === 'monthly'
-                        ? `이번 달 ${it.month_achieved_count || 0}회`
+                        ? periodDoneLabel || '월 1회'
                         : '';
                   return `
                     <article class="card praise-item-card ${cardStateClass}">
                       <div class="praise-item-head">
                         <div class="praise-item-meta">
                           <span class="praise-pill is-muted">${escapeHtml(CYCLE_LABELS[it.cycle] || it.cycle)}</span>
-                          ${extraCnt ? `<span class="helper-text tabular">${escapeHtml(extraCnt)}</span>` : ''}
+                          ${extraCnt ? `<span class="helper-text tabular ${periodDone ? 'praise-pos' : ''}" style="${periodDone ? 'font-weight:700;' : ''}">${escapeHtml(extraCnt)}</span>` : ''}
                         </div>
                         <div class="praise-item-title">${escapeHtml(it.title)}</div>
                         ${it.description ? `<p class="helper-text" style="margin-top:2px;">${escapeHtml(it.description)}</p>` : ''}
@@ -133,8 +138,8 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                         <div class="praise-check-row">
                           ${
                             hasBonus
-                              ? `<button type="button" class="btn praise-achieve-btn ${isAch ? 'is-done' : 'btn-primary'}" data-action="cp-check" data-item-id="${it.id}" data-check-id="${ck?.id || ''}" data-result="achieved" ${locked ? 'disabled' : ''}>
-                                   ${STATUS_ICONS.achieved}<span>${isAch ? '달성 완료!' : '달성 체크'}</span>
+                              ? `<button type="button" class="btn praise-achieve-btn ${isAch || periodDone ? 'is-done' : 'btn-primary'}" data-action="cp-check" data-item-id="${it.id}" data-check-id="${ck?.id || ''}" data-result="achieved" ${achieveLocked ? 'disabled' : ''}>
+                                   ${STATUS_ICONS.achieved}<span>${periodDone ? `${it.cycle === 'weekly' ? '이번 주' : '이번 달'} 완료` : isAch ? '달성 완료!' : '달성 체크'}</span>
                                  </button>`
                               : ''
                           }
@@ -550,12 +555,12 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
               </div>
               <div class="praise-grid-2">
                 <div class="praise-field">
-                  <label class="praise-label" for="cp-req-cycle">주기 (일별 체크)</label>
+                  <label class="praise-label" for="cp-req-cycle">주기</label>
                   <select id="cp-req-cycle" class="input" data-cp-req-input="cycle">
-                    <option value="daily" ${r.cycle === 'daily' ? 'selected' : ''}>일간</option>
-                    <option value="weekly" ${r.cycle === 'weekly' ? 'selected' : ''}>주간(일별)</option>
-                    <option value="monthly" ${r.cycle === 'monthly' ? 'selected' : ''}>월간(일별)</option>
-                    <option value="once" ${r.cycle === 'once' ? 'selected' : ''}>수시</option>
+                    <option value="daily" ${r.cycle === 'daily' ? 'selected' : ''}>일간 (매일)</option>
+                    <option value="weekly" ${r.cycle === 'weekly' ? 'selected' : ''}>주간 (주 1회)</option>
+                    <option value="monthly" ${r.cycle === 'monthly' ? 'selected' : ''}>월간 (월 1회)</option>
+                    <option value="once" ${r.cycle === 'once' ? 'selected' : ''}>수시 (자유 체크)</option>
                   </select>
                 </div>
                 <div class="praise-field">

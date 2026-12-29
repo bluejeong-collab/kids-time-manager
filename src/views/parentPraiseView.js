@@ -284,7 +284,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           const desc = String(r.item_description || '').trim();
           const valText = formatCheckAmountTime(r);
           return `
-            <div class="rec-day-row praise-parent-day-row ${r.confirm_status === 'pending' ? 'is-pending' : r.result === 'achieved' && r.confirm_status !== 'rejected' ? 'is-achieved' : r.result === 'missed' && r.confirm_status !== 'rejected' ? 'is-missed' : ''}">
+            <div class="rec-day-row praise-parent-day-row praise-hist-row ${r.confirm_status === 'pending' ? 'is-pending' : r.result === 'achieved' && r.confirm_status !== 'rejected' ? 'is-achieved' : r.result === 'missed' && r.confirm_status !== 'rejected' ? 'is-missed' : ''}">
               <div class="praise-parent-day-main">
                 <div class="praise-parent-day-title">
                   <strong>${escapeHtml(r.snapshot_title)}</strong>
@@ -1338,6 +1338,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
   }
 
   function renderAudit() {
+    const children = getChildren();
     return `
       <div class="praise-stack">
         <div class="card praise-toolbar">
@@ -1363,7 +1364,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                   <th class="nowrap">요청자 → 처리자</th>
                   <th class="nowrap">출처</th>
                   <th class="nowrap">대상 / 동작</th>
-                  <th>변경 내용 (Diff) / 사유</th>
+                  <th>변경 내용 / 사유</th>
                 </tr>
               </thead>
               <tbody>
@@ -1378,8 +1379,8 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                               <td class="nowrap"><span class="muted">${escapeHtml(l.requested_by_name || '-')}</span> → <strong>${escapeHtml(l.actor_name || '-')}</strong></td>
                               <td class="nowrap"><span class="praise-pill is-muted">${escapeHtml(SOURCE_LABELS[l.source] || l.source)}</span></td>
                               <td class="nowrap"><strong>${escapeHtml(ENTITY_LABELS[l.entity_type] || l.entity_type)}</strong> · ${escapeHtml(ACTION_LABELS[l.action] || l.action)}</td>
-                              <td>
-                                <div class="praise-diff-wrap">${renderDiffSummary(l.diff_json)}</div>
+                              <td class="praise-audit-diff-cell">
+                                <div class="praise-diff-wrap">${renderDiffSummary(l.diff_json, { children })}</div>
                                 ${l.reason ? `<div class="helper-text" style="margin-top:2px;">사유: ${escapeHtml(l.reason)}</div>` : ''}
                               </td>
                             </tr>
@@ -1606,7 +1607,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                                   : r.mode === 'archive'
                                     ? `<div class="helper-text">${isArchChecked ? '업로드한 엑셀에서 삭제됨 → 보관(비활성화) 예정' : '보관하지 않고 활성 상태 유지'}</div>`
                                     : r.mode === 'update'
-                                      ? `<div class="praise-diff-wrap">${renderDiffSummary(r.diffs)}</div>${r.match_note ? `<div class="helper-text" style="margin-top:3px;">${escapeHtml(r.match_note)}</div>` : ''}`
+                                      ? `<div class="praise-diff-wrap">${renderDiffSummary(r.diffs, { children })}</div>${r.match_note ? `<div class="helper-text" style="margin-top:3px;">${escapeHtml(r.match_note)}</div>` : ''}`
                                       : r.mode === 'create'
                                         ? `<div class="helper-text">신규 등록 예정 · 시작일 <strong class="tabular">${escapeHtml(startStr)}</strong>${r.payload?.end_date ? ` ~ ${escapeHtml(r.payload.end_date)}` : ' (상시)'}</div>${isFutureStart ? `<div class="praise-warn-box" style="margin-top:4px;">시작일이 오늘 이후(${escapeHtml(startStr)})입니다. 연도를 잘못 입력하지 않았는지 확인해 주세요.</div>` : ''}`
                                         : `<span class="helper-text">${r.match_note ? escapeHtml(r.match_note) : '변경 없음'}</span>`

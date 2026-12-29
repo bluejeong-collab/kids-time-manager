@@ -5237,12 +5237,19 @@ body.is-overtime-screen .dock-btn.active {
 }
 .praise-diff-chip {
   display: inline-flex;
-  padding: 2px 7px;
+  align-items: center;
+  padding: 2px 8px;
   border-radius: 6px;
   font-size: 11.5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: inherit;
+  line-height: 1.35;
+  word-break: keep-all;
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.praise-audit-diff-cell {
+  min-width: 190px;
 }
 
 /* Modals shared by praise views (matching existing .modal-card style) */
@@ -6709,6 +6716,18 @@ body.is-overtime-screen .app-version-pill {
     align-items: center;
     justify-content: space-between;
   }
+}
+
+.praise-parent-day-row.praise-hist-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.praise-parent-day-row.praise-hist-row .praise-parent-day-actions {
+  flex-wrap: nowrap;
+  justify-content: flex-end;
 }
 
 .praise-parent-day-row.is-achieved {

@@ -6782,6 +6782,38 @@ body.is-overtime-screen .app-version-pill {
   border: 1px solid var(--border);
 }
 
+.praise-inline-del {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--ink-secondary);
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
+}
+
+.praise-inline-del:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+}
+
+.praise-inline-del:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.praise-inline-del:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .praise-desktop-only {
   display: none;
 }
@@ -8232,6 +8264,7 @@ br.praise-mobile-only {
 :root[data-style='dot'] .praise-ico-tag,
 :root[data-style='dot'] .praise-ico-count,
 :root[data-style='dot'] .praise-cancel-mini,
+:root[data-style='dot'] .praise-inline-del,
 :root[data-style='dot'] .praise-item-card,
 :root[data-style='dot'] .praise-inbox-card,
 :root[data-style='dot'] .praise-sub-card,
@@ -8296,6 +8329,7 @@ br.praise-mobile-only {
 :root[data-style='dot'] .praise-ico-tag,
 :root[data-style='dot'] .praise-ico-count,
 :root[data-style='dot'] .praise-cancel-mini,
+:root[data-style='dot'] .praise-inline-del,
 :root[data-style='dot'] .praise-item-card,
 :root[data-style='dot'] .praise-inbox-card,
 :root[data-style='dot'] .praise-sub-card,

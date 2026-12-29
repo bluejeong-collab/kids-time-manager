@@ -60,6 +60,7 @@ import {
 } from '../utils/brothTimer.js';
 import { ICONS, STATUS_ICONS } from '../utils/icons.js';
 import { createParentPraiseController } from './parentPraiseView.js';
+import { formatRemindIntervalLabel } from './praiseUtils.js';
 import { createWeeklyCalendarController, parseYmdUtc } from './weeklyCalendar.js';
 
 export function mountParentView(root) {
@@ -1823,6 +1824,66 @@ export function mountParentView(root) {
             </div>
           </div>
 
+          <div class="settings-kv-stack">
+            ${(() => {
+              const remindEnabled = settings.praise_remind_enabled !== false;
+              const remindInterval = Number(settings.praise_remind_interval_minutes || 120);
+              const quietStart = settings.praise_remind_quiet_start || '22:00';
+              const quietEnd = settings.praise_remind_quiet_end || '08:00';
+              const pendingTotal = Number(ui.overview?.praise_pending_summary?.total || 0);
+              return `
+                <div class="flex-between" style="margin-bottom:6px; gap:8px;">
+                  <strong style="font-size:14px; display:flex; align-items:center; gap:6px;">${ICONS.bell}<span>승인 대기 주기적 리마인드</span></strong>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked="${remindEnabled ? 'true' : 'false'}"
+                    aria-label="승인 대기 주기적 리마인드"
+                    class="rb-switch"
+                    data-action="toggle-praise-remind"
+                    data-next="${remindEnabled ? '0' : '1'}"
+                  ></button>
+                </div>
+                <p class="helper-text" style="margin:0 0 8px;">
+                  ${
+                    remindEnabled
+                      ? `미처리 ${pendingTotal}건이 남아있으면 ${escapeHtml(formatRemindIntervalLabel(remindInterval))} 요약 알림 발송 (방해금지 ${escapeHtml(quietStart)}~${escapeHtml(quietEnd)} KST)`
+                      : '꺼짐 상태 — 자녀가 처음 요청할 때만 1회 알림이 발송됩니다.'
+                  }
+                </p>
+                <div class="chip-row" style="margin-bottom:8px;">
+                  ${[
+                    [30, '30분'],
+                    [60, '1시간'],
+                    [120, '2시간 (기본)'],
+                    [180, '3시간'],
+                    [360, '6시간'],
+                  ]
+                    .map(
+                      ([v, lbl]) => `
+                    <button type="button" class="chip ${remindInterval === v ? 'active' : ''}" data-action="pick-praise-remind-interval" data-val="${v}" ${remindEnabled ? '' : 'disabled'}>
+                      ${lbl}
+                    </button>
+                  `
+                    )
+                    .join('')}
+                </div>
+                <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:8px;">
+                  <input type="number" id="praise-remind-interval-input" class="input tabular" min="15" max="1440" value="${remindInterval}" style="max-width:100px;" ${remindEnabled ? '' : 'disabled'} />
+                  <span class="helper-text" style="margin:0;">분마다 요약 알림</span>
+                </div>
+                <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+                  <span class="helper-text" style="margin:0; font-weight:600;">방해금지</span>
+                  <input type="time" id="praise-remind-quiet-start" class="input tabular" value="${escapeHtml(quietStart)}" style="max-width:128px;" ${remindEnabled ? '' : 'disabled'} />
+                  <span class="helper-text" style="margin:0;">~</span>
+                  <input type="time" id="praise-remind-quiet-end" class="input tabular" value="${escapeHtml(quietEnd)}" style="max-width:128px;" ${remindEnabled ? '' : 'disabled'} />
+                  <span class="helper-text" style="margin:0;">(KST)</span>
+                  <button type="button" class="btn btn-xs btn-primary" style="margin-left:auto;" data-action="save-praise-remind" ${remindEnabled ? '' : 'disabled'}>저장</button>
+                </div>
+              `;
+            })()}
+          </div>
+
           <div class="settings-kv-row" style="background:var(--surface-subtle);">
             <strong style="font-size:13.5px; display:flex; align-items:center; gap:6px;">
               <span>연결된 웹 푸시 브라우저 (${push_devices.length}대)</span>
@@ -2996,6 +3057,11 @@ export function mountParentView(root) {
       root.querySelectorAll('[data-action="pick-overtime-interval"]').forEach((c) => {
         c.classList.toggle('active', parsed >= 1 && Number(c.dataset.val) === parsed);
       });
+    } else if (id === 'praise-remind-interval-input') {
+      const parsed = Math.floor(Number(e.target.value) || 0);
+      root.querySelectorAll('[data-action="pick-praise-remind-interval"]').forEach((c) => {
+        c.classList.toggle('active', parsed >= 15 && Number(c.dataset.val) === parsed);
+      });
     } else if (e.target.matches('[data-accent-input]')) {
       const applied = applyButtonTheme(e.target.value);
       updateAccentPickerDom(root, applied);
@@ -3681,6 +3747,51 @@ export function mountParentView(root) {
         ui.overview = res.overview;
         showToast(`초과 경고 간격을 ${val}분으로 저장했습니다.`);
         render();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    if (action === 'toggle-praise-remind') {
+      const nextEnabled = btn.dataset.next === '1';
+      try {
+        await apiFetch('/api/parent/praise/reminder-settings', {
+          method: 'PUT',
+          body: { praise_remind_enabled: nextEnabled },
+        });
+        await loadOverview();
+        showToast(nextEnabled ? '승인 대기 반복 알람을 켰습니다.' : '승인 대기 반복 알람을 껐습니다.');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    if (action === 'pick-praise-remind-interval') {
+      const inp = root.querySelector('#praise-remind-interval-input');
+      if (inp) inp.value = btn.dataset.val;
+      root.querySelectorAll('[data-action="pick-praise-remind-interval"]').forEach((c) => {
+        c.classList.toggle('active', c.dataset.val === btn.dataset.val);
+      });
+      return;
+    }
+
+    if (action === 'save-praise-remind') {
+      const interval = Math.floor(Number(root.querySelector('#praise-remind-interval-input')?.value));
+      const quietStart = String(root.querySelector('#praise-remind-quiet-start')?.value || '').trim();
+      const quietEnd = String(root.querySelector('#praise-remind-quiet-end')?.value || '').trim();
+      try {
+        await apiFetch('/api/parent/praise/reminder-settings', {
+          method: 'PUT',
+          body: {
+            praise_remind_interval_minutes: interval,
+            praise_remind_quiet_start: quietStart,
+            praise_remind_quiet_end: quietEnd,
+          },
+        });
+        await loadOverview();
+        showToast(`승인 대기 리마인드(${formatRemindIntervalLabel(interval)}, 방해금지 ${quietStart}~${quietEnd})를 저장했습니다.`);
       } catch (err) {
         showToast(err.message, true);
       }

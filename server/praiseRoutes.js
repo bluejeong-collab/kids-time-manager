@@ -12,6 +12,7 @@ import {
   reviewItemRequest,
   createMoneySettlementRequest,
   reviewMoneySettlement,
+  executeParentSettlement,
   createTimeRequest,
   reviewTimeRequest,
   createAllowanceRule,
@@ -441,6 +442,17 @@ export async function handleParentPraiseRoute({
       return sendJson(res, 200, { ok: true, ...result, pending_summary: getPraisePendingSummary() });
     }
 
+    if (method === 'POST' && pathname === '/api/parent/praise/settlements/execute') {
+      const body = await readJsonBody(req);
+      const result = await executeParentSettlement({
+        childId: Number(body.child_id),
+        actorName: session.actor,
+        settleNow: Boolean(body.settle_now),
+      });
+      broadcastUpdate(result.child_id);
+      return sendJson(res, 200, { ok: true, ...result, pending_summary: getPraisePendingSummary() });
+    }
+
     const settleReviewMatch = pathname.match(/^\/api\/parent\/praise\/settlements\/(\d+)\/review$/);
     if (method === 'POST' && settleReviewMatch) {
       const body = await readJsonBody(req);
@@ -448,6 +460,7 @@ export async function handleParentPraiseRoute({
         settlementId: Number(settleReviewMatch[1]),
         decision: body.decision,
         rejectionReason: body.rejection_reason || body.reason || '',
+        settlePendingRegular: Boolean(body.settle_pending_regular),
         actorName: session.actor,
       });
       broadcastUpdate(result.settlement.child_id);

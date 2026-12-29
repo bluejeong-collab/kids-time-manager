@@ -3,10 +3,17 @@ import { STATUS_ICONS } from '../utils/icons.js';
 
 export const CYCLE_LABELS = {
   daily: '일간',
-  weekly: '주간(일별)',
-  monthly: '월간(일별)',
+  weekly: '주간(1회)',
+  monthly: '월간(1회)',
   once: '수시',
 };
+
+export function formatCycleLabel(cycle, targetCount = 1) {
+  const t = Math.max(1, Number(targetCount || 1));
+  if (cycle === 'weekly') return t > 1 ? `주 ${t}회` : '주간(1회)';
+  if (cycle === 'monthly') return t > 1 ? `월 ${t}회` : '월간(1회)';
+  return CYCLE_LABELS[cycle] || String(cycle || '');
+}
 
 export const ENTRY_TYPE_LABELS = {
   regular: '정기',
@@ -200,9 +207,11 @@ export const DIFF_FIELD_LABELS = {
   proposed_bonus_minutes: '제안 보너스시간',
   proposed_penalty_minutes: '제안 차감시간',
   proposed_cycle: '제안 주기',
+  proposed_target_count: '제안 목표횟수',
   proposed_start_date: '제안 시작일',
   proposed_end_date: '제안 종료일',
   cycle: '주기',
+  target_count: '목표횟수',
   period_type: '주기',
   check_date: '날짜',
   start_date: '적용시작일',
@@ -287,7 +296,9 @@ const DIFF_FIELD_PRIORITY = [
   'entry_date',
   'period_type',
   'cycle',
+  'target_count',
   'proposed_cycle',
+  'proposed_target_count',
   'amount',
   'net_amount',
   'bonus_amount',
@@ -348,6 +359,10 @@ function formatDiffValue(field, raw, children = []) {
   if (field.endsWith('_minutes')) {
     const n = Number(raw);
     return Number.isFinite(n) ? `${n.toLocaleString('ko-KR')}분` : str;
+  }
+  if (field === 'target_count' || field === 'proposed_target_count') {
+    const n = Number(raw);
+    return Number.isFinite(n) ? `${n}회` : str;
   }
   if (field === 'item_count') {
     const n = Number(raw);

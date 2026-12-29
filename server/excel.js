@@ -38,6 +38,50 @@ const CYCLE_EN_TO_KO = {
   once: '수시',
 };
 
+function parseCycleAndTarget(cycleRaw, targetRaw, existing = null) {
+  const cStr = String(cycleRaw || '').trim();
+  const tStr = String(targetRaw || '').trim();
+  let cycle = null;
+  let embeddedCount = null;
+  if (!cStr) {
+    cycle = existing?.cycle || 'daily';
+  } else if (CYCLE_KO_TO_EN[cStr]) {
+    cycle = CYCLE_KO_TO_EN[cStr];
+  } else {
+    const wkM = cStr.match(/^(주간|주|weekly)\s*[\(\[]?\s*(?:주\s*)?(\d+)\s*회?\s*[\)\]]?$/i);
+    const moM = cStr.match(/^(월간|월|monthly)\s*[\(\[]?\s*(?:월\s*)?(\d+)\s*회?\s*[\)\]]?$/i);
+    if (wkM) {
+      cycle = 'weekly';
+      embeddedCount = Number(wkM[2]);
+    } else if (moM) {
+      cycle = 'monthly';
+      embeddedCount = Number(moM[2]);
+    }
+  }
+  if (!cycle) return { cycle: null, target_count: 1, error: `유효하지 않은 주기("${cStr}")` };
+  if (cycle !== 'weekly' && cycle !== 'monthly') {
+    return { cycle, target_count: 1, error: null };
+  }
+  const max = cycle === 'weekly' ? 7 : 31;
+  let count = 1;
+  if (tStr) {
+    const cleaned = tStr.replace(/회$/g, '').trim();
+    const n = Number(cleaned);
+    if (!Number.isInteger(n) || n < 1 || n > max) {
+      return { cycle, target_count: 1, error: `유효하지 않은 목표횟수("${tStr}") — ${cycle === 'weekly' ? '주간 1~7' : '월간 1~31'}` };
+    }
+    count = n;
+  } else if (embeddedCount != null) {
+    if (!Number.isInteger(embeddedCount) || embeddedCount < 1 || embeddedCount > max) {
+      return { cycle, target_count: 1, error: `유효하지 않은 목표횟수("${cStr}") — ${cycle === 'weekly' ? '주간 1~7' : '월간 1~31'}` };
+    }
+    count = embeddedCount;
+  } else if (existing && existing.cycle === cycle) {
+    count = Math.max(1, Number(existing.target_count || 1));
+  }
+  return { cycle, target_count: count, error: null };
+}
+
 const COLUMNS = [
   { header: '항목ID', key: 'id', width: 10 },
   { header: '대상자녀', key: 'target', width: 14 },
@@ -49,6 +93,7 @@ const COLUMNS = [
   { header: '벌금금액(원)', key: 'penalty_amount', width: 15 },
   { header: '차감시간(분)', key: 'penalty_minutes', width: 15 },
   { header: '주기', key: 'cycle', width: 11 },
+  { header: '목표횟수', key: 'target_count', width: 11 },
   { header: '적용시작일', key: 'start_date', width: 14 },
   { header: '적용종료일', key: 'end_date', width: 14 },
   { header: '부모개별확인(Y/N)', key: 'requires_parent_confirm', width: 18 },
@@ -310,6 +355,7 @@ export async function exportPraiseItemsXlsx() {
       { v: Number(it.penalty_amount || 0), s: 2 },
       { v: Number(it.penalty_minutes || 0), s: 2 },
       { v: CYCLE_EN_TO_KO[it.cycle] || '일간', s: 4 },
+      { v: it.cycle === 'weekly' || it.cycle === 'monthly' ? Math.max(1, Number(it.target_count || 1)) : 1, s: 2 },
       { v: it.start_date || '', s: 4 },
       { v: it.end_date || '', s: 4 },
       { v: it.requires_parent_confirm ? 'Y' : 'N', s: 4 },
@@ -324,8 +370,8 @@ export async function exportPraiseItemsXlsx() {
   const dataValidationsXml = `<dataValidations count="4">
     <dataValidation type="list" allowBlank="0" showErrorMessage="1" sqref="B2:B${maxValidRow}"><formula1>${xmlEsc(childListFormula)}</formula1></dataValidation>
     <dataValidation type="list" allowBlank="0" showErrorMessage="1" sqref="J2:J${maxValidRow}"><formula1>"일간,주간,월간,수시"</formula1></dataValidation>
-    <dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="M2:M${maxValidRow}"><formula1>"Y,N"</formula1></dataValidation>
     <dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="N2:N${maxValidRow}"><formula1>"Y,N"</formula1></dataValidation>
+    <dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="O2:O${maxValidRow}"><formula1>"Y,N"</formula1></dataValidation>
   </dataValidations>`;
 
   const sheet1Xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -342,7 +388,8 @@ export async function exportPraiseItemsXlsx() {
     ['대상자녀', `드롭다운 선택: ${childNames.join(' / ')}`],
     ['보너스/벌금 금액(원)', '0 이상 정수 입력 (권장 500원 단위). 달성 시 보너스, 미달성 시 벌금.'],
     ['보너스/차감 시간(분)', '0 이상 정수 입력 (음수 불가! 차감 시간도 양수로 입력하면 자동 차감됩니다).'],
-    ['주기', '일간 / 주간 / 월간 / 수시 중 선택 (체크는 일별 날짜 기준으로 기록됩니다).'],
+    ['주기', '일간 / 주간 / 월간 / 수시 중 선택 (주 2회, 월 3회처럼 입력해도 자동 인식됩니다).'],
+    ['목표횟수', '주간은 1~7회, 월간은 1~31회 입력 (일간/수시는 1 고정, 생략 시 기존값 또는 1회 유지).'],
     ['적용시작일 / 종료일', 'YYYY-MM-DD 권장 (2026.12.28, 2026/12/28, 2026년 12월 28일도 자동 인식). 종료일을 비우면 상시 적용됩니다.'],
     ['부모개별확인(Y/N)', 'Y: 체크 즉시 부모 승인 대기 / N: 체크 후 정산·시간 요청 시 묶음 확인 (기본 N).'],
     ['사용여부(Y/N)', '행을 삭제해 올리면 미리보기에서 보관(비활성화) 여부를 선택할 수 있으며, N으로 변경해도 동일하게 보관됩니다. (과거 기록 보존)'],
@@ -586,6 +633,7 @@ const DIFF_FIELDS = [
   'penalty_amount',
   'penalty_minutes',
   'cycle',
+  'target_count',
   'start_date',
   'end_date',
   'requires_parent_confirm',
@@ -657,6 +705,7 @@ export async function parseAndPreviewPraiseXlsx(fileBuffer) {
     const penAmtRaw = getVal(cells, '벌금금액(원)', '벌금금액');
     const penMinRaw = getVal(cells, '차감시간(분)', '벌금시간(분)', '차감시간');
     const cycleRaw = getVal(cells, '주기');
+    const targetCountRaw = getVal(cells, '목표횟수', '횟수', '목표');
     const startRaw = excelSerialToDateStr(getVal(cells, '적용시작일', '시작일'));
     const endRaw = excelSerialToDateStr(getVal(cells, '적용종료일', '종료일'));
     const confirmRaw = getVal(cells, '부모개별확인(Y/N)', '부모개별확인');
@@ -744,8 +793,10 @@ export async function parseAndPreviewPraiseXlsx(fileBuffer) {
       }
     }
 
-    const cycle = cycleRaw ? CYCLE_KO_TO_EN[cycleRaw] : existing?.cycle || 'daily';
-    if (!cycle) errors.push(`유효하지 않은 주기("${cycleRaw}")`);
+    const parsedCycle = parseCycleAndTarget(cycleRaw, targetCountRaw, existing);
+    if (parsedCycle.error) errors.push(parsedCycle.error);
+    const cycle = parsedCycle.cycle || 'daily';
+    const targetCount = parsedCycle.target_count || 1;
 
     const startDate = startRaw || existing?.start_date || todayStr;
     if (!isValidDateStr(startDate)) errors.push(`적용시작일 형식 오류("${startRaw}")`);
@@ -771,7 +822,8 @@ export async function parseAndPreviewPraiseXlsx(fileBuffer) {
       bonus_minutes: bMin.value ?? 0,
       penalty_amount: pAmt.value ?? 0,
       penalty_minutes: pMin.value ?? 0,
-      cycle: cycle || 'daily',
+      cycle,
+      target_count: targetCount,
       start_date: startDate,
       end_date: endDate,
       requires_parent_confirm: reqConfirm ?? 0,
@@ -864,6 +916,7 @@ export async function parseAndPreviewPraiseXlsx(fileBuffer) {
         penalty_amount: Number(it.penalty_amount || 0),
         penalty_minutes: Number(it.penalty_minutes || 0),
         cycle: it.cycle || 'daily',
+        target_count: Math.max(1, Number(it.target_count || 1)),
         start_date: it.start_date || '',
         end_date: it.end_date || null,
         requires_parent_confirm: it.requires_parent_confirm ? 1 : 0,

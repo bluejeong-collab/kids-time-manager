@@ -2342,8 +2342,8 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     const releaseParts = String(versionJson.version || '').replace(/^v/, '').split('.');
     const assetVer = Number(versionJson.asset_version);
     assert.ok(releaseParts.length >= 1 && releaseParts.every((p) => /^\d+$/.test(p)));
-    assert.ok(Number.isInteger(assetVer) && assetVer >= 36);
-    assert.equal(versionJson.version, 'v1.7');
+    assert.ok(Number.isInteger(assetVer) && assetVer >= 37);
+    assert.equal(versionJson.version, 'v1.8');
     const expectedPkg = [releaseParts[0], releaseParts[1] || '0', releaseParts[2] || '0'].join('.');
     assert.equal(pkgJson.version, expectedPkg);
     assert.ok(appCss.includes('color-scheme: dark;'));
@@ -2373,6 +2373,18 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.ok(praiseUtilsJs.includes('HIDDEN_DIFF_FIELDS'));
     assert.ok(praiseUtilsJs.includes('renderAuditSummary'));
     assert.ok(parentPraiseJs.includes('renderAuditSummary'));
+    assert.ok(praiseUtilsJs.includes('formatCycleLabel'));
+    assert.ok(parentPraiseJs.includes('pp-item-target'));
+    assert.ok(childPraiseJs.includes('cp-req-target'));
+    assert.ok(parentPraiseJs.includes('pp-exec-settle'));
+    assert.ok(!parentPraiseJs.includes('praise-cancel-mini'));
+    assert.ok(parentPraiseJs.includes('praise-inline-del'));
+    assert.ok(appCss.includes('.praise-inline-del'));
+    assert.ok(!parentPraiseJs.includes('renderReminderBar'));
+    assert.ok(!parentPraiseJs.includes('pp-toggle-remind'));
+    assert.ok(parentViewJs.includes('toggle-praise-remind'));
+    assert.ok(parentViewJs.includes('save-praise-remind'));
+    assert.ok(parentViewJs.includes('praise-remind-quiet-start'));
 
     // Tab & submenu localStorage persistence across reloads
     assert.ok(parentViewJs.includes('ktm_parent_app_mode'));

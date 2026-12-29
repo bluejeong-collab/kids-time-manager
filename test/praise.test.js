@@ -894,4 +894,180 @@ describe('Parent direct praise checks (auto-approve, bonus/penalty toggle, delet
     assert.ok(parentPraiseJs.includes('praise-child-sum-total-card'));
     assert.ok(!parentPraiseJs.includes("actionName: 'pp-sum-child'"));
   });
+
+  test('supports configurable weekly (2/3+) and monthly target_count quotas, validation, requests, and Excel round-trip', async () => {
+    // Validation errors
+    assert.throws(
+      () => praiseMod.createPraiseItem({ child_id: jiwoo.id, title: '주8회불가', cycle: 'weekly', target_count: 8, bonus_amount: 500, start_date: '2026-12-01' }, '아빠'),
+      (err) => err.status === 400
+    );
+    assert.throws(
+      () => praiseMod.createPraiseItem({ child_id: jiwoo.id, title: '월32회불가', cycle: 'monthly', target_count: 32, bonus_amount: 500, start_date: '2026-12-01' }, '아빠'),
+      (err) => err.status === 400
+    );
+    assert.throws(
+      () => praiseMod.createPraiseItem({ child_id: jiwoo.id, title: '0회불가', cycle: 'weekly', target_count: 0, bonus_amount: 500, start_date: '2026-12-01' }, '아빠'),
+      (err) => err.status === 400
+    );
+
+    // Weekly target_count = 2
+    const wk2 = praiseMod.createPraiseItem(
+      { child_id: jiwoo.id, title: '줄넘기 연습', cycle: 'weekly', target_count: 2, bonus_amount: 1000, start_date: '2026-12-01' },
+      '아빠'
+    );
+    assert.equal(wk2.target_count, 2);
+
+    const w1 = praiseMod.upsertPraiseCheck({ childId: jiwoo.id, itemId: wk2.id, checkDate: '2026-12-21', result: 'achieved', actorRole: 'parent', actorName: '아빠' });
+    // After 1/2, Tuesday is still open (period_completed_check === null)
+    const tueOpen = praiseMod.buildChildPraiseState(jiwoo.id, '2026-12-22').items.find((it) => it.id === wk2.id);
+    assert.equal(tueOpen.week_achieved_count, 1);
+    assert.equal(tueOpen.target_count, 2);
+    assert.equal(tueOpen.period_completed_check, null);
+
+    // 2/2 allowed on Tuesday
+    const w2 = praiseMod.upsertPraiseCheck({ childId: jiwoo.id, itemId: wk2.id, checkDate: '2026-12-22', result: 'achieved', actorRole: 'parent', actorName: '아빠' });
+    assert.equal(w2.result, 'achieved');
+
+    // 3/2 blocked on Wednesday with 409, and period_completed_check is populated
+    const wedClosed = praiseMod.buildChildPraiseState(jiwoo.id, '2026-12-23').items.find((it) => it.id === wk2.id);
+    assert.equal(wedClosed.week_achieved_count, 2);
+    assert.ok(wedClosed.period_completed_check);
+    assert.throws(
+      () => praiseMod.upsertPraiseCheck({ childId: jiwoo.id, itemId: wk2.id, checkDate: '2026-12-23', result: 'achieved', actorRole: 'child', actorName: jiwoo.name }),
+      (err) => err.status === 409 && err.message.includes('2회')
+    );
+
+    // Deleting Monday check frees one slot -> Wednesday succeeds
+    praiseMod.deletePraiseCheck({ checkId: w1.id, actorRole: 'parent', actorName: '아빠' });
+    const w3 = praiseMod.upsertPraiseCheck({ childId: jiwoo.id, itemId: wk2.id, checkDate: '2026-12-23', result: 'achieved', actorRole: 'parent', actorName: '아빠' });
+    assert.equal(w3.check_date, '2026-12-23');
+
+    // Monthly target_count = 3
+    const mo3 = praiseMod.createPraiseItem(
+      { child_id: jiwoo.id, title: '도서관 가기', cycle: 'monthly', target_count: 3, bonus_amount: 1500, start_date: '2026-12-01' },
+      '아빠'
+    );
+    assert.equal(mo3.target_count, 3);
+    praiseMod.upsertPraiseCheck({ childId: jiwoo.id, itemId: mo3.id, checkDate: '2026-12-02', result: 'achieved', actorRole: 'parent', actorName: '아빠' });
+    praiseMod.upsertPraiseCheck({ childId: jiwoo.id, itemId: mo3.id, checkDate: '2026-12-10', result: 'achieved', actorRole: 'parent', actorName: '아빠' });
+    praiseMod.upsertPraiseCheck({ childId: jiwoo.id, itemId: mo3.id, checkDate: '2026-12-18', result: 'achieved', actorRole: 'parent', actorName: '아빠' });
+    assert.throws(
+      () => praiseMod.upsertPraiseCheck({ childId: jiwoo.id, itemId: mo3.id, checkDate: '2026-12-25', result: 'achieved', actorRole: 'parent', actorName: '아빠' }),
+      (err) => err.status === 409 && err.message.includes('3회')
+    );
+
+    // Child item request with target_count = 2 -> approved into praise_items.target_count = 2
+    const req = await praiseMod.createItemRequest({
+      child: jiwoo,
+      body: { title: '영어책 읽기', cycle: 'weekly', target_count: 2, bonus_amount: 500 },
+    });
+    assert.equal(req.proposed_target_count, 2);
+    const { item: approvedItem } = await praiseMod.reviewItemRequest({
+      requestId: req.id,
+      decision: 'approve',
+      actorName: '엄마',
+    });
+    assert.equal(approvedItem.cycle, 'weekly');
+    assert.equal(approvedItem.target_count, 2);
+
+    // Excel export/import round-trip preserves target_count = 2 / 3
+    const buf = await excelMod.exportPraiseItemsXlsx();
+    const preview = await excelMod.parseAndPreviewPraiseXlsx(buf);
+    const wkRow = preview.rows.find((r) => r.payload.title === '줄넘기 연습');
+    const moRow = preview.rows.find((r) => r.payload.title === '도서관 가기');
+    assert.equal(wkRow?.payload.target_count, 2);
+    assert.equal(moRow?.payload.target_count, 3);
+    assert.equal(preview.summary.error_count, 0);
+  });
+
+  test('regular allowance scheduler auto-approves checks, creates settlement request, and parent can settle anytime', async () => {
+    const preUnsettled = dbMod.db
+      .prepare(
+        `SELECT COALESCE(SUM(CASE WHEN result = 'achieved' THEN snapshot_bonus_amount ELSE -snapshot_penalty_amount END), 0) AS s
+         FROM praise_checks
+         WHERE child_id = ? AND money_status = 'unsettled' AND confirm_status IN ('auto_approved', 'approved')`
+      )
+      .get(junwoo.id).s;
+
+    // 1. Add a confirm-required check for junwoo on Tuesday morning (outside child settlement window!)
+    const item = praiseMod.createPraiseItem(
+      {
+        child_id: junwoo.id,
+        title: '자동정산 테스트 항목',
+        cycle: 'daily',
+        bonus_amount: 1000,
+        start_date: '2026-12-01',
+        requires_parent_confirm: true,
+      },
+      '아빠'
+    );
+    const ck = praiseMod.upsertPraiseCheck({
+      childId: junwoo.id,
+      itemId: item.id,
+      checkDate: '2026-12-29',
+      result: 'achieved',
+      actorRole: 'child',
+      actorName: junwoo.name,
+    });
+    assert.equal(ck.confirm_status, 'pending');
+
+    // 2. Schedule a weekly rule firing Tuesday 09:00 KST -> run at Tuesday 10:00 KST
+    const tueRule = praiseMod.createAllowanceRule(
+      {
+        child_id: junwoo.id,
+        title: '화요 테스트 용돈',
+        amount: 3000,
+        cycle: 'weekly',
+        pay_day: 2, // Tuesday
+        pay_time_hhmm: '09:00',
+        start_date: '2026-12-01',
+      },
+      '아빠'
+    );
+    const tue10 = Date.parse('2026-12-29T10:00:00+09:00');
+    const gen = await praiseMod.runRegularAllowanceScheduler(tue10);
+    assert.ok(gen.some((e) => e.linked_rule_id === tueRule.id));
+
+    // Pending check must now be auto-approved & rolled into a requested money_settlement
+    const ckAfter = dbMod.db.prepare('SELECT confirm_status, money_status FROM praise_checks WHERE id = ?').get(ck.id);
+    assert.equal(ckAfter.confirm_status, 'approved');
+    assert.equal(ckAfter.money_status, 'requested');
+
+    const inbox = praiseMod.getParentPraiseInbox();
+    assert.ok(inbox.summary.regular_allowances >= 1);
+    assert.ok(inbox.pending_regular_entries.some((e) => e.linked_rule_id === tueRule.id));
+    const autoSettle = inbox.money_settlements.find((s) => s.child_id === junwoo.id && s.source_device === 'scheduler');
+    assert.ok(autoSettle);
+    assert.equal(autoSettle.net_amount, Number(preUnsettled || 0) + 1000);
+    assert.ok(autoSettle.pending_regular_amount >= 3000);
+
+    // 3. Parent approves settlement + settles pending regular allowance in one call (on Tuesday!)
+    const revRes = await api(`/api/parent/praise/settlements/${autoSettle.id}/review`, {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { decision: 'approve', settle_pending_regular: true },
+    });
+    assert.equal(revRes.status, 200);
+    assert.ok(revRes.json.settled_regular_count >= 1);
+
+    // 4. Parent anytime manual settle-now on a weekday (Wednesday) with a new pending check
+    const ck2 = praiseMod.upsertPraiseCheck({
+      childId: junwoo.id,
+      itemId: item.id,
+      checkDate: '2026-12-30',
+      result: 'achieved',
+      actorRole: 'child',
+      actorName: junwoo.name,
+    });
+    assert.equal(ck2.confirm_status, 'pending');
+    const execRes = await api('/api/parent/praise/settlements/execute', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { child_id: junwoo.id, settle_now: true },
+    });
+    assert.equal(execRes.status, 200);
+    assert.equal(execRes.json.approved_count, 1);
+    assert.equal(execRes.json.settled_settlements.length, 1);
+    assert.equal(execRes.json.settled_settlements[0].net_amount, 1000);
+  });
 });

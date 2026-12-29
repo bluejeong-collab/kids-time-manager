@@ -5,6 +5,7 @@ import { ICONS, STATUS_ICONS } from '../utils/icons.js';
 import { createWeeklyCalendarController } from './weeklyCalendar.js';
 import {
   CYCLE_LABELS,
+  formatCycleLabel,
   ENTRY_TYPE_LABELS,
   formatWonSigned,
   formatWonPlain,
@@ -128,22 +129,30 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                       (['requested', 'settled'].includes(ck.money_status) ||
                         ['requested', 'applied'].includes(ck.time_status)));
                   const periodDone = it.period_completed_check || null;
+                  const targetCount = Math.max(1, Number(it.target_count || 1));
+                  const achievedCount =
+                    it.cycle === 'weekly'
+                      ? Number(it.week_achieved_count || 0)
+                      : it.cycle === 'monthly'
+                        ? Number(it.month_achieved_count || 0)
+                        : 0;
+                  const periodLbl = it.cycle === 'weekly' ? '이번 주' : '이번 달';
                   const periodDoneLabel = periodDone
-                    ? `${it.cycle === 'weekly' ? '이번 주' : '이번 달'} 완료 (${Number(periodDone.check_date.slice(5, 7))}/${Number(periodDone.check_date.slice(8, 10))})`
+                    ? targetCount === 1
+                      ? `${periodLbl} 완료 (${Number(periodDone.check_date.slice(5, 7))}/${Number(periodDone.check_date.slice(8, 10))})`
+                      : `${periodLbl} 완료 (${achievedCount}/${targetCount})`
                     : '';
                   const achieveLocked = locked || Boolean(periodDone);
                   const cardStateClass = isAch || periodDone ? 'is-achieved' : isMiss ? 'is-missed' : '';
                   const extraCnt =
-                    it.cycle === 'weekly'
-                      ? periodDoneLabel || '주 1회'
-                      : it.cycle === 'monthly'
-                        ? periodDoneLabel || '월 1회'
-                        : '';
+                    it.cycle === 'weekly' || it.cycle === 'monthly'
+                      ? periodDoneLabel || (targetCount > 1 ? `${periodLbl} ${achievedCount}/${targetCount}회` : '')
+                      : '';
                   return `
                     <article class="card praise-item-card ${cardStateClass}">
                       <div class="praise-item-head">
                         <div class="praise-item-meta">
-                          <span class="praise-pill is-muted">${escapeHtml(CYCLE_LABELS[it.cycle] || it.cycle)}</span>
+                          <span class="praise-pill is-muted">${escapeHtml(formatCycleLabel(it.cycle, targetCount))}</span>
                           ${extraCnt ? `<span class="helper-text tabular ${periodDone ? 'praise-pos' : ''}" style="${periodDone ? 'font-weight:700;' : ''}">${escapeHtml(extraCnt)}</span>` : ''}
                         </div>
                         <div class="praise-item-title">${escapeHtml(it.title)}</div>
@@ -157,7 +166,7 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                           ${
                             hasBonus
                               ? `<button type="button" class="btn praise-achieve-btn ${isAch || periodDone ? 'is-done' : 'btn-primary'}" data-action="cp-check" data-item-id="${it.id}" data-check-id="${ck?.id || ''}" data-result="achieved" ${achieveLocked ? 'disabled' : ''}>
-                                   ${STATUS_ICONS.achieved}<span>${periodDone ? `${it.cycle === 'weekly' ? '이번 주' : '이번 달'} 완료` : isAch ? '달성 완료!' : '달성 체크'}</span>
+                                   ${STATUS_ICONS.achieved}<span>${periodDone ? `${periodLbl} 완료` : isAch ? '달성 완료!' : '달성 체크'}</span>
                                  </button>`
                               : ''
                           }
@@ -328,7 +337,7 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                             <strong>${escapeHtml(r.title)}</strong>
                             ${renderStatusBadge('', r.status)}
                           </div>
-                          <div class="helper-text">희망 +${Number(r.proposed_bonus_amount || 0).toLocaleString('ko-KR')}원 · +${r.proposed_bonus_minutes || 0}분 · ${CYCLE_LABELS[r.proposed_cycle] || r.proposed_cycle}</div>
+                          <div class="helper-text">희망 +${Number(r.proposed_bonus_amount || 0).toLocaleString('ko-KR')}원 · +${r.proposed_bonus_minutes || 0}분 · ${escapeHtml(formatCycleLabel(r.proposed_cycle, r.proposed_target_count))}</div>
                           ${
                             r.status === 'rejected' && r.rejection_reason
                               ? `<div class="praise-reject-box"><strong>반려 사유 (${escapeHtml(r.reviewed_by || '부모')}):</strong> ${escapeHtml(r.rejection_reason)}</div>`
@@ -576,8 +585,8 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                   <label class="praise-label" for="cp-req-cycle">주기</label>
                   <select id="cp-req-cycle" class="input" data-cp-req-input="cycle">
                     <option value="daily" ${r.cycle === 'daily' ? 'selected' : ''}>일간 (매일)</option>
-                    <option value="weekly" ${r.cycle === 'weekly' ? 'selected' : ''}>주간 (주 1회)</option>
-                    <option value="monthly" ${r.cycle === 'monthly' ? 'selected' : ''}>월간 (월 1회)</option>
+                    <option value="weekly" ${r.cycle === 'weekly' ? 'selected' : ''}>주간 (주 N회)</option>
+                    <option value="monthly" ${r.cycle === 'monthly' ? 'selected' : ''}>월간 (월 N회)</option>
                     <option value="once" ${r.cycle === 'once' ? 'selected' : ''}>수시 (자유 체크)</option>
                   </select>
                 </div>
@@ -586,6 +595,18 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                   <input id="cp-req-cat" class="input" value="${escapeHtml(r.category)}" data-cp-req-input="category" />
                 </div>
               </div>
+              ${
+                r.cycle === 'weekly' || r.cycle === 'monthly'
+                  ? `<div class="praise-field">
+                       <label class="praise-label" for="cp-req-target">${r.cycle === 'weekly' ? '주간 목표 횟수' : '월간 목표 횟수'}</label>
+                       <select id="cp-req-target" class="input" data-cp-req-input="target_count">
+                         ${Array.from({ length: r.cycle === 'weekly' ? 7 : 31 }, (_, i) => i + 1)
+                           .map((n) => `<option value="${n}" ${Number(r.target_count || 1) === n ? 'selected' : ''}>${r.cycle === 'weekly' ? '주' : '월'} ${n}회</option>`)
+                           .join('')}
+                       </select>
+                     </div>`
+                  : ''
+              }
               <div class="praise-dual-box">
                 <div class="praise-sub-card is-ok">
                   <div class="praise-sub-title">달성 시 칭찬 (기본 500원 / 0분)</div>
@@ -677,6 +698,20 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
         const clamped = clampNonNegInt(raw, 0);
         state.itemReqDraft[reqKey] = clamped;
         if (raw < 0) e.target.value = String(clamped);
+      } else if (reqKey === 'cycle') {
+        const nextCycle = e.target.value;
+        state.itemReqDraft.cycle = nextCycle;
+        if (nextCycle === 'weekly') {
+          state.itemReqDraft.target_count = Math.min(7, Math.max(1, Number(state.itemReqDraft.target_count || 1)));
+        } else if (nextCycle === 'monthly') {
+          state.itemReqDraft.target_count = Math.min(31, Math.max(1, Number(state.itemReqDraft.target_count || 1)));
+        } else {
+          state.itemReqDraft.target_count = 1;
+        }
+        getRender()();
+      } else if (reqKey === 'target_count') {
+        const max = state.itemReqDraft.cycle === 'weekly' ? 7 : 31;
+        state.itemReqDraft.target_count = Math.min(max, Math.max(1, Number(e.target.value) || 1));
       } else {
         state.itemReqDraft[reqKey] = e.target.value;
       }
@@ -816,6 +851,7 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
         penalty_amount: 0,
         penalty_minutes: 0,
         cycle: 'daily',
+        target_count: 1,
         child_note: '',
       };
       state.modal = 'item_req';

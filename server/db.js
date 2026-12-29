@@ -216,6 +216,7 @@ export function initSchema() {
       bonus_minutes INTEGER NOT NULL DEFAULT 0 CHECK (bonus_minutes >= 0),
       penalty_minutes INTEGER NOT NULL DEFAULT 0 CHECK (penalty_minutes >= 0),
       cycle TEXT NOT NULL DEFAULT 'daily' CHECK (cycle IN ('daily', 'weekly', 'monthly', 'once')),
+      target_count INTEGER NOT NULL DEFAULT 1 CHECK (target_count >= 1),
       start_date TEXT NOT NULL,
       end_date TEXT,
       requires_parent_confirm INTEGER NOT NULL DEFAULT 0,
@@ -239,6 +240,7 @@ export function initSchema() {
       proposed_bonus_minutes INTEGER NOT NULL DEFAULT 0 CHECK (proposed_bonus_minutes >= 0),
       proposed_penalty_minutes INTEGER NOT NULL DEFAULT 0 CHECK (proposed_penalty_minutes >= 0),
       proposed_cycle TEXT NOT NULL DEFAULT 'daily' CHECK (proposed_cycle IN ('daily', 'weekly', 'monthly', 'once')),
+      proposed_target_count INTEGER NOT NULL DEFAULT 1 CHECK (proposed_target_count >= 1),
       proposed_start_date TEXT,
       proposed_end_date TEXT,
       child_note TEXT NOT NULL DEFAULT '',
@@ -543,6 +545,15 @@ export function initSchema() {
     END
     WHERE role = 'parent' AND actor_name = ''
   `);
+
+  const praiseItemCols = db.prepare('PRAGMA table_info(praise_items)').all();
+  if (!praiseItemCols.some((c) => c.name === 'target_count')) {
+    db.exec('ALTER TABLE praise_items ADD COLUMN target_count INTEGER NOT NULL DEFAULT 1');
+  }
+  const praiseReqCols = db.prepare('PRAGMA table_info(praise_item_requests)').all();
+  if (!praiseReqCols.some((c) => c.name === 'proposed_target_count')) {
+    db.exec('ALTER TABLE praise_item_requests ADD COLUMN proposed_target_count INTEGER NOT NULL DEFAULT 1');
+  }
 
   const now = Date.now();
   const settingsRow = db.prepare('SELECT id FROM settings WHERE id = 1').get();

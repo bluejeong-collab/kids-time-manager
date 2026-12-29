@@ -61,14 +61,34 @@ import { createChildPraiseController } from './childPraiseView.js';
 export function mountChildView(root, token) {
   root.className = 'app-shell child-shell';
 
+  const readChildNav = (key, valid, fallback) => {
+    try {
+      const saved = localStorage.getItem(key);
+      return valid.includes(saved) ? saved : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const saveChildNav = (key, val) => {
+    try {
+      localStorage.setItem(key, val);
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const MODE_KEY = `ktm_child_app_mode_${token}`;
+  const TAB_KEY = `ktm_child_timer_tab_${token}`;
+  const initialAppMode = readChildNav(MODE_KEY, ['timer', 'praise'], 'timer');
+  const initialTimerTab = readChildNav(TAB_KEY, ['sessions', 'ledger'], 'sessions');
+
   const ui = {
     state: null,
     serverOffsetMs: 0,
     sseConnected: false,
-    appMode: 'timer', // 'timer' | 'praise'
-    prevModeIdx: 0,
-    timerTab: 'sessions', // 'sessions' | 'ledger'
-    prevTabIdx: 0,
+    appMode: initialAppMode, // 'timer' | 'praise'
+    prevModeIdx: initialAppMode === 'praise' ? 1 : 0,
+    timerTab: initialTimerTab, // 'sessions' | 'ledger'
+    prevTabIdx: initialTimerTab === 'ledger' ? 1 : 0,
     brothFolded: false,
     brothJustUnfolded: false,
     brothMenuOpen: false,
@@ -86,6 +106,7 @@ export function mountChildView(root, token) {
     getChildInfo: () => ui.state?.child || null,
     getRender: () => render,
     isTablet: false,
+    sectionStorageKey: `ktm_child_praise_section_${token}`,
   });
   const unbindPraiseDrag = praiseCtrl.bindRoot(root);
 
@@ -133,6 +154,7 @@ export function mountChildView(root, token) {
     ui.modal = null;
     if (mode === 'praise' || tab === 'praise' || section) {
       ui.appMode = 'praise';
+      saveChildNav(MODE_KEY, 'praise');
       await praiseCtrl.navigateTo({
         section: section || 'checklist',
         date,
@@ -144,6 +166,8 @@ export function mountChildView(root, token) {
 
     ui.appMode = 'timer';
     ui.timerTab = tab === 'ledger' ? 'ledger' : 'sessions';
+    saveChildNav(MODE_KEY, 'timer');
+    saveChildNav(TAB_KEY, ui.timerTab);
     render();
   }
 
@@ -1170,6 +1194,7 @@ export function mountChildView(root, token) {
       const nextMode = btn.dataset.mode === 'praise' ? 'praise' : 'timer';
       if (ui.appMode !== nextMode) {
         ui.appMode = nextMode;
+        saveChildNav(MODE_KEY, nextMode);
         render();
       }
       return;
@@ -1177,6 +1202,8 @@ export function mountChildView(root, token) {
     if (action === 'switch-tab') {
       ui.appMode = 'timer';
       ui.timerTab = btn.dataset.tab === 'ledger' ? 'ledger' : 'sessions';
+      saveChildNav(MODE_KEY, 'timer');
+      saveChildNav(TAB_KEY, ui.timerTab);
       render();
       return;
     }
@@ -1198,6 +1225,7 @@ export function mountChildView(root, token) {
       ui.brothFolded = false;
       ui.brothJustUnfolded = true;
       ui.appMode = 'timer';
+      saveChildNav(MODE_KEY, 'timer');
       render();
       return;
     }

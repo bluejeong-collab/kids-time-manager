@@ -25,11 +25,26 @@ import {
 
 export function createParentPraiseController({ getChildren, getRender, onReloadOverview }) {
   const today = getTodayKstDateStr();
+  const readNavPref = (key, valid, fallback) => {
+    try {
+      const saved = localStorage.getItem(key);
+      return valid.includes(saved) ? saved : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const saveNavPref = (key, val) => {
+    try {
+      localStorage.setItem(key, val);
+    } catch {
+      // ignore storage errors
+    }
+  };
   const state = {
     initialized: false,
     loading: false,
-    subTab: 'inbox', // 'inbox' | 'items' | 'history' | 'allowance'
-    inboxMode: 'requests', // 'requests' | 'check'
+    subTab: readNavPref('ktm_parent_praise_subtab', ['inbox', 'items', 'history', 'allowance'], 'inbox'), // 'inbox' | 'items' | 'history' | 'allowance'
+    inboxMode: readNavPref('ktm_parent_praise_inbox_mode', ['requests', 'check'], 'requests'), // 'requests' | 'check'
     inboxFilter: 'all', // 'all' | 'item_request' | 'money_settlement' | 'time_request' | 'check_confirm'
     directCheckDate: today,
     directCheckChildId: null,
@@ -44,7 +59,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     historyAllSummaryRows: [],
     calendarCheckRows: [],
     calendarAllSummaryRows: [],
-    historyViewMode: 'calendar', // 'calendar' | 'table' | 'audit'
+    historyViewMode: readNavPref('ktm_parent_praise_history_mode', ['calendar', 'table', 'audit'], 'calendar'), // 'calendar' | 'table' | 'audit'
     historyFrom: shiftDateStr(today, -6),
     historyTo: today,
     historyChildFilter: 'all',
@@ -1868,13 +1883,16 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       return true;
     }
     if (act === 'pp-subtab') {
-      state.subTab = btn.dataset.val;
+      const valid = ['inbox', 'items', 'history', 'allowance'];
+      state.subTab = valid.includes(btn.dataset.val) ? btn.dataset.val : 'inbox';
+      saveNavPref('ktm_parent_praise_subtab', state.subTab);
       state.focusCardId = null;
       await loadTabData(state.subTab);
       return true;
     }
     if (act === 'pp-inbox-mode') {
       state.inboxMode = btn.dataset.val === 'check' ? 'check' : 'requests';
+      saveNavPref('ktm_parent_praise_inbox_mode', state.inboxMode);
       state.focusCardId = null;
       getRender()();
       return true;
@@ -2208,7 +2226,9 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       return true;
     }
     if (act === 'pp-hist-mode') {
-      state.historyViewMode = btn.dataset.val;
+      const valid = ['calendar', 'table', 'audit'];
+      state.historyViewMode = valid.includes(btn.dataset.val) ? btn.dataset.val : 'calendar';
+      saveNavPref('ktm_parent_praise_history_mode', state.historyViewMode);
       await loadTabData('history');
       return true;
     }
@@ -2356,6 +2376,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
   async function setSubTab(tab) {
     const valid = ['inbox', 'items', 'history', 'allowance'];
     state.subTab = valid.includes(tab) ? tab : 'inbox';
+    saveNavPref('ktm_parent_praise_subtab', state.subTab);
     state.focusCardId = null;
     getRender()();
     await loadTabData(state.subTab);
@@ -2365,13 +2386,16 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     if (tab === 'audit') {
       state.subTab = 'history';
       state.historyViewMode = 'audit';
+      saveNavPref('ktm_parent_praise_history_mode', state.historyViewMode);
     } else {
       const valid = ['inbox', 'items', 'history', 'allowance'];
       state.subTab = valid.includes(tab) ? tab : 'inbox';
       if (historyMode && ['calendar', 'table', 'audit'].includes(historyMode)) {
         state.historyViewMode = historyMode;
+        saveNavPref('ktm_parent_praise_history_mode', state.historyViewMode);
       }
     }
+    saveNavPref('ktm_parent_praise_subtab', state.subTab);
     if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
       calCtrl.setSelectedDate(date);
       state.directCheckDate = date;
@@ -2379,6 +2403,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     if (state.subTab === 'inbox') {
       if (filter || focus) state.inboxMode = 'requests';
       else if (date) state.inboxMode = 'check';
+      saveNavPref('ktm_parent_praise_inbox_mode', state.inboxMode);
     }
     state.inboxFilter =
       filter && ['all', 'item_request', 'money_settlement', 'time_request', 'check_confirm'].includes(filter)

@@ -65,6 +65,34 @@ import { createWeeklyCalendarController, parseYmdUtc } from './weeklyCalendar.js
 export function mountParentView(root) {
   root.className = 'app-shell parent-shell';
 
+  const readNavPref = (key, valid, fallback) => {
+    try {
+      const saved = localStorage.getItem(key);
+      return valid.includes(saved) ? saved : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const saveNavPref = (key, val) => {
+    try {
+      localStorage.setItem(key, val);
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const initialAppMode = readNavPref('ktm_parent_app_mode', ['timer', 'praise'], 'timer');
+  const initialTimerTab = readNavPref('ktm_parent_timer_tab', ['overview', 'records', 'notifications', 'settings'], 'overview');
+  const initialRecordsMode = readNavPref('ktm_parent_records_mode', ['table', 'grouped', 'calendar'], 'table');
+  const initialSettingsSubTab = (() => {
+    const valid = ['alerts', 'ha', 'devices', 'security', 'display'];
+    try {
+      const saved = localStorage.getItem('ktm_settings_subtab') || sessionStorage.getItem('ktm_settings_subtab');
+      return valid.includes(saved) ? saved : 'alerts';
+    } catch {
+      return 'alerts';
+    }
+  })();
+
   const ui = {
     auth: null, // { authenticated, actor, pin_is_default, passkey_count }
     loginActor: localStorage.getItem('ktm_last_actor') || '아빠',
@@ -72,10 +100,10 @@ export function mountParentView(root) {
     overview: null,
     serverOffsetMs: 0,
     sseConnected: false,
-    appMode: 'timer', // 'timer' | 'praise'
+    appMode: initialAppMode, // 'timer' | 'praise'
     praiseLegendOpen: localStorage.getItem('ktm_praise_legend_open') === '1',
-    prevModeIdx: 0,
-    timerTab: 'overview', // 'overview' | 'records' | 'notifications' | 'settings'
+    prevModeIdx: initialAppMode === 'praise' ? 1 : 0,
+    timerTab: initialTimerTab, // 'overview' | 'records' | 'notifications' | 'settings'
     notifPaged: null,
     notifPage: 1,
     notifChildFilter: 'all',
@@ -83,24 +111,9 @@ export function mountParentView(root) {
     brothFoldedByChild: {},
     brothUnfoldedChildId: null,
     pendingDeepLinkUrl: window.location.search ? `${window.location.pathname}${window.location.search}` : null,
-    settingsSubTab: (() => {
-      try {
-        const saved = sessionStorage.getItem('ktm_settings_subtab');
-        return ['alerts', 'ha', 'devices', 'security', 'display'].includes(saved) ? saved : 'alerts';
-      } catch {
-        return 'alerts';
-      }
-    })(),
-    prevTabIdx: 0,
-    prevSubIdx: (() => {
-      try {
-        const saved = sessionStorage.getItem('ktm_settings_subtab');
-        const idx = ['alerts', 'ha', 'devices', 'security', 'display'].indexOf(saved);
-        return idx >= 0 ? idx : 0;
-      } catch {
-        return 0;
-      }
-    })(),
+    settingsSubTab: initialSettingsSubTab,
+    prevTabIdx: ['overview', 'records', 'notifications', 'settings'].indexOf(initialTimerTab),
+    prevSubIdx: Math.max(0, ['alerts', 'ha', 'devices', 'security', 'display'].indexOf(initialSettingsSubTab)),
     animateSection: true,
     weekMode: 'current', // 'current' | 'previous'
     prevWeekData: {}, // { [childId]: weekResp }
@@ -109,7 +122,7 @@ export function mountParentView(root) {
     prevWeeksError: '',
     recordsChildFilter: 'all', // 'all' | childId
     recordsTypeFilter: 'all', // 'all' | 'session' | 'adjust'
-    recordsViewMode: 'table', // 'table' | 'grouped' | 'calendar'
+    recordsViewMode: initialRecordsMode, // 'table' | 'grouped' | 'calendar'
     recCalDays: [],
     recCalData: null, // { sessions, holidays, adjustments }
     recCalLoading: false,
@@ -129,6 +142,10 @@ export function mountParentView(root) {
     getRender: () => render,
     onReloadOverview: () => loadOverview(),
   });
+  if (ui.appMode === 'praise') {
+    const pMap = { inbox: 0, items: 1, history: 2, allowance: 3 };
+    ui.prevTabIdx = pMap[praiseCtrl.state.subTab] ?? 0;
+  }
   const unbindPraiseDrag = praiseCtrl.bindRoot(root);
 
   const recCalCtrl = createWeeklyCalendarController({
@@ -171,11 +188,7 @@ export function mountParentView(root) {
     const valid = ['alerts', 'ha', 'devices', 'security', 'display'];
     if (!valid.includes(subtab)) return;
     ui.settingsSubTab = subtab;
-    try {
-      sessionStorage.setItem('ktm_settings_subtab', subtab);
-    } catch {
-      // ignore storage errors
-    }
+    saveNavPref('ktm_settings_subtab', subtab);
   }
 
   let eventSource = null;
@@ -291,6 +304,7 @@ export function mountParentView(root) {
 
     if (mode === 'praise' || tab === 'praise') {
       ui.appMode = 'praise';
+      saveNavPref('ktm_parent_app_mode', 'praise');
       const targetPraiseTab = !tab || tab === 'praise' ? 'inbox' : tab;
       await praiseCtrl.navigateTo({
         tab: targetPraiseTab,
@@ -303,8 +317,10 @@ export function mountParentView(root) {
     }
 
     ui.appMode = 'timer';
+    saveNavPref('ktm_parent_app_mode', 'timer');
     const validTimerTabs = ['overview', 'records', 'notifications', 'settings'];
     ui.timerTab = validTimerTabs.includes(tab) ? tab : 'overview';
+    saveNavPref('ktm_parent_timer_tab', ui.timerTab);
     if (ui.timerTab === 'settings' && subtab) {
       setSettingsSubTab(subtab);
     }
@@ -3047,6 +3063,7 @@ export function mountParentView(root) {
       const nextMode = btn.dataset.mode === 'praise' ? 'praise' : 'timer';
       if (ui.appMode !== nextMode) {
         ui.appMode = nextMode;
+        saveNavPref('ktm_parent_app_mode', nextMode);
         ui.animateSection = true;
         if (nextMode === 'praise') {
           const pMap = { inbox: 0, items: 1, history: 2, allowance: 3 };
@@ -3065,6 +3082,8 @@ export function mountParentView(root) {
       if (ui.appMode !== 'timer' || ui.timerTab !== nextTab || btn.dataset.subtab) ui.animateSection = true;
       ui.appMode = 'timer';
       ui.timerTab = nextTab;
+      saveNavPref('ktm_parent_app_mode', 'timer');
+      saveNavPref('ktm_parent_timer_tab', nextTab);
       if (btn.dataset.subtab) setSettingsSubTab(btn.dataset.subtab);
       render();
       if (nextTab === 'notifications') {
@@ -3084,6 +3103,7 @@ export function mountParentView(root) {
       const nextSub = btn.dataset.tab || 'inbox';
       if (ui.appMode !== 'praise' || praiseCtrl.state.subTab !== nextSub) ui.animateSection = true;
       ui.appMode = 'praise';
+      saveNavPref('ktm_parent_app_mode', 'praise');
       await praiseCtrl.setSubTab(nextSub);
       return;
     }
@@ -3091,6 +3111,7 @@ export function mountParentView(root) {
     if (action === 'clay-dock-quick-check') {
       ui.animateSection = true;
       ui.appMode = 'praise';
+      saveNavPref('ktm_parent_app_mode', 'praise');
       await praiseCtrl.navigateTo({ tab: 'inbox', date: getTodayKstDateStr() });
       return;
     }
@@ -3117,6 +3138,8 @@ export function mountParentView(root) {
       ui.animateSection = true;
       ui.appMode = 'timer';
       ui.timerTab = 'settings';
+      saveNavPref('ktm_parent_app_mode', 'timer');
+      saveNavPref('ktm_parent_timer_tab', 'settings');
       render();
       return;
     }
@@ -3188,6 +3211,8 @@ export function mountParentView(root) {
       ui.brothUnfoldedChildId = cid;
       ui.appMode = 'timer';
       ui.timerTab = 'overview';
+      saveNavPref('ktm_parent_app_mode', 'timer');
+      saveNavPref('ktm_parent_timer_tab', 'overview');
       render();
       return;
     }
@@ -3198,6 +3223,8 @@ export function mountParentView(root) {
       }
       ui.appMode = 'timer';
       ui.timerTab = 'settings';
+      saveNavPref('ktm_parent_app_mode', 'timer');
+      saveNavPref('ktm_parent_timer_tab', 'settings');
       setSettingsSubTab(btn.dataset.subtab);
       render();
       return;
@@ -3208,6 +3235,8 @@ export function mountParentView(root) {
       ui.animateSection = true;
       ui.appMode = 'timer';
       ui.timerTab = 'records';
+      saveNavPref('ktm_parent_app_mode', 'timer');
+      saveNavPref('ktm_parent_timer_tab', 'records');
       ui.recordsChildFilter = cid;
       render();
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -3247,8 +3276,9 @@ export function mountParentView(root) {
     }
 
     if (action === 'switch-records-view') {
-      const nextView = btn.dataset.val || 'table';
+      const nextView = ['table', 'grouped', 'calendar'].includes(btn.dataset.val) ? btn.dataset.val : 'table';
       ui.recordsViewMode = nextView;
+      saveNavPref('ktm_parent_records_mode', nextView);
       render();
       if (nextView === 'calendar') {
         await loadRecordsCalendar(false);
@@ -3962,6 +3992,8 @@ export function mountParentView(root) {
       ui.animateSection = true;
       ui.appMode = 'timer';
       ui.timerTab = 'settings';
+      saveNavPref('ktm_parent_app_mode', 'timer');
+      saveNavPref('ktm_parent_timer_tab', 'settings');
       setSettingsSubTab('ha');
       render();
       return;
@@ -3972,6 +4004,8 @@ export function mountParentView(root) {
       ui.animateSection = true;
       ui.appMode = 'timer';
       ui.timerTab = 'settings';
+      saveNavPref('ktm_parent_app_mode', 'timer');
+      saveNavPref('ktm_parent_timer_tab', 'settings');
       setSettingsSubTab('alerts');
       render();
       return;

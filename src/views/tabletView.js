@@ -61,16 +61,35 @@ export function mountTabletView(root, token) {
   root.className = 'app-shell tablet-shell';
 
   const STORAGE_KEY = `ktm_tablet_sel_${token}`;
+  const MODE_KEY = `ktm_tablet_app_mode_${token}`;
+  const TAB_KEY = `ktm_tablet_timer_tab_${token}`;
+  const readTabletNav = (key, valid, fallback) => {
+    try {
+      const saved = localStorage.getItem(key);
+      return valid.includes(saved) ? saved : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const saveTabletNav = (key, val) => {
+    try {
+      localStorage.setItem(key, val);
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const initialAppMode = readTabletNav(MODE_KEY, ['timer', 'praise'], 'timer');
+  const initialTimerTab = readTabletNav(TAB_KEY, ['sessions', 'ledger'], 'sessions');
 
   const ui = {
     data: null, // { server_now_ms, tablet, settings, active_on_this_tablet_child_id, children }
     selectedChildId: null,
     serverOffsetMs: 0,
     sseConnected: false,
-    appMode: 'timer', // 'timer' | 'praise'
-    prevModeIdx: 0,
-    timerTab: 'sessions', // 'sessions' | 'ledger'
-    prevTabIdx: 0,
+    appMode: initialAppMode, // 'timer' | 'praise'
+    prevModeIdx: initialAppMode === 'praise' ? 1 : 0,
+    timerTab: initialTimerTab, // 'sessions' | 'ledger'
+    prevTabIdx: initialTimerTab === 'ledger' ? 1 : 0,
     brothFoldedByChild: {},
     brothUnfoldedChildId: null,
     brothMenuOpen: false,
@@ -88,6 +107,7 @@ export function mountTabletView(root, token) {
     getChildInfo: () => getSelectedSnapshot()?.child || null,
     getRender: () => render,
     isTablet: true,
+    sectionStorageKey: `ktm_tablet_praise_section_${token}`,
   });
   const unbindPraiseDrag = praiseCtrl.bindRoot(root);
 
@@ -196,6 +216,7 @@ export function mountTabletView(root, token) {
     ui.modal = null;
     if (mode === 'praise' || tab === 'praise' || section) {
       ui.appMode = 'praise';
+      saveTabletNav(MODE_KEY, 'praise');
       await praiseCtrl.navigateTo({
         section: section || 'checklist',
         date,
@@ -208,6 +229,8 @@ export function mountTabletView(root, token) {
     if (mode === 'timer' || tab) {
       ui.appMode = 'timer';
       ui.timerTab = tab === 'ledger' ? 'ledger' : 'sessions';
+      saveTabletNav(MODE_KEY, 'timer');
+      saveTabletNav(TAB_KEY, ui.timerTab);
     }
     render();
   }
@@ -1360,6 +1383,7 @@ export function mountTabletView(root, token) {
       const nextMode = btn.dataset.mode === 'praise' ? 'praise' : 'timer';
       if (ui.appMode !== nextMode) {
         ui.appMode = nextMode;
+        saveTabletNav(MODE_KEY, nextMode);
         render();
       }
       return;
@@ -1367,6 +1391,8 @@ export function mountTabletView(root, token) {
     if (action === 'switch-tab') {
       ui.appMode = 'timer';
       ui.timerTab = btn.dataset.tab === 'ledger' ? 'ledger' : 'sessions';
+      saveTabletNav(MODE_KEY, 'timer');
+      saveTabletNav(TAB_KEY, ui.timerTab);
       render();
       return;
     }
@@ -1397,6 +1423,7 @@ export function mountTabletView(root, token) {
         ui.brothUnfoldedChildId = cid;
       }
       ui.appMode = 'timer';
+      saveTabletNav(MODE_KEY, 'timer');
       render();
       return;
     }

@@ -18,15 +18,33 @@ import {
   renderAmountStepperMarkup,
 } from './praiseUtils.js';
 
-export function createChildPraiseController({ getApiBase, getChildInfo, getRender, isTablet = false }) {
+export function createChildPraiseController({ getApiBase, getChildInfo, getRender, isTablet = false, sectionStorageKey = '' }) {
   const today = getTodayKstDateStr();
+  const validSections = ['checklist', 'requests', 'allowance', 'history'];
+  const readSavedSection = () => {
+    if (!sectionStorageKey) return 'checklist';
+    try {
+      const saved = localStorage.getItem(sectionStorageKey);
+      return validSections.includes(saved) ? saved : 'checklist';
+    } catch {
+      return 'checklist';
+    }
+  };
+  const saveSection = (val) => {
+    if (!sectionStorageKey) return;
+    try {
+      localStorage.setItem(sectionStorageKey, val);
+    } catch {
+      // ignore storage errors
+    }
+  };
   const state = {
     loadedForKey: '',
     loading: false,
     data: null,
     allowance: null,
     historyRows: [],
-    section: 'checklist', // 'checklist' | 'requests' | 'allowance' | 'history'
+    section: readSavedSection(), // 'checklist' | 'requests' | 'allowance' | 'history'
     focusCardId: null,
     cycleFilter: 'all', // 'all' | 'daily' | 'weekly' | 'monthly' | 'once'
     selectedDate: today,
@@ -687,7 +705,8 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
       return true;
     }
     if (act === 'cp-section') {
-      state.section = btn.dataset.val;
+      state.section = validSections.includes(btn.dataset.val) ? btn.dataset.val : 'checklist';
+      saveSection(state.section);
       state.focusCardId = null;
       if (state.section === 'history') await loadHistory(false);
       getRender()();
@@ -880,8 +899,8 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
   }
 
   async function navigateTo({ section = 'checklist', date = null, focus = null } = {}) {
-    const validSections = ['checklist', 'requests', 'allowance', 'history'];
     state.section = validSections.includes(section) ? section : 'checklist';
+    saveSection(state.section);
     if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
       state.selectedDate = date;
       calCtrl.setSelectedDate(date);

@@ -2342,8 +2342,8 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     const releaseParts = String(versionJson.version || '').replace(/^v/, '').split('.');
     const assetVer = Number(versionJson.asset_version);
     assert.ok(releaseParts.length >= 1 && releaseParts.every((p) => /^\d+$/.test(p)));
-    assert.ok(Number.isInteger(assetVer) && assetVer >= 35);
-    assert.equal(versionJson.version, 'v1.6');
+    assert.ok(Number.isInteger(assetVer) && assetVer >= 36);
+    assert.equal(versionJson.version, 'v1.7');
     const expectedPkg = [releaseParts[0], releaseParts[1] || '0', releaseParts[2] || '0'].join('.');
     assert.equal(pkgJson.version, expectedPkg);
     assert.ok(appCss.includes('color-scheme: dark;'));
@@ -2367,8 +2367,12 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.ok(tabletViewJs.includes('renderVersionPill'));
     assert.ok(parentPraiseJs.includes('praise-hist-row'));
     assert.ok(appCss.includes('.praise-parent-day-row.praise-hist-row'));
+    assert.ok(parentPraiseJs.includes('praise-sum-mode-bar'));
+    assert.ok(appCss.includes('.praise-sum-mode-bar'));
     assert.ok(praiseUtilsJs.includes('DIFF_FIELD_LABELS'));
     assert.ok(praiseUtilsJs.includes('HIDDEN_DIFF_FIELDS'));
+    assert.ok(praiseUtilsJs.includes('renderAuditSummary'));
+    assert.ok(parentPraiseJs.includes('renderAuditSummary'));
 
     // Tab & submenu localStorage persistence across reloads
     assert.ok(parentViewJs.includes('ktm_parent_app_mode'));

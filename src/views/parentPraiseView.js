@@ -19,6 +19,7 @@ import {
   renderStatusBadge,
   renderStatusIcon,
   renderAmountStepperMarkup,
+  renderAuditSummary,
   renderDiffSummary,
   formatRemindIntervalLabel,
 } from './praiseUtils.js';
@@ -73,6 +74,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     allowanceMonth: today.slice(0, 7),
     allowanceChildFilter: 'all',
     auditLogs: [],
+    auditSummaryRows: [],
     auditSourceFilter: 'all',
     auditEntityFilter: 'all',
     auditQuery: '',
@@ -438,8 +440,18 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           if (state.auditEntityFilter !== 'all') qs.set('entity_type', state.auditEntityFilter);
           if (state.auditSourceFilter !== 'all') qs.set('source', state.auditSourceFilter);
           if (state.auditQuery.trim()) qs.set('q', state.auditQuery.trim());
-          const res = await apiFetch(`/api/parent/praise/audit-logs?${qs.toString()}`);
+          const selDate = calCtrl.getSelectedDate();
+          const monthKey = selDate.slice(0, 7);
+          const [mY, mM] = monthKey.split('-');
+          const monthStart = `${monthKey}-01`;
+          const lastDay = new Date(Date.UTC(Number(mY), Number(mM), 0)).getUTCDate();
+          const monthEnd = `${monthKey}-${String(lastDay).padStart(2, '0')}`;
+          const [res, sumRes] = await Promise.all([
+            apiFetch(`/api/parent/praise/audit-logs?${qs.toString()}`),
+            apiFetch(`/api/parent/praise/history?from=${monthStart}&to=${monthEnd}&limit=500`),
+          ]);
           state.auditLogs = res.logs || [];
+          state.auditSummaryRows = sumRes.rows || [];
         } else {
           const qs = new URLSearchParams({
             from: state.historyFrom,
@@ -956,7 +968,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     `;
   }
 
-  function renderHistoryChildSummary(rows, periodLabel) {
+  function renderHistoryChildSummary(rows, periodLabel, { headerRightHtml = '', footerHtml = '' } = {}) {
     const allChildren = getChildren();
     if (allChildren.length === 0) return '';
 
@@ -1033,43 +1045,49 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
             <strong style="font-size:14px;">아이별 요약 집계</strong>
             <span class="helper-text tabular" style="margin:0;">${escapeHtml(periodLabel)}</span>
           </div>
+          ${headerRightHtml}
         </div>
         <div class="praise-child-sum-totals">
           ${cardsHtml}
         </div>
+        ${footerHtml}
       </section>
     `;
   }
 
   function renderHistory() {
     const children = getChildren();
-    const modeBarHtml = `
-      <div class="card praise-toolbar">
+    const modeTabsHtml = `
+      <div class="praise-sum-mode-bar">
         <div class="seg-switch" role="group" aria-label="조회·이력 보기 방식">
           <button type="button" class="seg-switch-btn ${state.historyViewMode === 'calendar' ? 'active' : ''}" data-action="pp-hist-mode" data-val="calendar">${ICONS.calendar}<span>주간·월간 달력</span></button>
           <button type="button" class="seg-switch-btn ${state.historyViewMode === 'table' ? 'active' : ''}" data-action="pp-hist-mode" data-val="table">${ICONS.table}<span>기간 검색 표</span></button>
           <button type="button" class="seg-switch-btn ${state.historyViewMode === 'audit' ? 'active' : ''}" data-action="pp-hist-mode" data-val="audit">${ICONS.history}<span>변경 이력</span></button>
         </div>
-        ${
-          state.historyViewMode === 'calendar'
-            ? `<select class="input praise-compact-select" data-pp-hist="child">
-                 <option value="all" ${state.historyChildFilter === 'all' ? 'selected' : ''}>전체 자녀</option>
-                 ${children
-                   .map(
-                     (c) =>
-                       `<option value="${c.id}" ${String(state.historyChildFilter) === String(c.id) ? 'selected' : ''}>${escapeHtml(c.name)}</option>`
-                   )
-                   .join('')}
-               </select>`
-            : ''
-        }
       </div>
+    `;
+    const calChildSelectHtml = `
+      <select class="input praise-compact-select" data-pp-hist="child" aria-label="자녀 필터">
+        <option value="all" ${state.historyChildFilter === 'all' ? 'selected' : ''}>전체 자녀</option>
+        ${children
+          .map(
+            (c) =>
+              `<option value="${c.id}" ${String(state.historyChildFilter) === String(c.id) ? 'selected' : ''}>${escapeHtml(c.name)}</option>`
+          )
+          .join('')}
+      </select>
     `;
 
     if (state.historyViewMode === 'audit') {
+      const selDate = calCtrl.getSelectedDate();
+      const monthKey = selDate.slice(0, 7);
+      const [mY, mM] = monthKey.split('-');
+      const auditRows = state.auditSummaryRows?.length
+        ? state.auditSummaryRows
+        : (state.calendarAllSummaryRows || []).filter((r) => String(r.check_date || '').startsWith(monthKey));
       return `
         <div class="praise-stack">
-          ${modeBarHtml}
+          ${renderHistoryChildSummary(auditRows, `${mY}년 ${Number(mM)}월 전체`, { footerHtml: modeTabsHtml })}
           ${renderAudit()}
         </div>
       `;
@@ -1082,8 +1100,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       const monthRows = (state.calendarAllSummaryRows?.length ? state.calendarAllSummaryRows : state.calendarCheckRows || []).filter((r) => String(r.check_date || '').startsWith(monthKey));
       return `
         <div class="praise-stack">
-          ${modeBarHtml}
-          ${renderHistoryChildSummary(monthRows, `${mY}년 ${Number(mM)}월 전체`)}
+          ${renderHistoryChildSummary(monthRows, `${mY}년 ${Number(mM)}월 전체`, { headerRightHtml: calChildSelectHtml, footerHtml: modeTabsHtml })}
           ${calCtrl.render()}
           <section class="card records-card">
             <div class="records-card-head">
@@ -1125,7 +1142,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
 
     return `
       <div class="praise-stack">
-        ${modeBarHtml}
+        ${renderHistoryChildSummary(state.historyChildFilter === 'all' ? sortedRows : state.historyAllSummaryRows || [], tablePeriodLabel, { footerHtml: modeTabsHtml })}
         <div class="card praise-toolbar">
           <div class="praise-date-range">
             <input type="date" class="input" data-pp-hist="from" value="${escapeHtml(state.historyFrom)}" />
@@ -1145,7 +1162,6 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
             <button type="button" class="btn btn-sm btn-primary" data-action="pp-search-history">검색</button>
           </div>
         </div>
-        ${renderHistoryChildSummary(state.historyChildFilter === 'all' ? sortedRows : state.historyAllSummaryRows || [], tablePeriodLabel)}
         <div class="card records-card">
           <div class="praise-table-scroll">
             <table class="data-table praise-history-table">
@@ -1361,9 +1377,9 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
               <thead>
                 <tr>
                   <th class="nowrap">일시</th>
-                  <th class="nowrap">요청자 → 처리자</th>
+                  <th class="nowrap" style="text-align:center;">요청자 → 처리자</th>
                   <th class="nowrap">출처</th>
-                  <th class="nowrap">대상 / 동작</th>
+                  <th class="nowrap" style="text-align:center;">대상 / 동작</th>
                   <th>변경 내용 / 사유</th>
                 </tr>
               </thead>
@@ -1376,11 +1392,11 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                           (l) => `
                             <tr>
                               <td class="tabular muted nowrap">${escapeHtml(formatKstDateTime(l.created_at))}</td>
-                              <td class="nowrap"><span class="muted">${escapeHtml(l.requested_by_name || '-')}</span> → <strong>${escapeHtml(l.actor_name || '-')}</strong></td>
+                              <td class="nowrap" style="text-align:center;"><span class="muted">${escapeHtml(l.requested_by_name || '-')}</span> → <strong>${escapeHtml(l.actor_name || '-')}</strong></td>
                               <td class="nowrap"><span class="praise-pill is-muted">${escapeHtml(SOURCE_LABELS[l.source] || l.source)}</span></td>
-                              <td class="nowrap"><strong>${escapeHtml(ENTITY_LABELS[l.entity_type] || l.entity_type)}</strong> · ${escapeHtml(ACTION_LABELS[l.action] || l.action)}</td>
+                              <td class="nowrap" style="text-align:center;"><strong>${escapeHtml(ENTITY_LABELS[l.entity_type] || l.entity_type)}</strong> · ${escapeHtml(ACTION_LABELS[l.action] || l.action)}</td>
                               <td class="praise-audit-diff-cell">
-                                <div class="praise-diff-wrap">${renderDiffSummary(l.diff_json, { children })}</div>
+                                <div class="praise-diff-wrap">${renderAuditSummary(l, { children })}</div>
                                 ${l.reason ? `<div class="helper-text" style="margin-top:2px;">사유: ${escapeHtml(l.reason)}</div>` : ''}
                               </td>
                             </tr>

@@ -359,11 +359,47 @@ function formatDiffValue(field, raw, children = []) {
   return str;
 }
 
-export function renderDiffSummary(diffJson, { children = [] } = {}) {
+const CHECK_UPDATE_NOISE_FIELDS = new Set([
+  'money_status',
+  'time_status',
+  'confirmed_by',
+  'confirm_status',
+  'child_id',
+]);
+
+function safeParseObj(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'object') return raw;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function getKstYmd(epochMs) {
+  const n = Number(epochMs);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const d = new Date(n + 9 * 3600 * 1000);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+
+function isNoopNonePair(bRaw, aRaw) {
+  const empty = (v) => v == null || v === '' || v === 'none';
+  return empty(bRaw) && empty(aRaw);
+}
+
+export function renderDiffSummary(diffJson, { children = [], excludeFields = null } = {}) {
   try {
     const arr = typeof diffJson === 'string' ? JSON.parse(diffJson) : diffJson;
     if (!Array.isArray(arr) || arr.length === 0) return '<span class="muted">변경 항목 없음</span>';
-    const filtered = arr.filter((d) => !HIDDEN_DIFF_FIELDS.has(d.field));
+    const filtered = arr.filter(
+      (d) =>
+        !HIDDEN_DIFF_FIELDS.has(d.field) &&
+        !(excludeFields && excludeFields.has(d.field)) &&
+        !isNoopNonePair(d.before, d.after)
+    );
     if (filtered.length === 0) return '<span class="muted">내부 상태 갱신</span>';
     const sorted = [...filtered].sort((a, b) => {
       const ia = DIFF_FIELD_PRIORITY.indexOf(a.field);
@@ -384,6 +420,105 @@ export function renderDiffSummary(diffJson, { children = [] } = {}) {
   } catch {
     return '';
   }
+}
+
+export function renderAuditSummary(log, { children = [] } = {}) {
+  if (!log) return '';
+  const before = safeParseObj(log.before_json);
+  const after = safeParseObj(log.after_json);
+  const obj = after || before || {};
+  const diffRaw = safeParseObj(log.diff_json);
+  const diffArr = Array.isArray(diffRaw) ? diffRaw : [];
+  const childId = log.child_id ?? obj.child_id;
+  const childName =
+    log.child_name ||
+    (childId != null ? children.find((c) => Number(c.id) === Number(childId))?.name : '') ||
+    '';
+  const isChildInActorCols =
+    Boolean(childName) && (childName === log.actor_name || childName === log.requested_by_name);
+  const chip = (text) => `<span class="praise-diff-chip">${escapeHtml(text)}</span>`;
+  const whoPrefix = childName && !isChildInActorCols ? [childName] : [];
+
+  const entity = log.entity_type;
+  const action = log.action;
+
+  if (entity === 'praise_check') {
+    const title = obj.snapshot_title || obj.title || diffArr.find((d) => d.field === 'snapshot_title')?.after || diffArr.find((d) => d.field === 'snapshot_title')?.before || '';
+    const resVal = obj.result || '';
+    const resLabel = resVal === 'achieved' ? '달성' : resVal === 'missed' ? '미달성' : '';
+    const logYmd = getKstYmd(log.created_at);
+    const dateNote = obj.check_date && logYmd && obj.check_date !== logYmd ? formatShortDateNoWeekday(obj.check_date) : '';
+
+    if (action === 'check' || action === 'create') {
+      const text = [...whoPrefix, title, resLabel, dateNote].filter(Boolean).join(' · ');
+      return text ? chip(text) : renderDiffSummary(diffArr, { children });
+    }
+    if (action === 'uncheck' || action === 'delete') {
+      const cancelLabel = resLabel ? `${resLabel} 취소` : '체크 취소';
+      const text = [...whoPrefix, title, cancelLabel, dateNote].filter(Boolean).join(' · ');
+      return text ? chip(text) : renderDiffSummary(diffArr, { children });
+    }
+    if (action === 'approve' || action === 'reject') {
+      const text = [...whoPrefix, title, resLabel, dateNote].filter(Boolean).join(' · ');
+      return text ? chip(text) : renderDiffSummary(diffArr, { children });
+    }
+    if (action === 'update') {
+      const meaningful = diffArr.filter(
+        (d) => !HIDDEN_DIFF_FIELDS.has(d.field) && !CHECK_UPDATE_NOISE_FIELDS.has(d.field) && !isNoopNonePair(d.before, d.after)
+      );
+      const excludeFields = meaningful.length > 0 ? CHECK_UPDATE_NOISE_FIELDS : null;
+      const head = [...whoPrefix, title, dateNote].filter(Boolean).join(' · ');
+      return `${head ? chip(head) : ''}${renderDiffSummary(diffArr, { children, excludeFields })}`;
+    }
+  }
+
+  if (entity === 'praise_item') {
+    const title = obj.title || '';
+    if (action === 'create' || action === 'archive' || action === 'restore' || action === 'delete') {
+      const target = childName && obj.child_id != null ? childName : '공통';
+      const text = [target, title].filter(Boolean).join(' · ');
+      return text ? chip(text) : renderDiffSummary(diffArr, { children });
+    }
+    if (action === 'update' || action === 'bulk_import') {
+      const hasTitleChange = diffArr.some((d) => d.field === 'title');
+      const head = !hasTitleChange && title ? chip(title) : '';
+      return `${head}${renderDiffSummary(diffArr, { children })}`;
+    }
+  }
+
+  if (entity === 'praise_item_request') {
+    const title = obj.title || '';
+    const text = [...whoPrefix, title].filter(Boolean).join(' · ');
+    if (text && action !== 'update') return chip(text);
+  }
+
+  if (entity === 'money_settlement') {
+    const net = obj.net_amount != null ? formatWonSigned(obj.net_amount) : '';
+    const wk = obj.period_week_start ? `${formatShortDateNoWeekday(obj.period_week_start)}주` : '';
+    const text = [...whoPrefix, net, wk].filter(Boolean).join(' · ');
+    if (text && action !== 'update') return chip(text);
+  }
+
+  if (entity === 'time_request') {
+    const mins = Number(obj.net_minutes || 0);
+    const minText = mins !== 0 ? `${mins > 0 ? '+' : '−'}${Math.abs(mins).toLocaleString('ko-KR')}분` : '';
+    const wk = obj.target_week_start ? `${formatShortDateNoWeekday(obj.target_week_start)}주` : '';
+    const text = [...whoPrefix, minText, wk].filter(Boolean).join(' · ');
+    if (text && action !== 'update') return chip(text);
+  }
+
+  if (entity === 'allowance_rule' || entity === 'allowance_entry') {
+    const title = obj.title || '';
+    const amt = obj.amount != null ? formatWonSigned(obj.amount) : '';
+    if (action !== 'update') {
+      const text = [...whoPrefix, title, amt].filter(Boolean).join(' · ');
+      if (text) return chip(text);
+    } else if (title && !diffArr.some((d) => d.field === 'title')) {
+      return `${chip(title)}${renderDiffSummary(diffArr, { children })}`;
+    }
+  }
+
+  return renderDiffSummary(log.diff_json, { children });
 }
 
 export function formatRemindIntervalLabel(minutes) {

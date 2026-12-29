@@ -33,7 +33,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     inbox: null,
     items: [],
     itemChildFilter: 'all',
-    showInactiveItems: true,
+    showInactiveItems: false,
     historyRows: [],
     calendarCheckRows: [],
     historyViewMode: 'calendar', // 'calendar' | 'table' | 'audit'
@@ -63,35 +63,179 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
 
   let mountedRootEl = null;
 
+  function isCheckLocked(ck) {
+    if (!ck) return false;
+    return ['requested', 'settled'].includes(ck.money_status) || ['requested', 'applied'].includes(ck.time_status);
+  }
+
+  function renderParentCheckRow({ childId, childName, item, ck, selDate, isFutureDate, showChildPrefix = false }) {
+    const title = item ? item.title : ck?.snapshot_title || '(삭제된 항목)';
+    const description = String(item ? item.description || '' : ck?.item_description || '').trim();
+    const cycle = item ? item.cycle : ck?.period_type || 'daily';
+    const bAmt = item ? Number(item.bonus_amount || 0) : Number(ck?.snapshot_bonus_amount || 0);
+    const bMin = item ? Number(item.bonus_minutes || 0) : Number(ck?.snapshot_bonus_minutes || 0);
+    const pAmt = item ? Number(item.penalty_amount || 0) : Number(ck?.snapshot_penalty_amount || 0);
+    const pMin = item ? Number(item.penalty_minutes || 0) : Number(ck?.snapshot_penalty_minutes || 0);
+    const isAch = ck?.result === 'achieved';
+    const isMiss = ck?.result === 'missed';
+    const isPending = ck?.confirm_status === 'pending';
+    const isRejected = ck?.confirm_status === 'rejected';
+    const locked = isCheckLocked(ck);
+    const archivedItem = !item;
+
+    let actionsHtml = '';
+    if (locked) {
+      actionsHtml = `<span class="praise-pill is-muted">정산잠김</span>`;
+    } else if (isPending && ck) {
+      actionsHtml = `
+        <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-review-check" data-id="${ck.id}" data-decision="approve" ${state.busy ? 'disabled' : ''}>승인</button>
+        <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="check" data-id="${ck.id}" ${state.busy ? 'disabled' : ''}>반려</button>
+      `;
+    } else if (archivedItem && ck) {
+      actionsHtml = `<button type="button" class="btn btn-sm" data-action="pp-del-check" data-id="${ck.id}" ${state.busy ? 'disabled' : ''}>취소</button>`;
+    } else if (item) {
+      const achActive = isAch && !isRejected;
+      const missActive = isMiss && !isRejected;
+      actionsHtml = `
+        <button type="button" class="btn btn-sm praise-parent-btn ${achActive ? 'praise-ok-btn is-done' : ''}" data-action="pp-parent-check" data-child-id="${childId}" data-item-id="${item.id}" data-check-id="${ck?.id || ''}" data-date="${selDate}" data-result="achieved" data-confirm="${ck?.confirm_status || ''}" ${isFutureDate || state.busy ? 'disabled' : ''}>${achActive ? '달성됨' : '달성'}</button>
+        <button type="button" class="btn btn-sm praise-parent-btn ${missActive ? 'praise-danger-btn is-done' : ''}" data-action="pp-parent-check" data-child-id="${childId}" data-item-id="${item.id}" data-check-id="${ck?.id || ''}" data-date="${selDate}" data-result="missed" data-confirm="${ck?.confirm_status || ''}" ${isFutureDate || state.busy ? 'disabled' : ''}>${missActive ? '미달성됨' : '미달성'}</button>
+        ${ck && !isFutureDate ? `<button type="button" class="btn btn-sm praise-cancel-mini" data-action="pp-del-check" data-id="${ck.id}" ${state.busy ? 'disabled' : ''}>취소</button>` : ''}
+      `;
+    }
+
+    const statusBadges = [];
+    if (ck?.confirm_status && ck.confirm_status !== 'auto_approved') {
+      statusBadges.push(renderStatusBadge('확인', ck.confirm_status));
+    }
+    if (ck?.money_status && ck.money_status !== 'none') {
+      statusBadges.push(renderStatusBadge('금액', ck.money_status));
+    }
+    if (ck?.time_status && ck.time_status !== 'none') {
+      statusBadges.push(renderStatusBadge('시간', ck.time_status));
+    }
+
+    return `
+      <div class="rec-day-row praise-parent-day-row ${isPending ? 'is-pending' : isAch && !isRejected ? 'is-achieved' : isMiss && !isRejected ? 'is-missed' : ''}">
+        <div class="praise-parent-day-main">
+          <div class="praise-parent-day-title">
+            ${showChildPrefix ? `<span class="praise-target-pill">${escapeHtml(childName)}</span>` : ''}
+            <strong>${escapeHtml(title)}</strong>
+            <span class="praise-pill is-muted">${escapeHtml(CYCLE_LABELS[cycle] || cycle)}</span>
+            ${archivedItem ? `<span class="praise-pill is-muted">보관됨</span>` : ''}
+          </div>
+          ${description ? `<div class="helper-text" style="margin-top:2px;">${escapeHtml(description)}</div>` : ''}
+          <div class="praise-pill-row" style="margin-top:4px;">
+            ${renderRewardPills(bAmt, bMin, pAmt, pMin)}
+            ${statusBadges.join('')}
+          </div>
+          ${isRejected && ck?.confirm_note ? `<div class="helper-text praise-neg" style="margin-top:2px;">반려 사유: ${escapeHtml(ck.confirm_note)}</div>` : ''}
+        </div>
+        <div class="praise-parent-day-actions">
+          ${actionsHtml}
+        </div>
+      </div>
+    `;
+  }
+
   function buildDayItemsHtml(selDate) {
     const selObj = parseYmdUtc(selDate);
-    const dayItems = (state.calendarCheckRows || []).filter((r) => r.check_date === selDate);
-    if (dayItems.length === 0) {
-      return `<div style="padding:18px; text-align:center;" class="helper-text">${selObj.getUTCMonth() + 1}월 ${selObj.getUTCDate()}일에는 등록된 칭찬·벌금 기록이 없습니다.</div>`;
-    }
-    return dayItems
-      .map(
-        (r) => `
-          <div class="rec-day-row">
-            <div style="min-width:0; flex:1;">
-              <div style="font-size:13.5px; font-weight:800;">${escapeHtml(r.child_name)} · ${escapeHtml(r.snapshot_title)}</div>
-              <div class="helper-text tabular" style="margin-top:2px;">
-                <span class="${r.result === 'missed' ? 'praise-neg' : 'praise-pos'}" style="font-weight:750;">${r.result === 'achieved' ? '달성' : '미달성(벌금)'}</span>
-                · ${
-                  r.result === 'achieved'
-                    ? `+${Number(r.snapshot_bonus_amount).toLocaleString()}원 / +${r.snapshot_bonus_minutes}분`
-                    : `−${Number(r.snapshot_penalty_amount).toLocaleString()}원 / −${r.snapshot_penalty_minutes}분`
-                }
-              </div>
-            </div>
-            <div class="praise-pill-row" style="margin:0;">
-              ${r.money_status && r.money_status !== 'none' ? renderStatusBadge('금액', r.money_status) : ''}
-              ${r.time_status && r.time_status !== 'none' ? renderStatusBadge('시간', r.time_status) : ''}
-            </div>
+    const todayStr = getTodayKstDateStr();
+    const isFutureDate = selDate > todayStr;
+    const allChildren = getChildren();
+    const targetChildren =
+      state.historyChildFilter === 'all'
+        ? allChildren
+        : allChildren.filter((c) => String(c.id) === String(state.historyChildFilter));
+
+    const warnBanner = isFutureDate
+      ? `<div class="praise-warn-box" style="margin:10px 16px 0;">미래 날짜(${escapeHtml(selDate)})는 항목 미리보기만 가능하며, 달성·미달성 처리는 오늘 이전 날짜에 할 수 있습니다.</div>`
+      : '';
+
+    const sections = [];
+    for (const child of targetChildren) {
+      const applicableItems = (state.items || []).filter(
+        (it) =>
+          it.is_active &&
+          (it.child_id == null || Number(it.child_id) === Number(child.id)) &&
+          it.start_date <= selDate &&
+          (!it.end_date || it.end_date >= selDate)
+      );
+      const childChecks = (state.calendarCheckRows || []).filter(
+        (r) => r.check_date === selDate && Number(r.child_id) === Number(child.id)
+      );
+      const checkByItemId = new Map();
+      const matchedItemIds = new Set();
+      for (const ck of childChecks) {
+        if (ck.item_id != null) checkByItemId.set(Number(ck.item_id), ck);
+      }
+
+      const rowsHtml = [];
+      let achievedCnt = 0;
+      let pendingCnt = 0;
+      for (const it of applicableItems) {
+        const ck = checkByItemId.get(Number(it.id)) || null;
+        if (ck) {
+          matchedItemIds.add(Number(it.id));
+          if (ck.result === 'achieved' && ck.confirm_status !== 'rejected') achievedCnt++;
+          if (ck.confirm_status === 'pending') pendingCnt++;
+        }
+        rowsHtml.push(
+          renderParentCheckRow({
+            childId: child.id,
+            childName: child.name,
+            item: it,
+            ck,
+            selDate,
+            isFutureDate,
+            showChildPrefix: false,
+          })
+        );
+      }
+
+      for (const ck of childChecks) {
+        if (ck.item_id != null && matchedItemIds.has(Number(ck.item_id))) continue;
+        if (ck.result === 'achieved' && ck.confirm_status !== 'rejected') achievedCnt++;
+        if (ck.confirm_status === 'pending') pendingCnt++;
+        rowsHtml.push(
+          renderParentCheckRow({
+            childId: child.id,
+            childName: child.name,
+            item: null,
+            ck,
+            selDate,
+            isFutureDate,
+            showChildPrefix: false,
+          })
+        );
+      }
+
+      if (rowsHtml.length === 0) {
+        if (targetChildren.length === 1) {
+          sections.push(
+            `<div style="padding:18px; text-align:center;" class="helper-text">${selObj.getUTCMonth() + 1}월 ${selObj.getUTCDate()}일에 적용되는 칭찬 항목이나 기록이 없습니다.</div>`
+          );
+        }
+        continue;
+      }
+
+      const metaParts = [`달성 ${achievedCnt} / ${applicableItems.length}`];
+      if (pendingCnt > 0) metaParts.push(`승인대기 ${pendingCnt}`);
+
+      sections.push(`
+        <div class="praise-child-day-group">
+          <div class="praise-child-day-head">
+            <strong>${escapeHtml(child.name)}</strong>
+            <span class="helper-text tabular">${escapeHtml(metaParts.join(' · '))}</span>
           </div>
-        `
-      )
-      .join('');
+          ${rowsHtml.join('')}
+        </div>
+      `);
+    }
+
+    if (sections.length === 0) {
+      return `${warnBanner}<div style="padding:18px; text-align:center;" class="helper-text">${selObj.getUTCMonth() + 1}월 ${selObj.getUTCDate()}일에 적용되는 칭찬 항목이나 기록이 없습니다.</div>`;
+    }
+    return `${warnBanner}${sections.join('')}`;
   }
 
   const calCtrl = createWeeklyCalendarController({
@@ -184,13 +328,15 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           const { gridStart, gridEnd } = calCtrl.getGridRange();
           const qs = new URLSearchParams({ from: gridStart, to: gridEnd });
           if (state.historyChildFilter !== 'all') qs.set('child_id', state.historyChildFilter);
-          const [cal, hist] = await Promise.all([
+          const [cal, hist, itemsRes] = await Promise.all([
             apiFetch(`/api/parent/praise/calendar?${qs.toString()}`),
             apiFetch(`/api/parent/praise/history?${qs.toString()}`),
+            apiFetch('/api/parent/praise/items?include_inactive=1'),
           ]);
           state.calendarDays = cal.days || [];
           calCtrl.setCalendarDays(state.calendarDays);
           state.calendarCheckRows = hist.rows || [];
+          state.items = itemsRes.items || [];
         } else if (state.historyViewMode === 'audit') {
           const qs = new URLSearchParams();
           if (state.auditEntityFilter !== 'all') qs.set('entity_type', state.auditEntityFilter);
@@ -307,6 +453,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
               <span class="helper-text">${escapeHtml(r.child_name)} · ${escapeHtml(formatKstDateTime(r.created_at))}</span>
             </div>
             <h4 class="praise-card-h">${escapeHtml(r.title)}</h4>
+            ${r.description ? `<p class="helper-text" style="margin-top:-2px;">${escapeHtml(r.description)}</p>` : ''}
             <div class="praise-pill-row">${renderRewardPills(r.proposed_bonus_amount, r.proposed_bonus_minutes, r.proposed_penalty_amount, r.proposed_penalty_minutes)}</div>
             <p class="helper-text">주기: ${escapeHtml(CYCLE_LABELS[r.proposed_cycle] || r.proposed_cycle)} ${r.child_note ? `· 메모: "${escapeHtml(r.child_note)}"` : ''}</p>
             <div class="praise-inbox-actions">
@@ -376,6 +523,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
               <span class="helper-text">${escapeHtml(ck.child_name)} · ${escapeHtml(formatShortDateNoWeekday(ck.check_date))}</span>
             </div>
             <h4 class="praise-card-h">${escapeHtml(ck.snapshot_title)}</h4>
+            ${ck.item_description ? `<p class="helper-text" style="margin-top:-2px;">${escapeHtml(ck.item_description)}</p>` : ''}
             <div class="praise-pill-row">${renderRewardPills(ck.result === 'achieved' ? ck.snapshot_bonus_amount : 0, ck.result === 'achieved' ? ck.snapshot_bonus_minutes : 0, ck.result === 'missed' ? ck.snapshot_penalty_amount : 0, ck.result === 'missed' ? ck.snapshot_penalty_minutes : 0)}</div>
             <div class="praise-inbox-actions">
               <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-review-check" data-id="${ck.id}" data-decision="approve">확인 승인</button>
@@ -422,6 +570,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
 
   function renderItems() {
     const children = getChildren();
+    const archivedCount = (state.items || []).filter((it) => !it.is_active).length;
     const filtered = (state.items || []).filter((it) => {
       if (!state.showInactiveItems && !it.is_active) return false;
       if (state.itemChildFilter === 'all') return true;
@@ -440,6 +589,11 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                 (c) => `<button type="button" class="chip ${String(state.itemChildFilter) === String(c.id) ? 'active' : ''}" data-action="pp-item-filter" data-val="${c.id}">${escapeHtml(c.name)}</button>`
               )
               .join('')}
+            ${
+              archivedCount > 0 || state.showInactiveItems
+                ? `<button type="button" class="chip ${state.showInactiveItems ? 'active' : ''}" data-action="pp-toggle-inactive">보관됨 보기 (${archivedCount})</button>`
+                : ''
+            }
           </div>
           <div class="praise-toolbar-btns">
             <button type="button" class="btn btn-sm" data-action="pp-export-xlsx">${ICONS.download}<span>현재 항목 엑셀(.xlsx) 받기</span></button>
@@ -475,7 +629,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                               <td class="nowrap praise-col-target"><span class="praise-target-pill">${escapeHtml(it.child_name || '공통')}</span></td>
                               <td class="praise-col-title">
                                 <strong>${escapeHtml(it.title)}</strong>${it.is_active ? '' : ' <span class="praise-pill is-muted">보관됨</span>'}
-                                <div class="helper-text">${escapeHtml(it.category || '생활')}</div>
+                                <div class="helper-text">${escapeHtml(it.category || '생활')}${it.description ? ` · ${escapeHtml(it.description)}` : ''}</div>
                               </td>
                               <td><div class="praise-pill-row" style="margin:0;">${renderRewardPills(it.bonus_amount, it.bonus_minutes, it.penalty_amount, it.penalty_minutes)}</div></td>
                               <td class="nowrap">${escapeHtml(CYCLE_LABELS[it.cycle] || it.cycle)}</td>
@@ -513,6 +667,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                             </div>
                             <span class="helper-text nowrap">${escapeHtml(CYCLE_LABELS[it.cycle] || it.cycle)}</span>
                           </div>
+                          ${it.description ? `<div class="helper-text" style="margin-top:3px;">${escapeHtml(it.description)}</div>` : ''}
                           <div class="praise-pill-row">${renderRewardPills(it.bonus_amount, it.bonus_minutes, it.penalty_amount, it.penalty_minutes)}</div>
                           <div class="praise-req-top" style="margin-top:6px;">
                             <span class="helper-text tabular">${escapeHtml(it.start_date)} ~ ${escapeHtml(it.end_date || '상시')}</span>
@@ -532,7 +687,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
             }
           </div>
         </div>
-        <p class="helper-text">※ PC에서 <strong>현재 항목 엑셀(.xlsx) 받기</strong>로 내려받은 파일에서 ID를 유지해 수정·추가한 뒤 다시 업로드하면 미리보기(Diff)를 거쳐 반영되며 변경 이력에 자동 기록됩니다.</p>
+        <p class="helper-text">※ ID가 비어 있는 이전 엑셀 파일을 다시 올려도 같은 대상·항목명은 자동 매칭되어 중복 등록되지 않으며, 엑셀에서 행을 삭제해 올리면 미리보기에서 보관(비활성화) 여부를 선택할 수 있습니다.</p>
       </div>
     `;
   }
@@ -578,8 +733,8 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           ${calCtrl.render()}
           <section class="card records-card">
             <div class="records-card-head">
-              <strong style="font-size:14px;">선택한 날짜의 칭찬 · 벌금 기록</strong>
-              <span class="helper-text" style="margin:0;">날짜 클릭 시 즉시 전환</span>
+              <strong style="font-size:14px;">선택한 날짜의 칭찬 · 벌금 체크 (부모 직접 처리)</strong>
+              <span class="helper-text" style="margin:0;">달성 · 미달성 · 승인 · 반려 바로 가능</span>
             </div>
             <div id="pp-wcal-day-list" class="rb-panel-enter">
               ${buildDayItemsHtml(calCtrl.getSelectedDate())}
@@ -621,31 +776,66 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                   <th>항목 (스냅샷)</th>
                   <th class="nowrap">결과</th>
                   <th class="nowrap">금액 / 시간</th>
-                  <th class="nowrap">정산 상태 (독립)</th>
+                  <th class="nowrap">정산 · 확인 상태</th>
+                  <th class="nowrap" style="text-align:right;">처리</th>
                 </tr>
               </thead>
               <tbody>
                 ${
                   state.historyRows.length === 0
-                    ? `<tr><td colspan="6" style="text-align:center; padding:22px;" class="helper-text">조건에 맞는 기록이 없습니다.</td></tr>`
+                    ? `<tr><td colspan="7" style="text-align:center; padding:22px;" class="helper-text">조건에 맞는 기록이 없습니다.</td></tr>`
                     : state.historyRows
-                        .map(
-                          (r) => `
+                        .map((r) => {
+                          const locked = isCheckLocked(r);
+                          const isPending = r.confirm_status === 'pending';
+                          let actionHtml = '';
+                          if (locked) {
+                            actionHtml = `<span class="praise-pill is-muted">정산잠김</span>`;
+                          } else if (isPending) {
+                            actionHtml = `
+                              <div class="praise-parent-day-actions" style="justify-content:flex-end;">
+                                <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-review-check" data-id="${r.id}" data-decision="approve">승인</button>
+                                <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="check" data-id="${r.id}">반려</button>
+                              </div>
+                            `;
+                          } else {
+                            actionHtml = `
+                              <div class="praise-parent-day-actions" style="justify-content:flex-end;">
+                                ${
+                                  r.item_id != null && r.result !== 'achieved'
+                                    ? `<button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-parent-check" data-child-id="${r.child_id}" data-item-id="${r.item_id}" data-check-id="${r.id}" data-date="${r.check_date}" data-result="achieved" data-confirm="${r.confirm_status || ''}">달성</button>`
+                                    : ''
+                                }
+                                ${
+                                  r.item_id != null && r.result !== 'missed'
+                                    ? `<button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-parent-check" data-child-id="${r.child_id}" data-item-id="${r.item_id}" data-check-id="${r.id}" data-date="${r.check_date}" data-result="missed" data-confirm="${r.confirm_status || ''}">미달성</button>`
+                                    : ''
+                                }
+                                <button type="button" class="btn btn-sm praise-cancel-mini" data-action="pp-del-check" data-id="${r.id}">취소</button>
+                              </div>
+                            `;
+                          }
+                          return `
                             <tr>
                               <td class="tabular nowrap">${escapeHtml(formatShortDateNoWeekday(r.check_date))}</td>
                               <td class="nowrap"><strong>${escapeHtml(r.child_name)}</strong></td>
-                              <td>${escapeHtml(r.snapshot_title)} <span class="helper-text">(${escapeHtml(CYCLE_LABELS[r.period_type] || r.period_type)})</span></td>
+                              <td>
+                                ${escapeHtml(r.snapshot_title)} <span class="helper-text">(${escapeHtml(CYCLE_LABELS[r.period_type] || r.period_type)})</span>
+                                ${r.item_description ? `<div class="helper-text" style="margin-top:2px;">${escapeHtml(r.item_description)}</div>` : ''}
+                              </td>
                               <td class="nowrap"><span class="${r.result === 'missed' ? 'praise-neg' : 'praise-pos'}" style="font-weight:700;">${r.result === 'achieved' ? '달성' : '미달성'}</span></td>
                               <td class="tabular nowrap">${r.result === 'achieved' ? `+${Number(r.snapshot_bonus_amount).toLocaleString()}원 / +${r.snapshot_bonus_minutes}분` : `−${Number(r.snapshot_penalty_amount).toLocaleString()}원 / −${r.snapshot_penalty_minutes}분`}</td>
                               <td class="nowrap">
                                 <div class="praise-pill-row" style="margin:0;">
-                                  ${renderStatusBadge('금액', r.money_status)}
-                                  ${renderStatusBadge('시간', r.time_status)}
+                                  ${r.confirm_status && r.confirm_status !== 'auto_approved' ? renderStatusBadge('확인', r.confirm_status) : ''}
+                                  ${r.money_status && r.money_status !== 'none' ? renderStatusBadge('금액', r.money_status) : ''}
+                                  ${r.time_status && r.time_status !== 'none' ? renderStatusBadge('시간', r.time_status) : ''}
                                 </div>
                               </td>
+                              <td class="nowrap" style="text-align:right;">${actionHtml}</td>
                             </tr>
-                          `
-                        )
+                          `;
+                        })
                         .join('')
                 }
               </tbody>
@@ -967,6 +1157,18 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       const p = state.excelPreview;
       const s = p.summary || {};
       const rows = p.rows || [];
+      const createCnt = rows.filter((r) => r.mode === 'create').length;
+      const updateCnt = rows.filter((r) => r.mode === 'update').length;
+      const archiveRows = rows.filter((r) => r.mode === 'archive');
+      const archiveTotalCnt = archiveRows.length;
+      const archiveSelectedCnt = archiveRows.filter((r) => r.selected !== false).length;
+      const allArchiveChecked = archiveTotalCnt > 0 && archiveSelectedCnt === archiveTotalCnt;
+      const totalActionCnt = createCnt + updateCnt + archiveSelectedCnt;
+      const commitParts = [];
+      if (createCnt > 0) commitParts.push(`신규 ${createCnt}`);
+      if (updateCnt > 0) commitParts.push(`수정 ${updateCnt}`);
+      if (archiveSelectedCnt > 0) commitParts.push(`보관 ${archiveSelectedCnt}`);
+      const commitLabel = totalActionCnt > 0 ? `반영하기 (${commitParts.join(' · ')})` : '반영할 변경 없음';
       return `
         <div class="modal-backdrop" data-action="pp-close-modal-bg">
           <div class="modal praise-modal-lg">
@@ -976,13 +1178,22 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
             </div>
             <div class="modal-body praise-stack">
               <div class="praise-pill-row">
-                <span class="praise-pill is-ok">신규 ${s.create_count || 0}건</span>
-                <span class="praise-pill is-accent">수정 ${s.update_count || 0}건</span>
+                <span class="praise-pill is-ok">신규 ${createCnt}건</span>
+                <span class="praise-pill is-accent">수정 ${updateCnt}건</span>
+                ${archiveTotalCnt > 0 ? `<span class="praise-pill is-warn">보관(삭제) ${archiveSelectedCnt}/${archiveTotalCnt}건</span>` : ''}
                 <span class="praise-pill is-muted">변경없음 ${s.unchanged_count || 0}건</span>
                 <span class="praise-pill is-danger">오류 ${s.error_count || 0}건 (반영 제외)</span>
               </div>
               ${
-                (s.create_count || 0) + (s.update_count || 0) === 0 && (s.error_count || 0) > 0
+                archiveTotalCnt > 0
+                  ? `<label class="praise-toggle-row praise-warn-box" style="cursor:pointer; margin:0;">
+                       <input type="checkbox" ${allArchiveChecked ? 'checked' : ''} data-pp-xlsx-arch-all="1" />
+                       <span>엑셀에서 삭제된 기존 활성 항목 <strong>${archiveTotalCnt}건</strong> 함께 보관(비활성화)하기 (과거 체크 기록 보존)</span>
+                     </label>`
+                  : ''
+              }
+              ${
+                createCnt + updateCnt + archiveTotalCnt === 0 && (s.error_count || 0) > 0
                   ? `<div class="praise-reject-box" style="margin:0;"><strong>반영 가능한 정상 행이 없습니다.</strong> 아래 오류 내용을 수정해 다시 업로드해 주세요.</div>`
                   : ''
               }
@@ -993,28 +1204,41 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                   </thead>
                   <tbody>
                     ${rows
-                      .map((r) => {
+                      .map((r, idx) => {
                         const startStr = r.payload?.start_date || '';
-                        const isFutureStart = startStr && startStr > getTodayKstDateStr();
+                        const isFutureStart = r.mode === 'create' && startStr && startStr > getTodayKstDateStr();
+                        const isArchChecked = r.mode === 'archive' && r.selected !== false;
                         return `
-                          <tr>
-                            <td class="tabular muted nowrap">${r.row_num}</td>
+                          <tr class="${r.mode === 'archive' && !isArchChecked ? 'praise-row-archived' : ''}">
+                            <td class="tabular muted nowrap">${r.row_num != null ? r.row_num : '제외'}</td>
                             <td class="nowrap">
-                              <span class="praise-pill ${r.mode === 'create' ? 'is-ok' : r.mode === 'update' ? 'is-accent' : r.mode === 'error' ? 'is-danger' : 'is-muted'}">
-                                ${r.mode === 'create' ? '신규' : r.mode === 'update' ? '수정' : r.mode === 'error' ? '오류' : '유지'}
-                              </span>
+                              ${
+                                r.mode === 'archive'
+                                  ? `<label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
+                                       <input type="checkbox" ${isArchChecked ? 'checked' : ''} data-pp-xlsx-arch-idx="${idx}" />
+                                       <span class="praise-pill ${isArchChecked ? 'is-warn' : 'is-muted'}">${isArchChecked ? '보관' : '유지'}</span>
+                                     </label>`
+                                  : `<span class="praise-pill ${r.mode === 'create' ? 'is-ok' : r.mode === 'update' ? 'is-accent' : r.mode === 'error' ? 'is-danger' : 'is-muted'}">
+                                       ${r.mode === 'create' ? '신규' : r.mode === 'update' ? '수정' : r.mode === 'error' ? '오류' : '유지'}
+                                     </span>`
+                              }
                             </td>
                             <td class="nowrap">${escapeHtml(r.payload?.target_label || '전체 공통')}</td>
-                            <td>${escapeHtml(r.payload?.title || '')}</td>
+                            <td>
+                              ${r.payload?.id ? `<span class="muted tabular">#${r.payload.id}</span> ` : ''}${escapeHtml(r.payload?.title || '')}
+                              ${r.payload?.description ? `<div class="helper-text" style="margin-top:2px;">${escapeHtml(r.payload.description)}</div>` : ''}
+                            </td>
                             <td>
                               ${
                                 r.mode === 'error'
                                   ? `<span class="praise-neg">${escapeHtml((r.errors || []).join(', '))}</span>`
-                                  : r.mode === 'update'
-                                    ? `<div class="praise-diff-wrap">${renderDiffSummary(r.diffs)}</div>`
-                                    : r.mode === 'create'
-                                      ? `<div class="helper-text">신규 등록 예정 · 시작일 <strong class="tabular">${escapeHtml(startStr)}</strong>${r.payload?.end_date ? ` ~ ${escapeHtml(r.payload.end_date)}` : ' (상시)'}</div>${isFutureStart ? `<div class="praise-warn-box" style="margin-top:4px;">시작일이 오늘 이후(${escapeHtml(startStr)})입니다. 연도를 잘못 입력하지 않았는지 확인해 주세요.</div>` : ''}`
-                                      : `<span class="helper-text">변경 없음</span>`
+                                  : r.mode === 'archive'
+                                    ? `<div class="helper-text">${isArchChecked ? '업로드한 엑셀에서 삭제됨 → 보관(비활성화) 예정' : '보관하지 않고 활성 상태 유지'}</div>`
+                                    : r.mode === 'update'
+                                      ? `<div class="praise-diff-wrap">${renderDiffSummary(r.diffs)}</div>${r.match_note ? `<div class="helper-text" style="margin-top:3px;">${escapeHtml(r.match_note)}</div>` : ''}`
+                                      : r.mode === 'create'
+                                        ? `<div class="helper-text">신규 등록 예정 · 시작일 <strong class="tabular">${escapeHtml(startStr)}</strong>${r.payload?.end_date ? ` ~ ${escapeHtml(r.payload.end_date)}` : ' (상시)'}</div>${isFutureStart ? `<div class="praise-warn-box" style="margin-top:4px;">시작일이 오늘 이후(${escapeHtml(startStr)})입니다. 연도를 잘못 입력하지 않았는지 확인해 주세요.</div>` : ''}`
+                                        : `<span class="helper-text">${r.match_note ? escapeHtml(r.match_note) : '변경 없음'}</span>`
                               }
                             </td>
                           </tr>
@@ -1027,8 +1251,8 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
             </div>
             <div class="modal-foot">
               <button type="button" class="btn" data-action="pp-close-modal">취소</button>
-              <button type="button" class="btn btn-primary" data-action="pp-commit-xlsx" ${(s.create_count || 0) + (s.update_count || 0) === 0 || state.busy ? 'disabled' : ''}>
-                정상 ${(s.create_count || 0) + (s.update_count || 0)}건 반영
+              <button type="button" class="btn btn-primary" data-action="pp-commit-xlsx" ${totalActionCnt === 0 || state.busy ? 'disabled' : ''}>
+                ${escapeHtml(commitLabel)}
               </button>
             </div>
           </div>
@@ -1235,6 +1459,23 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       await handleXlsxFile(file);
       return true;
     }
+    if (e.target.dataset.ppXlsxArchAll === '1' && state.excelPreview?.rows) {
+      const checked = Boolean(e.target.checked);
+      for (const r of state.excelPreview.rows) {
+        if (r.mode === 'archive') r.selected = checked;
+      }
+      getRender()();
+      return true;
+    }
+    if (e.target.dataset.ppXlsxArchIdx != null && state.excelPreview?.rows) {
+      const idx = Number(e.target.dataset.ppXlsxArchIdx);
+      const row = state.excelPreview.rows[idx];
+      if (row && row.mode === 'archive') {
+        row.selected = Boolean(e.target.checked);
+        getRender()();
+      }
+      return true;
+    }
     if (e.target.dataset.ppRemind === 'interval') {
       try {
         await apiFetch('/api/parent/praise/reminder-settings', {
@@ -1290,6 +1531,11 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     }
     if (act === 'pp-item-filter') {
       state.itemChildFilter = btn.dataset.val;
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-toggle-inactive') {
+      state.showInactiveItems = !state.showInactiveItems;
       getRender()();
       return true;
     }
@@ -1414,7 +1660,10 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         });
         state.modal = null;
         state.excelPreview = null;
-        showToast(`엑셀 반영 완료: 신규 ${res.created}건 · 수정 ${res.updated}건`);
+        const parts = [`신규 ${res.created || 0}건`, `수정 ${res.updated || 0}건`];
+        if (res.archived > 0) parts.push(`보관 ${res.archived}건`);
+        if (res.skipped > 0) parts.push(`유지 ${res.skipped}건`);
+        showToast(`엑셀 반영 완료: ${parts.join(' · ')}`);
         await loadTabData('items');
       } catch (err) {
         showToast(err.message, true);
@@ -1475,6 +1724,8 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       return true;
     }
     if (act === 'pp-review-check') {
+      if (state.busy) return true;
+      state.busy = true;
       try {
         await apiFetch(`/api/parent/praise/checks/${btn.dataset.id}/review`, {
           method: 'POST',
@@ -1482,9 +1733,64 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         });
         showToast('달성/벌금 기록을 승인했습니다.');
         await onReloadOverview?.();
-        await loadTabData('inbox');
+        await loadTabData(state.subTab);
       } catch (err) {
         showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
+      }
+      return true;
+    }
+    if (act === 'pp-parent-check') {
+      if (state.busy) return true;
+      const childId = Number(btn.dataset.childId);
+      const itemId = Number(btn.dataset.itemId);
+      const checkId = btn.dataset.checkId ? Number(btn.dataset.checkId) : null;
+      const checkDate = btn.dataset.date || calCtrl.getSelectedDate();
+      const desired = btn.dataset.result;
+      const curConfirm = btn.dataset.confirm || '';
+      const isAlreadySameActive =
+        checkId &&
+        btn.classList.contains('is-done') &&
+        curConfirm !== 'rejected' &&
+        curConfirm !== 'pending';
+
+      state.busy = true;
+      try {
+        if (isAlreadySameActive) {
+          await apiFetch(`/api/parent/praise/checks/${checkId}`, { method: 'DELETE' });
+          showToast('체크를 취소했습니다.');
+        } else {
+          await apiFetch('/api/parent/praise/checks', {
+            method: 'POST',
+            body: { child_id: childId, item_id: itemId, check_date: checkDate, result: desired },
+          });
+          showToast(desired === 'achieved' ? '달성(칭찬)으로 처리했습니다.' : '미달성으로 처리했습니다.');
+        }
+        await onReloadOverview?.();
+        await loadTabData(state.subTab);
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
+      }
+      return true;
+    }
+    if (act === 'pp-del-check') {
+      if (state.busy) return true;
+      state.busy = true;
+      try {
+        await apiFetch(`/api/parent/praise/checks/${btn.dataset.id}`, { method: 'DELETE' });
+        showToast('체크 기록을 취소했습니다.');
+        await onReloadOverview?.();
+        await loadTabData(state.subTab);
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
       }
       return true;
     }
@@ -1511,7 +1817,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         state.modal = null;
         showToast('반려 사유와 함께 자녀에게 알렸습니다.');
         await onReloadOverview?.();
-        await loadTabData('inbox');
+        await loadTabData(state.subTab);
       } catch (err) {
         showToast(err.message, true);
       }

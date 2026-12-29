@@ -5,6 +5,7 @@ import {
   getPraiseItemById,
   createPraiseItem,
   updatePraiseItem,
+  archivePraiseItem,
   computeDiff,
   createPraiseError,
   isValidDateStr,
@@ -337,14 +338,14 @@ export async function exportPraiseItemsXlsx() {
 </worksheet>`;
 
   const guideData = [
-    ['항목ID', '기존 항목 수정 시 ID를 그대로 유지하세요. 새 항목 추가 시 빈 칸으로 두세요.'],
+    ['항목ID', '기존 항목 수정 시 ID를 그대로 유지하세요. ID가 비어 있어도 같은 대상+항목명은 자동 매칭되어 중복 등록되지 않습니다.'],
     ['대상자녀', `드롭다운 선택: ${childNames.join(' / ')}`],
     ['보너스/벌금 금액(원)', '0 이상 정수 입력 (권장 500원 단위). 달성 시 보너스, 미달성 시 벌금.'],
     ['보너스/차감 시간(분)', '0 이상 정수 입력 (음수 불가! 차감 시간도 양수로 입력하면 자동 차감됩니다).'],
     ['주기', '일간 / 주간 / 월간 / 수시 중 선택 (체크는 일별 날짜 기준으로 기록됩니다).'],
     ['적용시작일 / 종료일', 'YYYY-MM-DD 권장 (2026.12.28, 2026/12/28, 2026년 12월 28일도 자동 인식). 종료일을 비우면 상시 적용됩니다.'],
     ['부모개별확인(Y/N)', 'Y: 체크 즉시 부모 승인 대기 / N: 체크 후 정산·시간 요청 시 묶음 확인 (기본 N).'],
-    ['사용여부(Y/N)', '히스토리 보존을 위해 행 삭제 대신 N으로 변경해 보관(비활성화)하세요.'],
+    ['사용여부(Y/N)', '행을 삭제해 올리면 미리보기에서 보관(비활성화) 여부를 선택할 수 있으며, N으로 변경해도 동일하게 보관됩니다. (과거 기록 보존)'],
     ['변경 이력', '업로드 반영 시 모든 변경 내역이 source=excel_import로 감사 로그에 자동 저장됩니다.'],
   ];
   const guideRows = [
@@ -546,6 +547,51 @@ function parseYesNo(rawText, defaultVal = 0) {
   return null;
 }
 
+function normalizeItemTitle(title) {
+  return String(title || '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function makeItemMatchKey(childId, title) {
+  const cKey = childId == null || childId === '' || childId === 'all' ? 'all' : String(Number(childId));
+  return `${cKey}\0${normalizeItemTitle(title)}`;
+}
+
+function buildExistingByKeyMap(items) {
+  // Prefer active items first, then lowest ID so auto-matching targets the original item
+  const sorted = [...items].sort((a, b) => {
+    const actDiff = (b.is_active ? 1 : 0) - (a.is_active ? 1 : 0);
+    if (actDiff !== 0) return actDiff;
+    return Number(a.id) - Number(b.id);
+  });
+  const map = new Map();
+  for (const it of sorted) {
+    const key = makeItemMatchKey(it.child_id, it.title);
+    const cur = map.get(key);
+    if (!cur) {
+      map.set(key, { item: it, count: 1 });
+    } else {
+      cur.count += 1;
+    }
+  }
+  return map;
+}
+
+const DIFF_FIELDS = [
+  'child_id',
+  'category',
+  'title',
+  'description',
+  'bonus_amount',
+  'bonus_minutes',
+  'penalty_amount',
+  'penalty_minutes',
+  'cycle',
+  'start_date',
+  'end_date',
+  'requires_parent_confirm',
+  'is_active',
+];
+
 export async function parseAndPreviewPraiseXlsx(fileBuffer) {
   if (!fileBuffer || fileBuffer.length < 100) {
     throw createPraiseError(400, '유효한 Excel(.xlsx) 파일을 업로드해 주세요.');
@@ -585,11 +631,15 @@ export async function parseAndPreviewPraiseXlsx(fileBuffer) {
 
   const existingItems = getAllPraiseItems({ includeInactive: true });
   const existingById = new Map(existingItems.map((it) => [it.id, it]));
+  const existingByKey = buildExistingByKeyMap(existingItems);
   const children = getAllChildren();
   const childByName = new Map(children.map((c) => [c.name, c]));
   const todayStr = getKstParts().dateStr;
 
   const previewRows = [];
+  const matchedExistingIds = new Set();
+  const seenRowById = new Map();
+  const seenRowByKey = new Map();
   let createCount = 0;
   let updateCount = 0;
   let unchangedCount = 0;
@@ -599,7 +649,7 @@ export async function parseAndPreviewPraiseXlsx(fileBuffer) {
     if (rowNum <= headerRow.rowNum) continue;
     const idRaw = getVal(cells, '항목ID', 'ID', 'id');
     const targetRaw = getVal(cells, '대상자녀', '대상');
-    const categoryRaw = getVal(cells, '분류') || '생활';
+    const categoryCell = getVal(cells, '분류');
     const titleRaw = getVal(cells, '항목명', '항목');
     const descRaw = getVal(cells, '설명');
     const bonusAmtRaw = getVal(cells, '보너스금액(원)', '보너스금액');
@@ -615,28 +665,70 @@ export async function parseAndPreviewPraiseXlsx(fileBuffer) {
     if (!idRaw && !titleRaw && !targetRaw && !bonusAmtRaw && !penAmtRaw) continue;
 
     const errors = [];
-    let existing = null;
-    if (idRaw) {
-      const parsedId = Number(idRaw);
-      if (!Number.isInteger(parsedId) || parsedId <= 0) {
-        errors.push(`항목ID 형식 오류("${idRaw}")`);
-      } else {
-        existing = existingById.get(parsedId) || null;
-        if (!existing) errors.push(`존재하지 않는 항목ID(#${parsedId})`);
-      }
-    }
-
     if (!titleRaw) errors.push('항목명이 비어 있습니다');
 
     let childId = null;
+    let targetUnknown = false;
     if (!targetRaw || ['전체 공통', '전체공통', '공통', '전체'].includes(targetRaw)) {
       childId = null;
     } else if (childByName.has(targetRaw)) {
       childId = childByName.get(targetRaw).id;
     } else {
+      targetUnknown = true;
       errors.push(`알 수 없는 대상자녀("${targetRaw}")`);
     }
 
+    let existing = null;
+    let matchedBy = null;
+    let duplicateDbCount = 0;
+    let matchNote = '';
+    const hasExplicitId = Boolean(idRaw);
+
+    if (hasExplicitId) {
+      const parsedId = Number(idRaw);
+      if (!Number.isInteger(parsedId) || parsedId <= 0) {
+        errors.push(`항목ID 형식 오류("${idRaw}")`);
+      } else {
+        existing = existingById.get(parsedId) || null;
+        if (!existing) {
+          errors.push(`존재하지 않는 항목ID(#${parsedId})`);
+        } else {
+          matchedBy = 'id';
+          matchedExistingIds.add(existing.id);
+          if (seenRowById.has(existing.id)) {
+            errors.push(`같은 파일 내 중복된 항목ID(#${existing.id}, 행 ${seenRowById.get(existing.id)}와 중복)`);
+          } else {
+            seenRowById.set(existing.id, rowNum);
+          }
+        }
+      }
+    } else if (titleRaw && !targetUnknown) {
+      const match = existingByKey.get(makeItemMatchKey(childId, titleRaw));
+      if (match) {
+        existing = match.item;
+        matchedBy = 'title';
+        duplicateDbCount = match.count;
+        matchedExistingIds.add(existing.id);
+        matchNote = existing.is_active
+          ? `ID 공란 → 기존 #${existing.id} 자동 매칭 (중복 방지)`
+          : `ID 공란 → 보관된 기존 #${existing.id} 자동 매칭`;
+        if (duplicateDbCount > 1) {
+          matchNote += ` · 동일 이름 ${duplicateDbCount}건 중 #${existing.id} 기준`;
+        }
+      }
+    }
+
+    if (titleRaw && !targetUnknown) {
+      const key = makeItemMatchKey(childId, titleRaw);
+      const prev = seenRowByKey.get(key);
+      if (prev && (!hasExplicitId || !prev.hasExplicitId)) {
+        errors.push(`같은 파일 내 동일한 대상·항목명이 중복됩니다 (행 ${prev.rowNum}와 중복)`);
+      } else if (!prev) {
+        seenRowByKey.set(key, { rowNum, hasExplicitId });
+      }
+    }
+
+    const categoryRaw = categoryCell || existing?.category || '생활';
     const bAmt = parseNonNegNumber(bonusAmtRaw, '보너스 금액', existing ? existing.bonus_amount : 500);
     const bMin = parseNonNegNumber(bonusMinRaw, '보너스 시간', existing ? existing.bonus_minutes : 0);
     const pAmt = parseNonNegNumber(penAmtRaw, '벌금 금액', existing ? existing.penalty_amount : 0);
@@ -652,7 +744,7 @@ export async function parseAndPreviewPraiseXlsx(fileBuffer) {
       }
     }
 
-    const cycle = CYCLE_KO_TO_EN[cycleRaw || '일간'] || CYCLE_KO_TO_EN[cycleRaw];
+    const cycle = cycleRaw ? CYCLE_KO_TO_EN[cycleRaw] : existing?.cycle || 'daily';
     if (!cycle) errors.push(`유효하지 않은 주기("${cycleRaw}")`);
 
     const startDate = startRaw || existing?.start_date || todayStr;
@@ -673,7 +765,7 @@ export async function parseAndPreviewPraiseXlsx(fileBuffer) {
       child_id: childId,
       target_label: childId == null ? '전체 공통' : targetRaw,
       category: categoryRaw,
-      title: titleRaw,
+      title: matchedBy === 'title' && existing ? existing.title : titleRaw,
       description: descRaw,
       bonus_amount: bAmt.value ?? 0,
       bonus_minutes: bMin.value ?? 0,
@@ -688,39 +780,98 @@ export async function parseAndPreviewPraiseXlsx(fileBuffer) {
 
     if (errors.length > 0) {
       errorCount++;
-      previewRows.push({ row_num: rowNum, mode: 'error', payload, diffs: [], errors });
+      previewRows.push({
+        row_num: rowNum,
+        mode: 'error',
+        matched_by: matchedBy,
+        match_note: matchNote,
+        duplicate_db_count: duplicateDbCount,
+        payload,
+        diffs: [],
+        errors,
+      });
       continue;
     }
 
     if (!existing) {
       createCount++;
-      previewRows.push({ row_num: rowNum, mode: 'create', payload, diffs: [], errors: [] });
+      previewRows.push({
+        row_num: rowNum,
+        mode: 'create',
+        matched_by: null,
+        match_note: '',
+        duplicate_db_count: 0,
+        payload,
+        diffs: [],
+        errors: [],
+      });
       continue;
     }
 
-    const diffs = computeDiff(existing, payload, [
-      'child_id',
-      'category',
-      'title',
-      'description',
-      'bonus_amount',
-      'bonus_minutes',
-      'penalty_amount',
-      'penalty_minutes',
-      'cycle',
-      'start_date',
-      'end_date',
-      'requires_parent_confirm',
-      'is_active',
-    ]);
+    const diffs = computeDiff(existing, payload, DIFF_FIELDS);
 
     if (diffs.length === 0) {
       unchangedCount++;
-      previewRows.push({ row_num: rowNum, mode: 'unchanged', payload, diffs: [], errors: [] });
+      previewRows.push({
+        row_num: rowNum,
+        mode: 'unchanged',
+        matched_by: matchedBy,
+        match_note: matchNote,
+        duplicate_db_count: duplicateDbCount,
+        payload,
+        diffs: [],
+        errors: [],
+      });
     } else {
       updateCount++;
-      previewRows.push({ row_num: rowNum, mode: 'update', payload, diffs, errors: [] });
+      previewRows.push({
+        row_num: rowNum,
+        mode: 'update',
+        matched_by: matchedBy,
+        match_note: matchNote,
+        duplicate_db_count: duplicateDbCount,
+        payload,
+        diffs,
+        errors: [],
+      });
     }
+  }
+
+  // Detect active DB items omitted from the uploaded Excel file (e.g. user deleted duplicate rows)
+  const missingActiveItems = existingItems.filter(
+    (it) => Boolean(it.is_active) && !matchedExistingIds.has(it.id)
+  );
+  const defaultArchiveSelected = errorCount === 0 && matchedExistingIds.size > 0;
+  let archiveCount = 0;
+
+  for (const it of missingActiveItems) {
+    archiveCount++;
+    previewRows.push({
+      row_num: null,
+      mode: 'archive',
+      selected: defaultArchiveSelected,
+      matched_by: 'missing',
+      match_note: '업로드한 엑셀에서 제외됨 (보관/비활성화 예정)',
+      payload: {
+        id: it.id,
+        child_id: it.child_id,
+        target_label: it.child_name || '전체 공통',
+        category: it.category || '생활',
+        title: it.title,
+        description: it.description || '',
+        bonus_amount: Number(it.bonus_amount || 0),
+        bonus_minutes: Number(it.bonus_minutes || 0),
+        penalty_amount: Number(it.penalty_amount || 0),
+        penalty_minutes: Number(it.penalty_minutes || 0),
+        cycle: it.cycle || 'daily',
+        start_date: it.start_date || '',
+        end_date: it.end_date || null,
+        requires_parent_confirm: it.requires_parent_confirm ? 1 : 0,
+        is_active: 0,
+      },
+      diffs: [{ field: 'is_active', label: '사용여부', before: 1, after: 0 }],
+      errors: [],
+    });
   }
 
   return {
@@ -728,6 +879,8 @@ export async function parseAndPreviewPraiseXlsx(fileBuffer) {
       total_rows: previewRows.length,
       create_count: createCount,
       update_count: updateCount,
+      archive_count: archiveCount,
+      archive_selected_count: defaultArchiveSelected ? archiveCount : 0,
       unchanged_count: unchangedCount,
       error_count: errorCount,
     },
@@ -739,25 +892,79 @@ export function commitPraiseExcelImport(rows, actorName, nowMs = Date.now()) {
   if (!Array.isArray(rows)) throw createPraiseError(400, '적용할 엑셀 데이터가 올바르지 않습니다.');
   let created = 0;
   let updated = 0;
+  let archived = 0;
+  let skipped = 0;
 
   db.exec('BEGIN;');
   try {
+    const existingByKey = buildExistingByKeyMap(getAllPraiseItems({ includeInactive: true }));
+
     for (const r of rows) {
       if (!r || !r.payload) continue;
       if (r.mode === 'create') {
-        createPraiseItem(r.payload, actorName, 'excel_import', nowMs, {
+        const key = makeItemMatchKey(r.payload.child_id ?? null, r.payload.title);
+        const dup = existingByKey.get(key);
+        if (dup) {
+          const exist = getPraiseItemById(dup.item.id);
+          if (exist) {
+            const candidate = {
+              ...exist,
+              ...r.payload,
+              id: exist.id,
+              title: exist.title,
+              is_active: r.payload.is_active != null ? (r.payload.is_active ? 1 : 0) : exist.is_active,
+              requires_parent_confirm:
+                r.payload.requires_parent_confirm != null
+                  ? r.payload.requires_parent_confirm
+                    ? 1
+                    : 0
+                  : exist.requires_parent_confirm,
+            };
+            const diffs = computeDiff(exist, candidate, DIFF_FIELDS);
+            if (diffs.length > 0) {
+              const upd = updatePraiseItem(exist.id, candidate, actorName, 'excel_import', nowMs, {
+                action: 'bulk_import',
+                reason: `엑셀 자동 매칭 수정 (행 ${r.row_num || ''}, 중복 방지 #${exist.id})`,
+              });
+              existingByKey.set(key, { item: upd, count: dup.count });
+              updated++;
+            } else {
+              skipped++;
+            }
+            continue;
+          }
+        }
+        const createdItem = createPraiseItem(r.payload, actorName, 'excel_import', nowMs, {
           action: 'bulk_import',
           reason: `엑셀 일괄 등록 (행 ${r.row_num || ''})`,
+        });
+        existingByKey.set(makeItemMatchKey(createdItem.child_id, createdItem.title), {
+          item: createdItem,
+          count: 1,
         });
         created++;
       } else if (r.mode === 'update' && r.payload.id) {
         const exist = getPraiseItemById(Number(r.payload.id));
         if (exist) {
-          updatePraiseItem(exist.id, r.payload, actorName, 'excel_import', nowMs, {
+          const upd = updatePraiseItem(exist.id, r.payload, actorName, 'excel_import', nowMs, {
             action: 'bulk_import',
             reason: `엑셀 일괄 수정 (행 ${r.row_num || ''})`,
           });
+          existingByKey.set(makeItemMatchKey(upd.child_id, upd.title), { item: upd, count: 1 });
           updated++;
+        }
+      } else if (r.mode === 'archive' && r.payload.id) {
+        if (r.selected === false) {
+          skipped++;
+          continue;
+        }
+        const exist = getPraiseItemById(Number(r.payload.id));
+        if (exist && exist.is_active) {
+          const arch = archivePraiseItem(exist.id, actorName, 'excel_import', nowMs);
+          existingByKey.set(makeItemMatchKey(arch.child_id, arch.title), { item: arch, count: 1 });
+          archived++;
+        } else {
+          skipped++;
         }
       }
     }
@@ -767,5 +974,5 @@ export function commitPraiseExcelImport(rows, actorName, nowMs = Date.now()) {
     throw err;
   }
 
-  return { ok: true, created, updated };
+  return { ok: true, created, updated, archived, skipped };
 }

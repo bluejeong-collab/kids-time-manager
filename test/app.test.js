@@ -2334,8 +2334,8 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     const releaseParts = String(versionJson.version || '').replace(/^v/, '').split('.');
     const assetVer = Number(versionJson.asset_version);
     assert.ok(releaseParts.length >= 1 && releaseParts.every((p) => /^\d+$/.test(p)));
-    assert.ok(Number.isInteger(assetVer) && assetVer >= 30);
-    assert.equal(versionJson.version, 'v1.1');
+    assert.ok(Number.isInteger(assetVer) && assetVer >= 31);
+    assert.equal(versionJson.version, 'v1.2');
     const expectedPkg = [releaseParts[0], releaseParts[1] || '0', releaseParts[2] || '0'].join('.');
     assert.equal(pkgJson.version, expectedPkg);
     assert.ok(appCss.includes('color-scheme: dark;'));

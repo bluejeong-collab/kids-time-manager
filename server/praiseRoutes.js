@@ -397,7 +397,20 @@ export async function handleParentPraiseRoute({
         sourceDevice: 'web_ui',
       });
       broadcastUpdate(check.child_id);
-      return sendJson(res, 201, { ok: true, check });
+      return sendJson(res, 201, { ok: true, check, pending_summary: getPraisePendingSummary() });
+    }
+
+    const delParentCheckMatch = pathname.match(/^\/api\/parent\/praise\/checks\/(\d+)$/);
+    if (method === 'DELETE' && delParentCheckMatch) {
+      const result = deletePraiseCheck({
+        checkId: Number(delParentCheckMatch[1]),
+        childId: null,
+        actorRole: 'parent',
+        actorName: session.actor,
+        sourceDevice: 'web_ui',
+      });
+      broadcastUpdate(result.child_id ?? null);
+      return sendJson(res, 200, { ...result, pending_summary: getPraisePendingSummary() });
     }
 
     const checkReviewMatch = pathname.match(/^\/api\/parent\/praise\/checks\/(\d+)\/review$/);

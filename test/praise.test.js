@@ -529,3 +529,203 @@ describe('Phase 2: 10-item notification pagination, 6-week calendar API, and new
   });
 });
 
+describe('Parent direct praise checks (auto-approve, bonus/penalty toggle, delete) & Excel dedupe/archive', () => {
+  test('parent can directly mark achieved/missed on confirm-required bonus-only or penalty-only items and delete them', async () => {
+    const bonusOnlyRes = await api('/api/parent/praise/items', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        title: '발씻기 테스트',
+        child_id: junwoo.id,
+        bonus_amount: 500,
+        penalty_amount: 0,
+        cycle: 'daily',
+        start_date: '2026-12-01',
+        requires_parent_confirm: true,
+      },
+    });
+    assert.equal(bonusOnlyRes.status, 201);
+    const bonusOnlyId = bonusOnlyRes.json.item.id;
+
+    // Parent marks achieved -> confirm_status must be 'approved' (not 'pending')
+    const pAch = await api('/api/parent/praise/checks', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { child_id: junwoo.id, item_id: bonusOnlyId, check_date: '2026-12-28', result: 'achieved' },
+    });
+    assert.equal(pAch.status, 201);
+    assert.equal(pAch.json.check.confirm_status, 'approved');
+    assert.equal(pAch.json.check.confirmed_by, '아빠');
+    assert.equal(pAch.json.check.money_status, 'unsettled');
+
+    // Parent switches bonus-only item to missed (0 won penalty) -> allowed with money_status 'none'
+    const pMiss = await api('/api/parent/praise/checks', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { child_id: junwoo.id, item_id: bonusOnlyId, check_date: '2026-12-28', result: 'missed' },
+    });
+    assert.equal(pMiss.status, 201);
+    assert.equal(pMiss.json.check.result, 'missed');
+    assert.equal(pMiss.json.check.confirm_status, 'approved');
+    assert.equal(pMiss.json.check.money_status, 'none');
+
+    // Child still cannot mark missed on bonus-only item
+    const childMiss = await api(`/api/child/${junwoo.access_token}/praise/checks`, {
+      method: 'POST',
+      body: { item_id: bonusOnlyId, check_date: '2026-12-26', result: 'missed' },
+    });
+    assert.equal(childMiss.status, 400);
+
+    // Parent can delete unlocked check record
+    const delRes = await api(`/api/parent/praise/checks/${pMiss.json.check.id}`, {
+      method: 'DELETE',
+      cookie: parentCookie,
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(delRes.json.ok, true);
+    assert.equal(delRes.json.child_id, junwoo.id);
+
+    // Parent marks a child-submitted pending check directly -> clears pending state
+    const childAch = await api(`/api/child/${junwoo.access_token}/praise/checks`, {
+      method: 'POST',
+      body: { item_id: bonusOnlyId, check_date: '2026-12-28', result: 'achieved' },
+    });
+    assert.equal(childAch.status, 201);
+    assert.equal(childAch.json.check.confirm_status, 'pending');
+
+    const parentOverride = await api('/api/parent/praise/checks', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { child_id: junwoo.id, item_id: bonusOnlyId, check_date: '2026-12-28', result: 'achieved' },
+    });
+    assert.equal(parentOverride.status, 201);
+    assert.equal(parentOverride.json.check.confirm_status, 'approved');
+    assert.equal(parentOverride.json.check.confirmed_by, '아빠');
+  });
+
+  test('Excel import auto-matches ID-less duplicate rows, stays idempotent on commit, and archives omitted active items', async () => {
+    const firstCommit = await api('/api/parent/praise/items/import/commit', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        rows: [
+          {
+            row_num: 2,
+            mode: 'create',
+            payload: {
+              child_id: junwoo.id,
+              title: '발씻기 중복방지',
+              category: '일상',
+              bonus_amount: 500,
+              bonus_minutes: 0,
+              penalty_amount: 0,
+              penalty_minutes: 0,
+              cycle: 'daily',
+              start_date: '2026-12-28',
+              requires_parent_confirm: 1,
+              is_active: 1,
+            },
+          },
+        ],
+      },
+    });
+    assert.equal(firstCommit.status, 200);
+    assert.equal(firstCommit.json.created, 1);
+
+    // Committing exact same 'create' row again skips instead of duplicating
+    const repeatCommit = await api('/api/parent/praise/items/import/commit', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        rows: [
+          {
+            row_num: 2,
+            mode: 'create',
+            payload: {
+              child_id: junwoo.id,
+              title: '발씻기 중복방지',
+              category: '일상',
+              bonus_amount: 500,
+              bonus_minutes: 0,
+              penalty_amount: 0,
+              penalty_minutes: 0,
+              cycle: 'daily',
+              start_date: '2026-12-28',
+              requires_parent_confirm: 1,
+              is_active: 1,
+            },
+          },
+        ],
+      },
+    });
+    assert.equal(repeatCommit.status, 200);
+    assert.equal(repeatCommit.json.created, 0);
+    assert.equal(repeatCommit.json.skipped, 1);
+
+    // Committing modified ID-less row updates existing item instead of duplicating
+    const updCommit = await api('/api/parent/praise/items/import/commit', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        rows: [
+          {
+            row_num: 2,
+            mode: 'create',
+            payload: {
+              child_id: junwoo.id,
+              title: '  발씻기  중복방지 ',
+              category: '일상',
+              bonus_amount: 1000,
+              bonus_minutes: 0,
+              penalty_amount: 0,
+              penalty_minutes: 0,
+              cycle: 'daily',
+              start_date: '2026-12-28',
+              requires_parent_confirm: 1,
+              is_active: 1,
+            },
+          },
+        ],
+      },
+    });
+    assert.equal(updCommit.status, 200);
+    assert.equal(updCommit.json.created, 0);
+    assert.equal(updCommit.json.updated, 1);
+
+    const matches = praiseMod
+      .getAllPraiseItems({ includeInactive: true })
+      .filter((it) => it.child_id === junwoo.id && it.title === '발씻기 중복방지');
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0].bonus_amount, 1000);
+
+    // Export current xlsx, drop ID on one row AND delete another row in XML -> preview auto-matches and marks omitted row as archive
+    const fullXlsx = await excelMod.exportPraiseItemsXlsx();
+    const previewFull = await excelMod.parseAndPreviewPraiseXlsx(fullXlsx);
+    assert.equal(previewFull.summary.archive_count, 0);
+    assert.equal(previewFull.summary.error_count, 0);
+
+    // Simulate deleting rows via archive mode commit: omit target item
+    const archPreviewRow = {
+      row_num: null,
+      mode: 'archive',
+      selected: true,
+      payload: { id: matches[0].id },
+    };
+    const unselectedRow = {
+      row_num: null,
+      mode: 'archive',
+      selected: false,
+      payload: { id: praiseMod.getAllPraiseItems({ includeInactive: false }).find((it) => it.id !== matches[0].id).id },
+    };
+    const archRes = await api('/api/parent/praise/items/import/commit', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { rows: [archPreviewRow, unselectedRow] },
+    });
+    assert.equal(archRes.status, 200);
+    assert.equal(archRes.json.archived, 1);
+    assert.equal(archRes.json.skipped, 1);
+    assert.equal(praiseMod.getPraiseItemById(matches[0].id).is_active, 0);
+    assert.equal(praiseMod.getPraiseItemById(unselectedRow.payload.id).is_active, 1);
+  });
+});

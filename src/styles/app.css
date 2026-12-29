@@ -6698,3 +6698,84 @@ body.is-overtime-screen .app-version-pill {
   font-weight: 750;
 }
 
+.praise-child-day-group + .praise-child-day-group {
+  border-top: var(--divider-style);
+}
+
+.praise-child-day-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 16px;
+  background: var(--surface-subtle);
+  border-bottom: var(--divider-style);
+  font-size: 13px;
+}
+
+.praise-parent-day-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+@media (min-width: 640px) {
+  .praise-parent-day-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+}
+
+.praise-parent-day-row.is-achieved {
+  border-left: 3px solid var(--ok);
+}
+
+.praise-parent-day-row.is-missed {
+  border-left: 3px solid var(--danger);
+}
+
+.praise-parent-day-row.is-pending {
+  border-left: 3px solid var(--warn);
+}
+
+.praise-parent-day-main {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.praise-parent-day-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.praise-parent-day-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.praise-parent-btn:not(.is-done) {
+  background: var(--surface-subtle);
+  color: var(--ink);
+  border: 1px solid var(--border-strong);
+  font-weight: 750;
+}
+
+.praise-parent-btn.is-done {
+  border-width: 2px;
+}
+
+.praise-cancel-mini {
+  background: transparent;
+  color: var(--ink-muted);
+  border: 1px solid var(--border);
+}
+

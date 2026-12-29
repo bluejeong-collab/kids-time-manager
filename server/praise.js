@@ -520,9 +520,10 @@ export function getSettlementWindowStatus(childId, nowMs = Date.now()) {
 }
 
 // ---------- Daily Check Logic ----------
-function computeInitialMoneyTimeStatuses(item, result) {
+function computeInitialMoneyTimeStatuses(item, result, actorRole = 'child') {
   const needsConfirm = Boolean(item.requires_parent_confirm);
-  const confirmStatus = needsConfirm ? 'pending' : 'auto_approved';
+  const confirmStatus =
+    actorRole === 'parent' ? 'approved' : needsConfirm ? 'pending' : 'auto_approved';
 
   let moneyAmount = 0;
   let timeMinutes = 0;
@@ -564,11 +565,13 @@ export function upsertPraiseCheck({
   if (resolvedDate < item.start_date || (item.end_date && resolvedDate > item.end_date)) {
     throw createPraiseError(400, '이 항목의 적용 기간에 해당하지 않는 날짜입니다.');
   }
-  if (result === 'achieved' && item.bonus_amount === 0 && item.bonus_minutes === 0) {
-    throw createPraiseError(400, '달성 보상이 없는 벌금 전용 항목입니다.');
-  }
-  if (result === 'missed' && item.penalty_amount === 0 && item.penalty_minutes === 0) {
-    throw createPraiseError(400, '미달성 벌금이 설정되지 않은 항목입니다.');
+  if (actorRole !== 'parent') {
+    if (result === 'achieved' && item.bonus_amount === 0 && item.bonus_minutes === 0) {
+      throw createPraiseError(400, '달성 보상이 없는 벌금 전용 항목입니다.');
+    }
+    if (result === 'missed' && item.penalty_amount === 0 && item.penalty_minutes === 0) {
+      throw createPraiseError(400, '미달성 벌금이 설정되지 않은 항목입니다.');
+    }
   }
 
   const existing = db
@@ -581,9 +584,13 @@ export function upsertPraiseCheck({
     }
   }
 
+  const cleanNote = String(note || '').trim();
   const periodKey = computePeriodKey(item.cycle, resolvedDate);
   const weekStart = getWeekStart(resolvedDate);
-  const { confirmStatus, moneyStatus, timeStatus } = computeInitialMoneyTimeStatuses(item, result);
+  const { confirmStatus, moneyStatus, timeStatus } = computeInitialMoneyTimeStatuses(item, result, actorRole);
+  const confirmedBy = actorRole === 'parent' ? actorName : '';
+  const confirmedAt = actorRole === 'parent' ? nowMs : null;
+  const confirmNote = actorRole === 'parent' ? cleanNote : '';
 
   if (existing) {
     db.prepare(
@@ -591,7 +598,7 @@ export function upsertPraiseCheck({
        SET result = ?, snapshot_title = ?, snapshot_category = ?,
            snapshot_bonus_amount = ?, snapshot_penalty_amount = ?,
            snapshot_bonus_minutes = ?, snapshot_penalty_minutes = ?,
-           confirm_status = ?, confirmed_by = '', confirmed_at = NULL, confirm_note = '',
+           confirm_status = ?, confirmed_by = ?, confirmed_at = ?, confirm_note = ?,
            money_status = ?, time_status = ?, note = ?, source_device = ?, updated_at = ?
        WHERE id = ?`
     ).run(
@@ -603,9 +610,12 @@ export function upsertPraiseCheck({
       item.bonus_minutes,
       item.penalty_minutes,
       confirmStatus,
+      confirmedBy,
+      confirmedAt,
+      confirmNote,
       moneyStatus,
       timeStatus,
-      String(note || '').trim(),
+      cleanNote,
       sourceDevice,
       nowMs,
       existing.id
@@ -634,8 +644,9 @@ export function upsertPraiseCheck({
        (item_id, child_id, check_date, period_type, period_key, week_start, result,
         snapshot_title, snapshot_category, snapshot_bonus_amount, snapshot_penalty_amount,
         snapshot_bonus_minutes, snapshot_penalty_minutes,
-        confirm_status, money_status, time_status, note, created_by_role, created_by_name, source_device, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        confirm_status, confirmed_by, confirmed_at, confirm_note,
+        money_status, time_status, note, created_by_role, created_by_name, source_device, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       item.id,
@@ -652,9 +663,12 @@ export function upsertPraiseCheck({
       item.bonus_minutes,
       item.penalty_minutes,
       confirmStatus,
+      confirmedBy,
+      confirmedAt,
+      confirmNote,
       moneyStatus,
       timeStatus,
-      String(note || '').trim(),
+      cleanNote,
       actorRole,
       actorName,
       sourceDevice,
@@ -704,7 +718,7 @@ export function deletePraiseCheck({ checkId, childId = null, actorRole = 'child'
     afterObj: null,
     nowMs,
   });
-  return { ok: true, id: row.id };
+  return { ok: true, id: row.id, child_id: row.child_id };
 }
 
 export async function reviewPraiseCheck({ checkId, decision, note = '', actorName, nowMs = Date.now() }) {
@@ -1815,9 +1829,10 @@ export function getParentPraiseInbox() {
 
   const checkConfirms = db
     .prepare(
-      `SELECT pc.*, c.name AS child_name
+      `SELECT pc.*, c.name AS child_name, COALESCE(pi.description, '') AS item_description
        FROM praise_checks pc
        JOIN children c ON c.id = pc.child_id
+       LEFT JOIN praise_items pi ON pi.id = pc.item_id
        WHERE pc.confirm_status = 'pending'
        ORDER BY pc.check_date DESC, pc.id ASC`
     )
@@ -1994,15 +2009,16 @@ export function searchPraiseHistory({
   }
   const q = String(query || '').trim();
   if (q) {
-    clauses.push('(pc.snapshot_title LIKE ? OR pc.note LIKE ?)');
-    params.push(`%${q}%`, `%${q}%`);
+    clauses.push('(pc.snapshot_title LIKE ? OR pc.note LIKE ? OR COALESCE(pi.description, \'\') LIKE ?)');
+    params.push(`%${q}%`, `%${q}%`, `%${q}%`);
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   return db
     .prepare(
-      `SELECT pc.*, c.name AS child_name
+      `SELECT pc.*, c.name AS child_name, COALESCE(pi.description, '') AS item_description
        FROM praise_checks pc
        JOIN children c ON c.id = pc.child_id
+       LEFT JOIN praise_items pi ON pi.id = pc.item_id
        ${where}
        ORDER BY pc.check_date DESC, pc.id DESC
        LIMIT ?`

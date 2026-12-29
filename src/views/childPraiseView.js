@@ -411,6 +411,7 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                               ${r.result === 'achieved' ? '달성' : '미달성'}
                             </span>
                           </div>
+                          ${r.item_description ? `<div class="helper-text" style="margin-top:2px;">${escapeHtml(r.item_description)}</div>` : ''}
                           <div class="praise-pill-row">
                             ${r.money_status !== 'none' ? renderStatusBadge('금액', r.money_status) : ''}
                             ${r.time_status !== 'none' ? renderStatusBadge('시간', r.time_status) : ''}

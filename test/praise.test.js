@@ -1070,4 +1070,103 @@ describe('Parent direct praise checks (auto-approve, bonus/penalty toggle, delet
     assert.equal(execRes.json.settled_settlements.length, 1);
     assert.equal(execRes.json.settled_settlements[0].net_amount, 1000);
   });
+
+  test('supports settlement undo (reverting checks + linked regular entry), standalone regular unsettle, ledger delete cascade, and missed weekly pay-day catch-up', async () => {
+    // 1. Missed weekly pay-day catch-up + unified 0-item auto-settlement request (0 praise checks!)
+    const catchRule = praiseMod.createAllowanceRule(
+      {
+        child_id: jiwoo.id,
+        title: '지우 월요 용돈',
+        amount: 3000,
+        cycle: 'weekly',
+        pay_day: 1, // Monday
+        pay_time_hhmm: '09:00',
+        start_date: '2026-12-29', // Created Tuesday, Monday already passed this week!
+      },
+      '아빠'
+    );
+    const tue11 = Date.parse('2026-12-29T11:00:00+09:00');
+    const preUnsettledJiwoo = dbMod.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM praise_checks
+         WHERE child_id = ? AND money_status = 'unsettled' AND confirm_status IN ('auto_approved', 'approved')`
+      )
+      .get(jiwoo.id).cnt;
+    // Only test standalone 0-item path if no stray unsettled checks exist
+    const genCatch = await praiseMod.runRegularAllowanceScheduler(tue11);
+    const createdReg = genCatch.find((e) => e.linked_rule_id === catchRule.id);
+    assert.ok(createdReg, 'Missed Monday allowance should catch up on Tuesday');
+    assert.equal(createdReg.amount, 3000);
+    assert.equal(createdReg.settlement_status, 'pending');
+
+    const inboxBefore = praiseMod.getParentPraiseInbox();
+    const jiwooSettle = inboxBefore.money_settlements.find((s) => s.child_id === jiwoo.id && s.source_device === 'scheduler');
+    assert.ok(jiwooSettle, 'Unified auto-settlement request must be created even for standalone regular allowance');
+    if (preUnsettledJiwoo === 0) {
+      assert.equal(jiwooSettle.item_count, 0);
+      assert.equal(jiwooSettle.net_amount, 0);
+    }
+    assert.ok(jiwooSettle.pending_regular_amount >= 3000);
+
+    // 2. Approve unified settlement including regular allowance
+    const approveRes = await api(`/api/parent/praise/settlements/${jiwooSettle.id}/review`, {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { decision: 'approve', settle_pending_regular: true },
+    });
+    assert.equal(approveRes.status, 200);
+    assert.ok(approveRes.json.settled_regular_count >= 1);
+    const afterSettleReg = dbMod.db.prepare('SELECT settlement_status FROM allowance_entries WHERE id = ?').get(createdReg.id);
+    assert.equal(afterSettleReg.settlement_status, 'settled');
+
+    // 3. Undo the completed settlement -> restores both linked regular entry and any praise checks!
+    const undoRes = await api(`/api/parent/praise/settlements/${jiwooSettle.id}/undo`, {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { reason: '테스트 되돌리기' },
+    });
+    assert.equal(undoRes.status, 200);
+    assert.equal(undoRes.json.settlement.status, 'cancelled');
+    assert.ok(undoRes.json.reverted_regular_count >= 1);
+    const afterUndoReg = dbMod.db.prepare('SELECT settlement_status FROM allowance_entries WHERE id = ?').get(createdReg.id);
+    assert.equal(afterUndoReg.settlement_status, 'pending');
+
+    // 4. Direct regular settle -> unsettle cycle
+    const sRes = await api(`/api/parent/allowance/entries/${createdReg.id}/settle`, { method: 'POST', cookie: parentCookie, body: {} });
+    assert.equal(sRes.status, 200);
+    assert.equal(sRes.json.entry.settlement_status, 'settled');
+    const uRes = await api(`/api/parent/allowance/entries/${createdReg.id}/unsettle`, { method: 'POST', cookie: parentCookie, body: {} });
+    assert.equal(uRes.status, 200);
+    assert.equal(uRes.json.entry.settlement_status, 'pending');
+
+    // 5. Deleting a settlement-linked praise allowance entry reverts the settlement & unlocks checks
+    const pItem = praiseMod.createPraiseItem(
+      { child_id: junwoo.id, title: '삭제연동 테스트', cycle: 'daily', bonus_amount: 700, start_date: '2026-12-01' },
+      '아빠'
+    );
+    const pChk = praiseMod.upsertPraiseCheck({
+      childId: junwoo.id,
+      itemId: pItem.id,
+      checkDate: '2026-12-29',
+      result: 'achieved',
+      actorRole: 'parent',
+      actorName: '아빠',
+    });
+    const exRes = await api('/api/parent/praise/settlements/execute', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { child_id: junwoo.id, settle_now: true },
+    });
+    assert.equal(exRes.status, 200);
+    const linkedSid = exRes.json.settled_settlements[0].id;
+    const entryId = exRes.json.settled_settlements[0].linked_allowance_entry_id;
+    assert.ok(entryId);
+    const delRes = await api(`/api/parent/allowance/entries/${entryId}`, { method: 'DELETE', cookie: parentCookie });
+    assert.equal(delRes.status, 200);
+    const chkUnlocked = dbMod.db.prepare('SELECT money_status, money_settlement_id FROM praise_checks WHERE id = ?').get(pChk.id);
+    assert.equal(chkUnlocked.money_status, 'unsettled');
+    assert.equal(chkUnlocked.money_settlement_id, null);
+    const sidRow = dbMod.db.prepare('SELECT status FROM money_settlements WHERE id = ?').get(linkedSid);
+    assert.equal(sidRow.status, 'cancelled');
+  });
 });

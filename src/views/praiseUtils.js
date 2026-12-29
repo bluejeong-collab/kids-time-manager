@@ -44,6 +44,7 @@ export const ACTION_LABELS = {
   approve: '승인',
   reject: '반려',
   settle: '정산',
+  cancel: '정산취소',
   apply_time: '시간적용',
   bulk_import: '엑셀일괄',
 };

@@ -12,6 +12,7 @@ import {
   reviewItemRequest,
   createMoneySettlementRequest,
   reviewMoneySettlement,
+  undoMoneySettlement,
   executeParentSettlement,
   createTimeRequest,
   reviewTimeRequest,
@@ -20,6 +21,7 @@ import {
   deleteAllowanceRule,
   createAllowanceEntry,
   settleAllowanceEntry,
+  unsettleAllowanceEntry,
   deleteAllowanceEntry,
   getAllowanceSummary,
   getPraisePendingSummary,
@@ -467,6 +469,18 @@ export async function handleParentPraiseRoute({
       return sendJson(res, 200, { ok: true, ...result, pending_summary: getPraisePendingSummary() });
     }
 
+    const settleUndoMatch = pathname.match(/^\/api\/parent\/praise\/settlements\/(\d+)\/undo$/);
+    if (method === 'POST' && settleUndoMatch) {
+      const body = await readJsonBody(req);
+      const result = undoMoneySettlement({
+        settlementId: Number(settleUndoMatch[1]),
+        actorName: session.actor,
+        reason: body.reason || '',
+      });
+      broadcastUpdate(result.settlement.child_id);
+      return sendJson(res, 200, { ok: true, ...result, pending_summary: getPraisePendingSummary() });
+    }
+
     const timeReviewMatch = pathname.match(/^\/api\/parent\/praise\/time-requests\/(\d+)\/review$/);
     if (method === 'POST' && timeReviewMatch) {
       const body = await readJsonBody(req);
@@ -579,6 +593,13 @@ export async function handleParentPraiseRoute({
       const entry = settleAllowanceEntry(Number(settleEntryMatch[1]), session.actor);
       broadcastUpdate(entry.child_id);
       return sendJson(res, 200, { ok: true, entry });
+    }
+
+    const unsettleEntryMatch = pathname.match(/^\/api\/parent\/allowance\/entries\/(\d+)\/unsettle$/);
+    if (method === 'POST' && unsettleEntryMatch) {
+      const entry = unsettleAllowanceEntry(Number(unsettleEntryMatch[1]), session.actor);
+      broadcastUpdate(entry.child_id);
+      return sendJson(res, 200, { ok: true, entry, pending_summary: getPraisePendingSummary() });
     }
 
     const entryMatch = pathname.match(/^\/api\/parent\/allowance\/entries\/(\d+)$/);

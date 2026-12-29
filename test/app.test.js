@@ -2342,8 +2342,8 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     const releaseParts = String(versionJson.version || '').replace(/^v/, '').split('.');
     const assetVer = Number(versionJson.asset_version);
     assert.ok(releaseParts.length >= 1 && releaseParts.every((p) => /^\d+$/.test(p)));
-    assert.ok(Number.isInteger(assetVer) && assetVer >= 37);
-    assert.equal(versionJson.version, 'v1.8');
+    assert.ok(Number.isInteger(assetVer) && assetVer >= 38);
+    assert.equal(versionJson.version, 'v1.9');
     const expectedPkg = [releaseParts[0], releaseParts[1] || '0', releaseParts[2] || '0'].join('.');
     assert.equal(pkgJson.version, expectedPkg);
     assert.ok(appCss.includes('color-scheme: dark;'));
@@ -2377,6 +2377,10 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     assert.ok(parentPraiseJs.includes('pp-item-target'));
     assert.ok(childPraiseJs.includes('cp-req-target'));
     assert.ok(parentPraiseJs.includes('pp-exec-settle'));
+    assert.ok(parentPraiseJs.includes('praise-settle-group'));
+    assert.ok(parentPraiseJs.includes('pp-undo-settle'));
+    assert.ok(parentPraiseJs.includes('pp-unsettle-entry'));
+    assert.ok(appCss.includes('.praise-settle-group'));
     assert.ok(!parentPraiseJs.includes('praise-cancel-mini'));
     assert.ok(parentPraiseJs.includes('praise-inline-del'));
     assert.ok(appCss.includes('.praise-inline-del'));

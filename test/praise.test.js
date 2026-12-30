@@ -1571,5 +1571,143 @@ describe('Toss multi-account, unified money+time settlement, weekly auto-request
     const resQr = await fetch(`${baseUrl}/src/utils/qrSvg.js`);
     assert.equal(resQr.status, 200);
   });
+
+  test('parentPraiseView renders settle_modal, account_form, and auto_settle_modal without ReferenceError', async () => {
+    // Provide minimal browser globals for importing UI controller module in Node
+    const prevStorage = globalThis.localStorage;
+    const prevNav = globalThis.navigator;
+    if (!globalThis.localStorage) {
+      globalThis.localStorage = { getItem: () => null, setItem: () => {} };
+    }
+    try {
+      const { createParentPraiseController } = await import('../src/views/parentPraiseView.js');
+      let renderCount = 0;
+      const ctrl = createParentPraiseController({
+        getChildren: () => [{ id: jiwoo.id, name: jiwoo.name }],
+        getRender: () => () => {
+          renderCount += 1;
+          // Invoke renderModal on every render, mirroring parentView.js
+          ctrl.renderModal();
+        },
+        onReloadOverview: async () => {},
+      });
+
+      ctrl.state.inbox = {
+        summary: { item_requests: 0, check_confirms: 0, money_settlements: 0, regular_allowances: 0, time_requests: 0, total: 0 },
+        item_requests: [],
+        check_confirms: [],
+        money_settlements: [
+          {
+            id: 99,
+            child_id: jiwoo.id,
+            child_name: jiwoo.name,
+            period_week_start: '2026-12-28',
+            total_bonus_amount: 1000,
+            total_penalty_amount: 0,
+            net_amount: 1000,
+            item_count: 1,
+            pending_regular_amount: 3000,
+            unapplied_time_count: 1,
+            unapplied_bonus_minutes: 0,
+            unapplied_penalty_minutes: 20,
+            unapplied_net_minutes: -20,
+            requested_time_count: 0,
+            requested_time_bonus_minutes: 0,
+            requested_time_penalty_minutes: 0,
+            requested_time_net_minutes: 0,
+          },
+        ],
+        pending_regular_entries: [
+          { id: 77, child_id: jiwoo.id, child_name: jiwoo.name, title: '주간 용돈', amount: 3000, entry_date: '2026-12-28' },
+        ],
+        time_requests: [],
+        manual_settle_candidates: [
+          {
+            child_id: jiwoo.id,
+            child_name: jiwoo.name,
+            pending_check_count: 1,
+            pending_check_money_net: 500,
+            pending_check_time_count: 1,
+            pending_check_bonus_minutes: 0,
+            pending_check_penalty_minutes: 15,
+            unsettled_check_count: 1,
+            unsettled_net_amount: 1000,
+            requested_settlement_count: 0,
+            requested_settlement_net: 0,
+            pending_regular_amount: 3000,
+            unapplied_time_count: 0,
+            unapplied_bonus_minutes: 0,
+            unapplied_penalty_minutes: 0,
+            requested_time_count: 0,
+            requested_time_bonus_minutes: 0,
+            requested_time_penalty_minutes: 0,
+          },
+        ],
+        recent_settled_settlements: [],
+        recent_settled_regular_entries: [],
+        recent_settled_time_requests: [],
+      };
+      ctrl.state.bankAccounts = [
+        {
+          id: 1,
+          child_id: jiwoo.id,
+          child_name: jiwoo.name,
+          label: '유스카드',
+          bank_name: '하나은행',
+          account_number: '123-456789-01234',
+          account_type: 'youth_card',
+          is_default: true,
+        },
+        {
+          id: 2,
+          child_id: jiwoo.id,
+          child_name: jiwoo.name,
+          label: '아이통장',
+          bank_name: '토스뱅크',
+          account_number: '1000-1234-5678',
+          account_type: 'kids_account',
+          is_default: false,
+        },
+      ];
+
+      // 1. Manual settle button click -> renderModal must render Toss link, QR SVG, and time options
+      await ctrl.handleClick({ dataset: { action: 'pp-open-settle-modal', mode: 'manual', childId: String(jiwoo.id) } }, {});
+      const manualHtml = ctrl.renderModal();
+      assert.ok(manualHtml.includes('supertoss://send?'));
+      assert.ok(manualHtml.includes('<svg '));
+      assert.ok(manualHtml.includes('이번 주 반영'));
+      assert.ok(manualHtml.includes('유스카드'));
+      assert.ok(manualHtml.includes('아이통장'));
+
+      // 2. Settlement card button click -> renderModal works
+      await ctrl.handleClick({ dataset: { action: 'pp-open-settle-modal', mode: 'settlement', id: '99' } }, {});
+      const settleHtml = ctrl.renderModal();
+      assert.ok(settleHtml.includes('4,000원'));
+
+      // 3. Regular entry button click -> renderModal works
+      await ctrl.handleClick({ dataset: { action: 'pp-open-settle-modal', mode: 'regular_entry', id: '77' } }, {});
+      const regHtml = ctrl.renderModal();
+      assert.ok(regHtml.includes('3,000원'));
+
+      // 4. Account add modal -> renderModal works
+      await ctrl.handleClick({ dataset: { action: 'pp-open-account', childId: String(jiwoo.id), fromSettle: '1' } }, {});
+      const accHtml = ctrl.renderModal();
+      assert.ok(accHtml.includes('자녀 송금 계좌 추가'));
+
+      // 5. Auto-settle schedule modal -> renderModal works
+      await ctrl.handleClick({ dataset: { action: 'pp-open-auto-settle' } }, {});
+      const autoHtml = ctrl.renderModal();
+      assert.ok(autoHtml.includes('주간 자동 정산 요청 시각 설정'));
+
+      assert.equal(renderCount, 5);
+    } finally {
+      if (prevStorage === undefined) delete globalThis.localStorage;
+      else globalThis.localStorage = prevStorage;
+      if (prevNav === undefined && globalThis.navigator !== undefined) {
+        // leave navigator untouched
+      }
+    }
+  });
 });
+
 

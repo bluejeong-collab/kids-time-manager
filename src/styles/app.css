@@ -8931,7 +8931,7 @@ br.praise-mobile-only {
   font-size: 12.5px;
   background: color-mix(in srgb, var(--accent, #2563eb) 10%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 28%, var(--border));
-  color: var(--ink, var(--text));
+  color: var(--ink);
 }
 
 .praise-settle-summary-box {
@@ -8967,14 +8967,14 @@ br.praise-mobile-only {
   padding: 12px 14px;
   border-radius: 14px;
   border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 32%, var(--border));
-  background: color-mix(in srgb, var(--accent, #2563eb) 6%, var(--surface, transparent));
+  background: color-mix(in srgb, var(--accent, #2563eb) 6%, var(--surface-solid));
 }
 
 .praise-toss-box {
   padding: 12px 14px;
   border-radius: 14px;
   border: 1px solid color-mix(in srgb, #0064ff 28%, var(--border));
-  background: color-mix(in srgb, #0064ff 4%, var(--surface, transparent));
+  background: color-mix(in srgb, #0064ff 4%, var(--surface-solid));
 }
 
 .praise-toss-acc-strip {
@@ -8986,7 +8986,7 @@ br.praise-mobile-only {
   padding: 10px 12px;
   border-radius: 12px;
   border: 1px solid var(--border);
-  background: var(--surface, #fff);
+  background: var(--surface-solid);
   margin-bottom: 10px;
 }
 

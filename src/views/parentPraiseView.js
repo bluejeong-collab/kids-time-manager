@@ -1530,7 +1530,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                         </div>
                       </div>
                       <div class="praise-req-top helper-text" style="margin-top:6px; gap:6px; flex-wrap:wrap;">
-                        <span class="tabular" style="font-weight:600; color:var(--text);">${escapeHtml(acc.bank_name)} ${escapeHtml(acc.account_number)}</span>
+                        <span class="tabular" style="font-weight:600; color:var(--ink);">${escapeHtml(acc.bank_name)} ${escapeHtml(acc.account_number)}</span>
                         <div style="display:flex; gap:6px; align-items:center; margin-left:auto;">
                           ${
                             acc.is_default
@@ -2031,7 +2031,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       `;
     }
 
-    if (m.type === 'settle_modal' && state.settleModalDraft) {
+    if (state.modal.type === 'settle_modal' && state.settleModalDraft) {
       const d = state.settleModalDraft;
       const childAccounts = getAccountsForChild(d.childId);
       const selectedAcc =
@@ -2055,9 +2055,9 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
 
       return `
         <div class="modal-backdrop" data-action="pp-close-modal-bg">
-          <div class="modal-card praise-modal-lg">
+          <div class="modal praise-modal-lg">
             <div class="modal-head">
-              <h3>${escapeHtml(d.childName)} 정산 · 토스 송금</h3>
+              <h3 class="modal-title">${escapeHtml(d.childName)} 정산 · 토스 송금</h3>
               <button type="button" class="btn btn-sm" data-action="pp-close-modal">닫기</button>
             </div>
             <div class="modal-body praise-stack" style="gap:12px;">
@@ -2074,7 +2074,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                       ${
                         Number(d.pendingRegularAmount || 0) > 0
                           ? `<div class="praise-settle-line">
-                               <label class="praise-check-inline" style="margin:0; font-weight:600;">
+                               <label style="display:inline-flex; align-items:center; gap:6px; margin:0; font-weight:600; cursor:pointer;">
                                  <input type="checkbox" data-pp-settle="includeRegular" ${regIncluded ? 'checked' : ''} ${d.isRegularOnly ? 'disabled' : ''} />
                                  <span>미지급 정기 용돈 포함</span>
                                </label>
@@ -2154,7 +2154,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                                           <strong>${escapeHtml(selectedAcc.label)}</strong>
                                           <span class="praise-pill is-muted">${escapeHtml(ACCOUNT_TYPE_LABELS[selectedAcc.account_type] || '계좌')}</span>
                                         </div>
-                                        <div class="tabular helper-text" style="margin:2px 0 0; color:var(--text); font-weight:600;">
+                                        <div class="tabular helper-text" style="margin:2px 0 0; color:var(--ink); font-weight:600;">
                                           ${escapeHtml(selectedAcc.bank_name)} ${escapeHtml(selectedAcc.account_number)}
                                         </div>
                                       </div>
@@ -2204,19 +2204,19 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       `;
     }
 
-    if (m.type === 'account_form' && state.accountDraft) {
+    if (state.modal.type === 'account_form' && state.accountDraft) {
       const a = state.accountDraft;
       const children = getChildren();
       const typeMeta = ACCOUNT_TYPE_OPTIONS.find((o) => o.value === a.account_type) || ACCOUNT_TYPE_OPTIONS[0];
       const isCustomBank = a.bank_select === '__custom__';
       return `
         <div class="modal-backdrop" data-action="pp-close-modal-bg">
-          <div class="modal-card praise-modal">
+          <div class="modal">
             <div class="modal-head">
-              <h3>${a.id ? '자녀 송금 계좌 수정' : '자녀 송금 계좌 추가'}</h3>
-              <button type="button" class="btn btn-sm" data-action="pp-close-modal">닫기</button>
+              <h3 class="modal-title">${a.id ? '자녀 송금 계좌 수정' : '자녀 송금 계좌 추가'}</h3>
+              <button type="button" class="btn btn-sm" data-action="pp-close-account-modal">닫기</button>
             </div>
-            <div class="modal-body praise-form">
+            <div class="modal-body praise-stack">
               <div class="praise-field">
                 <label class="praise-label">대상 자녀</label>
                 <select class="input" data-pp-acc="child_id" ${a.id || a.lockChild ? 'disabled' : ''}>
@@ -2264,7 +2264,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                 <label class="praise-label">계좌번호</label>
                 <input class="input tabular" inputmode="numeric" placeholder="예: 1000-1234-5678 (숫자·하이픈)" maxlength="30" value="${escapeHtml(a.account_number)}" data-pp-acc="account_number" />
               </div>
-              <label class="praise-check-inline">
+              <label class="praise-toggle-row">
                 <input type="checkbox" ${a.is_default ? 'checked' : ''} data-pp-acc="is_default" />
                 <span>이 자녀의 기본 송금 계좌로 지정</span>
               </label>
@@ -2278,17 +2278,17 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       `;
     }
 
-    if (m.type === 'auto_settle_modal' && state.autoSettleDraft) {
+    if (state.modal.type === 'auto_settle_modal' && state.autoSettleDraft) {
       const cfg = state.autoSettleDraft;
       return `
         <div class="modal-backdrop" data-action="pp-close-modal-bg">
-          <div class="modal-card praise-modal">
+          <div class="modal">
             <div class="modal-head">
-              <h3>주간 자동 정산 요청 시각 설정</h3>
+              <h3 class="modal-title">주간 자동 정산 요청 시각 설정</h3>
               <button type="button" class="btn btn-sm" data-action="pp-close-modal">닫기</button>
             </div>
-            <div class="modal-body praise-form">
-              <label class="praise-check-inline">
+            <div class="modal-body praise-stack">
+              <label class="praise-toggle-row">
                 <input type="checkbox" ${cfg.praise_auto_settle_enabled ? 'checked' : ''} data-pp-autosettle="enabled" />
                 <span>지정 시각까지 미정산 항목이 남으면 자동으로 정산 요청 생성</span>
               </label>

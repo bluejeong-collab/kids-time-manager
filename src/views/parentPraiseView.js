@@ -2038,9 +2038,65 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         childAccounts.find((a) => Number(a.id) === Number(d.selectedAccountId)) ||
         childAccounts[0] ||
         null;
-      const regIncluded = d.mode === 'regular_entry' ? true : d.includeRegular;
-      const effectiveRegAmt = regIncluded ? Number(d.pendingRegularAmount || 0) : 0;
-      const praiseAmt = d.mode === 'regular_entry' ? 0 : Number(d.praiseNetAmount || 0);
+
+      const regularItems = Array.isArray(d.regularItems) ? d.regularItems : [];
+      const moneyItems = Array.isArray(d.moneyItems) ? d.moneyItems : [];
+      const timeItems = Array.isArray(d.timeItems) ? d.timeItems : [];
+      const selRegSet = new Set(Array.isArray(d.selectedRegularIds) ? d.selectedRegularIds.map(Number) : []);
+      const selMoneySet = new Set(Array.isArray(d.selectedMoneyCheckIds) ? d.selectedMoneyCheckIds.map(Number) : []);
+      const selTimeSet = new Set(Array.isArray(d.selectedTimeCheckIds) ? d.selectedTimeCheckIds.map(Number) : []);
+
+      const hasSelectableList = d.mode !== 'regular_entry' && (regularItems.length > 0 || moneyItems.length > 0);
+      const effectiveRegAmt =
+        d.mode === 'regular_entry'
+          ? Number(d.pendingRegularAmount || 0)
+          : regularItems.length > 0
+            ? regularItems.filter((r) => selRegSet.has(Number(r.id))).reduce((sum, r) => sum + Number(r.amount || 0), 0)
+            : d.includeRegular
+              ? Number(d.pendingRegularAmount || 0)
+              : 0;
+      const praiseAmt =
+        d.mode === 'regular_entry'
+          ? 0
+          : moneyItems.length > 0
+            ? moneyItems.filter((it) => selMoneySet.has(Number(it.id))).reduce((sum, it) => sum + Number(it.amount || 0), 0)
+            : Number(d.praiseNetAmount || 0);
+
+      const selectedRegCount =
+        d.mode === 'regular_entry' ? 1 : regularItems.filter((r) => selRegSet.has(Number(r.id))).length;
+      const selectedMoneyCount = moneyItems.filter((it) => selMoneySet.has(Number(it.id))).length;
+      const unselectedMoneyCount = moneyItems.length - selectedMoneyCount;
+      const unselectedRegCount = regularItems.length - selectedRegCount;
+
+      let timeBonus = Number(d.timeBonusMinutes || 0);
+      let timePenalty = Number(d.timePenaltyMinutes || 0);
+      let selectedTimeCount = timeItems.length;
+      if (timeItems.length > 0) {
+        timeBonus = 0;
+        timePenalty = 0;
+        selectedTimeCount = 0;
+        for (const t of timeItems) {
+          if (!selTimeSet.has(Number(t.id))) continue;
+          selectedTimeCount += 1;
+          const m = Number(t.minutes || 0);
+          if (m >= 0) timeBonus += m;
+          else timePenalty += Math.abs(m);
+        }
+      }
+      const timeNet = timeBonus - timePenalty;
+      const unselectedTimeCount = timeItems.length - selectedTimeCount;
+      const willApplyTime = Boolean(d.hasTime && d.timeApplyMode !== 'skip' && (timeItems.length === 0 || selectedTimeCount > 0));
+
+      const hasAnySelection =
+        d.mode === 'regular_entry' ||
+        selectedRegCount > 0 ||
+        selectedMoneyCount > 0 ||
+        willApplyTime ||
+        (!hasSelectableList && (effectiveRegAmt !== 0 || praiseAmt !== 0));
+      const isPartial =
+        d.mode !== 'regular_entry' &&
+        (unselectedMoneyCount > 0 || unselectedRegCount > 0 || (d.timeApplyMode !== 'skip' && unselectedTimeCount > 0));
+
       const totalPayout = effectiveRegAmt + praiseAmt;
       const hasTransfer = totalPayout > 0;
       const tossUrl =
@@ -2052,6 +2108,9 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
             })
           : '';
       const qrSvg = tossUrl && d.showQr ? renderQrSvg(tossUrl, { pixelSize: 168, label: `${d.childName} 토스 송금 QR` }) : '';
+
+      const allMoneyChecked = moneyItems.length > 0 && selectedMoneyCount === moneyItems.length;
+      const allTimeChecked = timeItems.length > 0 && selectedTimeCount === timeItems.length;
 
       return `
         <div class="modal-backdrop" data-action="pp-close-modal-bg">
@@ -2067,33 +2126,92 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                     ? `<div class="praise-settle-line"><span>정기 용돈</span><strong class="tabular">${escapeHtml(d.entryTitle || '정기 용돈')} · ${Number(d.pendingRegularAmount || 0).toLocaleString('ko-KR')}원</strong></div>`
                     : `
                       ${
-                        Number(d.pendingCheckCount || 0) > 0
-                          ? `<div class="praise-settle-line"><span>승인 대기 체크</span><strong class="tabular">${d.pendingCheckCount}건 자동 승인 포함</strong></div>`
-                          : ''
+                        regularItems.length > 0
+                          ? `<div class="praise-settle-group-block">
+                               <div class="praise-settle-group-head">
+                                 <span>미지급 정기 용돈 (${selectedRegCount}/${regularItems.length}건 선택)</span>
+                               </div>
+                               <div class="praise-settle-checklist">
+                                 ${regularItems
+                                   .map((r) => {
+                                     const checked = selRegSet.has(Number(r.id));
+                                     return `
+                                       <label class="praise-settle-check-row ${checked ? 'is-checked' : ''}">
+                                         <input type="checkbox" data-pp-sel-reg="${r.id}" ${checked ? 'checked' : ''} />
+                                         <span class="praise-settle-check-main">
+                                           <span class="muted tabular">${escapeHtml(formatShortDateNoWeekday(r.entry_date))}</span>
+                                           <strong>${escapeHtml(r.title)}</strong>
+                                         </span>
+                                         <strong class="tabular praise-pos">${Number(r.amount || 0).toLocaleString('ko-KR')}원</strong>
+                                       </label>
+                                     `;
+                                   })
+                                   .join('')}
+                               </div>
+                             </div>`
+                          : Number(d.pendingRegularAmount || 0) > 0
+                            ? `<div class="praise-settle-line">
+                                 <label style="display:inline-flex; align-items:center; gap:6px; margin:0; font-weight:600; cursor:pointer;">
+                                   <input type="checkbox" data-pp-settle="includeRegular" ${d.includeRegular ? 'checked' : ''} ${d.isRegularOnly ? 'disabled' : ''} />
+                                   <span>미지급 정기 용돈 포함</span>
+                                 </label>
+                                 <strong class="tabular ${d.includeRegular ? 'praise-pos' : 'muted'}">${Number(d.pendingRegularAmount).toLocaleString('ko-KR')}원</strong>
+                               </div>`
+                            : ''
                       }
                       ${
-                        Number(d.pendingRegularAmount || 0) > 0
-                          ? `<div class="praise-settle-line">
-                               <label style="display:inline-flex; align-items:center; gap:6px; margin:0; font-weight:600; cursor:pointer;">
-                                 <input type="checkbox" data-pp-settle="includeRegular" ${regIncluded ? 'checked' : ''} ${d.isRegularOnly ? 'disabled' : ''} />
-                                 <span>미지급 정기 용돈 포함</span>
-                               </label>
-                               <strong class="tabular ${regIncluded ? 'praise-pos' : 'muted'}">${Number(d.pendingRegularAmount).toLocaleString('ko-KR')}원</strong>
+                        moneyItems.length > 0
+                          ? `<div class="praise-settle-group-block">
+                               <div class="praise-settle-group-head">
+                                 <span>칭찬 · 벌금 항목 (${selectedMoneyCount}/${moneyItems.length}건 선택)</span>
+                                 <button type="button" class="praise-inline-link" data-action="pp-settle-toggle-all-money">
+                                   ${allMoneyChecked ? '전체 해제' : '전체 선택'}
+                                 </button>
+                               </div>
+                               <div class="praise-settle-checklist">
+                                 ${moneyItems
+                                   .map((it) => {
+                                     const checked = selMoneySet.has(Number(it.id));
+                                     const amt = Number(it.amount || 0);
+                                     const statusTag =
+                                       it.confirm_status === 'pending'
+                                         ? `<span class="praise-mini-tag is-warn">승인대기</span>`
+                                         : it.money_status === 'requested'
+                                           ? `<span class="praise-mini-tag">요청됨</span>`
+                                           : '';
+                                     return `
+                                       <label class="praise-settle-check-row ${checked ? 'is-checked' : ''}">
+                                         <input type="checkbox" data-pp-sel-money="${it.id}" ${checked ? 'checked' : ''} />
+                                         <span class="praise-settle-check-main">
+                                           <span class="muted tabular">${escapeHtml(formatShortDateNoWeekday(it.check_date))}</span>
+                                           <strong>${escapeHtml(it.snapshot_title)}</strong>
+                                           ${statusTag}
+                                         </span>
+                                         <strong class="tabular ${amt < 0 ? 'praise-neg' : amt > 0 ? 'praise-pos' : 'muted'}">${escapeHtml(formatWonSigned(amt))}</strong>
+                                       </label>
+                                     `;
+                                   })
+                                   .join('')}
+                               </div>
                              </div>`
-                          : ''
-                      }
-                      ${
-                        !d.isRegularOnly
-                          ? `<div class="praise-settle-line">
-                               <span>칭찬 · 벌금 정산</span>
-                               <strong class="tabular ${praiseAmt < 0 ? 'praise-neg' : praiseAmt > 0 ? 'praise-pos' : ''}">${escapeHtml(formatWonSigned(praiseAmt))}</strong>
-                             </div>`
-                          : ''
+                          : !d.isRegularOnly && praiseAmt !== 0
+                            ? `<div class="praise-settle-line">
+                                 <span>칭찬 · 벌금 정산</span>
+                                 <strong class="tabular ${praiseAmt < 0 ? 'praise-neg' : praiseAmt > 0 ? 'praise-pos' : ''}">${escapeHtml(formatWonSigned(praiseAmt))}</strong>
+                               </div>`
+                            : ''
                       }
                     `
                 }
                 <div class="praise-settle-total-row">
-                  <span>총 송금 금액</span>
+                  <div style="display:flex; flex-direction:column; gap:2px;">
+                    <span>${isPartial ? '선택 항목 송금 금액' : '총 송금 금액'}</span>
+                    ${
+                      isPartial
+                        ? `<span class="helper-text" style="margin:0; font-weight:500;">선택하지 않은 항목(${unselectedRegCount + unselectedMoneyCount}건)은 미정산으로 남습니다.</span>`
+                        : ''
+                    }
+                  </div>
                   <strong class="tabular ${totalPayout < 0 ? 'praise-neg' : 'praise-pos'}" style="font-size:20px;">
                     ${totalPayout > 0 ? `${totalPayout.toLocaleString('ko-KR')}원` : totalPayout < 0 ? `${formatWonSigned(totalPayout)} (차감)` : '0원 (송금 없음)'}
                   </strong>
@@ -2105,16 +2223,46 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                   ? `<div class="praise-settle-time-box">
                        <div class="praise-req-top" style="margin-bottom:6px;">
                          <strong style="font-size:13.5px; display:flex; align-items:center; gap:6px;">${ICONS.clock}<span>칭찬 · 벌칙 게임/미디어 시간 반영</span></strong>
-                         <span class="praise-pill ${d.timeNetMinutes < 0 ? 'is-danger' : 'is-accent'} tabular">${escapeHtml(formatMinSigned(d.timeNetMinutes))}</span>
+                         <span class="praise-pill ${timeNet < 0 ? 'is-danger' : 'is-accent'} tabular">${escapeHtml(formatMinSigned(d.timeApplyMode === 'skip' ? 0 : timeNet))}</span>
                        </div>
                        <p class="helper-text tabular" style="margin:0 0 8px;">
-                         보너스 +${Number(d.timeBonusMinutes || 0)}분 / 벌칙 차감 −${Number(d.timePenaltyMinutes || 0)}분 → 정산 확정 시 게임·미디어 잔여 시간에 즉시 반영됩니다.
+                         선택 합계: 보너스 +${timeBonus}분 / 벌칙 차감 −${timePenalty}분 → 정산 확정 시 게임·미디어 잔여 시간에 반영됩니다.
                        </p>
-                       <div class="chip-row">
+                       <div class="chip-row" style="margin-bottom:${d.timeApplyMode !== 'skip' && timeItems.length > 0 ? '8px' : '0'};">
                          <button type="button" class="chip ${d.timeApplyMode === 'current' ? 'active' : ''}" data-action="pp-settle-time-mode" data-val="current">이번 주 반영</button>
                          <button type="button" class="chip ${d.timeApplyMode === 'next' ? 'active' : ''}" data-action="pp-settle-time-mode" data-val="next">다음 주 반영</button>
                          <button type="button" class="chip ${d.timeApplyMode === 'skip' ? 'active' : ''}" data-action="pp-settle-time-mode" data-val="skip">시간 미반영</button>
                        </div>
+                       ${
+                         d.timeApplyMode !== 'skip' && timeItems.length > 0
+                           ? `<div class="praise-settle-group-block">
+                                <div class="praise-settle-group-head">
+                                  <span>시간 반영 항목 (${selectedTimeCount}/${timeItems.length}건 선택)</span>
+                                  <button type="button" class="praise-inline-link" data-action="pp-settle-toggle-all-time">
+                                    ${allTimeChecked ? '전체 해제' : '전체 선택'}
+                                  </button>
+                                </div>
+                                <div class="praise-settle-checklist">
+                                  ${timeItems
+                                    .map((t) => {
+                                      const checked = selTimeSet.has(Number(t.id));
+                                      const min = Number(t.minutes || 0);
+                                      return `
+                                        <label class="praise-settle-check-row ${checked ? 'is-checked' : ''}">
+                                          <input type="checkbox" data-pp-sel-time="${t.id}" ${checked ? 'checked' : ''} />
+                                          <span class="praise-settle-check-main">
+                                            <span class="muted tabular">${escapeHtml(formatShortDateNoWeekday(t.check_date))}</span>
+                                            <strong>${escapeHtml(t.snapshot_title)}</strong>
+                                          </span>
+                                          <strong class="tabular ${min < 0 ? 'praise-neg' : 'praise-pos'}">${escapeHtml(formatMinSigned(min))}</strong>
+                                        </label>
+                                      `;
+                                    })
+                                    .join('')}
+                                </div>
+                              </div>`
+                           : ''
+                       }
                      </div>`
                   : ''
               }
@@ -2194,9 +2342,9 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
             </div>
             <div class="modal-foot">
               <button type="button" class="btn" data-action="pp-close-modal">취소</button>
-              <button type="button" class="btn praise-ok-btn" data-action="pp-confirm-settle-modal" ${state.busy ? 'disabled' : ''}>
+              <button type="button" class="btn praise-ok-btn" data-action="pp-confirm-settle-modal" ${state.busy || !hasAnySelection ? 'disabled' : ''}>
                 <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span>
-                <span>${hasTransfer ? (d.tossOpened ? '송금 완료 · 정산 확정' : '정산 완료 확정') : '정산 완료 확정'}</span>
+                <span>${!hasAnySelection ? '항목을 선택해 주세요' : isPartial ? (d.tossOpened ? '선택 항목 송금 완료 · 정산 확정' : '선택 항목 일부 정산 확정') : hasTransfer && d.tossOpened ? '송금 완료 · 정산 확정' : '정산 완료 확정'}</span>
               </button>
             </div>
           </div>
@@ -2390,6 +2538,35 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         state.settleModalDraft.includeRegular = Boolean(e.target.checked);
         getRender()();
       }
+      return true;
+    }
+    if (e.target.dataset.ppSelReg != null && state.settleModalDraft) {
+      const id = Number(e.target.dataset.ppSelReg);
+      const next = new Set(Array.isArray(state.settleModalDraft.selectedRegularIds) ? state.settleModalDraft.selectedRegularIds.map(Number) : []);
+      if (e.target.checked) next.add(id);
+      else next.delete(id);
+      state.settleModalDraft.selectedRegularIds = Array.from(next);
+      state.settleModalDraft.tossOpened = false;
+      getRender()();
+      return true;
+    }
+    if (e.target.dataset.ppSelMoney != null && state.settleModalDraft) {
+      const id = Number(e.target.dataset.ppSelMoney);
+      const next = new Set(Array.isArray(state.settleModalDraft.selectedMoneyCheckIds) ? state.settleModalDraft.selectedMoneyCheckIds.map(Number) : []);
+      if (e.target.checked) next.add(id);
+      else next.delete(id);
+      state.settleModalDraft.selectedMoneyCheckIds = Array.from(next);
+      state.settleModalDraft.tossOpened = false;
+      getRender()();
+      return true;
+    }
+    if (e.target.dataset.ppSelTime != null && state.settleModalDraft) {
+      const id = Number(e.target.dataset.ppSelTime);
+      const next = new Set(Array.isArray(state.settleModalDraft.selectedTimeCheckIds) ? state.settleModalDraft.selectedTimeCheckIds.map(Number) : []);
+      if (e.target.checked) next.add(id);
+      else next.delete(id);
+      state.settleModalDraft.selectedTimeCheckIds = Array.from(next);
+      getRender()();
       return true;
     }
     const accField = e.target.dataset.ppAcc;
@@ -2726,6 +2903,9 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         const childId = Number(btn.dataset.childId);
         const c = (inbox.manual_settle_candidates || []).find((row) => Number(row.child_id) === childId);
         if (!c) return true;
+        const regularItems = Array.isArray(c.regular_items) ? c.regular_items : [];
+        const moneyItems = Array.isArray(c.money_check_items) ? c.money_check_items : [];
+        const timeItems = Array.isArray(c.time_check_items) ? c.time_check_items : [];
         const praiseNet =
           Number(c.unsettled_net_amount || 0) +
           Number(c.requested_settlement_net || 0) +
@@ -2740,6 +2920,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           Number(c.pending_check_penalty_minutes || 0);
         const timeNet = timeBonus - timePenalty;
         const hasTime =
+          timeItems.length > 0 ||
           Number(c.unapplied_time_count || 0) > 0 ||
           Number(c.requested_time_count || 0) > 0 ||
           Number(c.pending_check_time_count || 0) > 0;
@@ -2760,6 +2941,12 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
             Number(c.pending_check_count || 0) === 0 &&
             Number(c.requested_settlement_net || 0) === 0,
           includeRegular: Number(c.pending_regular_amount || 0) > 0,
+          regularItems,
+          moneyItems,
+          timeItems,
+          selectedRegularIds: regularItems.map((r) => Number(r.id)),
+          selectedMoneyCheckIds: moneyItems.map((it) => Number(it.id)),
+          selectedTimeCheckIds: timeItems.map((t) => Number(t.id)),
           timeNetMinutes: timeNet,
           timeBonusMinutes: timeBonus,
           timePenaltyMinutes: timePenalty,
@@ -2773,6 +2960,12 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         const sid = Number(btn.dataset.id);
         const s = (inbox.money_settlements || []).find((row) => Number(row.id) === sid);
         if (!s) return true;
+        const regularItems = Array.isArray(s.regular_items) ? s.regular_items : [];
+        const moneyItems = Array.isArray(s.money_check_items) ? s.money_check_items : [];
+        const timeItems = Array.isArray(s.time_check_items) ? s.time_check_items : [];
+        const preSelectedMoneyIds = moneyItems
+          .filter((it) => Number(it.money_settlement_id) === sid)
+          .map((it) => Number(it.id));
         const pendingReg = Number(s.pending_regular_amount || 0);
         const isRegularOnly = Number(s.item_count || 0) === 0 && pendingReg > 0;
         const timeBonus =
@@ -2781,7 +2974,9 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           Number(s.unapplied_penalty_minutes || 0) + Number(s.requested_time_penalty_minutes || 0);
         const timeNet = timeBonus - timePenalty;
         const hasTime =
-          Number(s.unapplied_time_count || 0) > 0 || Number(s.requested_time_count || 0) > 0;
+          timeItems.length > 0 ||
+          Number(s.unapplied_time_count || 0) > 0 ||
+          Number(s.requested_time_count || 0) > 0;
         const childAccs = getAccountsForChild(s.child_id);
         draft = {
           mode: 'settlement',
@@ -2795,6 +2990,12 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           pendingRegularAmount: pendingReg,
           isRegularOnly,
           includeRegular: pendingReg > 0,
+          regularItems,
+          moneyItems,
+          timeItems,
+          selectedRegularIds: regularItems.map((r) => Number(r.id)),
+          selectedMoneyCheckIds: preSelectedMoneyIds.length > 0 ? preSelectedMoneyIds : moneyItems.map((it) => Number(it.id)),
+          selectedTimeCheckIds: timeItems.map((t) => Number(t.id)),
           timeNetMinutes: timeNet,
           timeBonusMinutes: timeBonus,
           timePenaltyMinutes: timePenalty,
@@ -2823,6 +3024,12 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           pendingRegularAmount: Number(entry.amount || 0),
           isRegularOnly: true,
           includeRegular: true,
+          regularItems: [],
+          moneyItems: [],
+          timeItems: [],
+          selectedRegularIds: [],
+          selectedMoneyCheckIds: [],
+          selectedTimeCheckIds: [],
           timeNetMinutes: 0,
           timeBonusMinutes: 0,
           timePenaltyMinutes: 0,
@@ -2839,6 +3046,23 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         state.modal = { type: 'settle_modal' };
         getRender()();
       }
+      return true;
+    }
+    if (act === 'pp-settle-toggle-all-money' && state.settleModalDraft) {
+      const d = state.settleModalDraft;
+      const allIds = (d.moneyItems || []).map((it) => Number(it.id));
+      const curCount = (d.selectedMoneyCheckIds || []).length;
+      d.selectedMoneyCheckIds = curCount === allIds.length ? [] : allIds;
+      d.tossOpened = false;
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-settle-toggle-all-time' && state.settleModalDraft) {
+      const d = state.settleModalDraft;
+      const allIds = (d.timeItems || []).map((t) => Number(t.id));
+      const curCount = (d.selectedTimeCheckIds || []).length;
+      d.selectedTimeCheckIds = curCount === allIds.length ? [] : allIds;
+      getRender()();
       return true;
     }
     if (act === 'pp-settle-time-mode' && state.settleModalDraft) {
@@ -2889,22 +3113,35 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     if (act === 'pp-confirm-settle-modal' && state.settleModalDraft) {
       if (state.busy) return true;
       const d = state.settleModalDraft;
-      const applyTime = Boolean(d.hasTime && d.timeApplyMode !== 'skip');
+      const hasSelectable =
+        Array.isArray(d.regularItems) && (d.regularItems.length > 0 || (d.moneyItems || []).length > 0 || (d.timeItems || []).length > 0);
+      const applyTime = Boolean(
+        d.hasTime &&
+          d.timeApplyMode !== 'skip' &&
+          (!Array.isArray(d.timeItems) || d.timeItems.length === 0 || (d.selectedTimeCheckIds || []).length > 0)
+      );
       const timeTargetWeek = applyTime ? d.timeApplyMode : null;
       state.busy = true;
       try {
         const parts = [];
-        if (d.mode === 'manual') {
+        if (d.mode === 'manual' || (d.mode === 'settlement' && hasSelectable)) {
+          const payload = {
+            child_id: d.childId,
+            settle_now: true,
+            settle_regular: d.regularItems?.length > 0 ? d.selectedRegularIds.length > 0 : d.includeRegular,
+            include_time: applyTime,
+            time_target_week: timeTargetWeek,
+          };
+          if (hasSelectable) {
+            payload.selected_money_check_ids = d.selectedMoneyCheckIds || [];
+            payload.selected_regular_ids = d.selectedRegularIds || [];
+            payload.selected_time_check_ids = applyTime ? d.selectedTimeCheckIds || [] : [];
+          }
           const res = await apiFetch('/api/parent/praise/settlements/execute', {
             method: 'POST',
-            body: {
-              child_id: d.childId,
-              settle_now: true,
-              settle_regular: d.includeRegular,
-              include_time: applyTime,
-              time_target_week: timeTargetWeek,
-            },
+            body: payload,
           });
+          if (res.partial) parts.push('일부 정산');
           if (res.approved_count > 0) parts.push(`자동 승인 ${res.approved_count}건`);
           if (res.settled_settlements?.length > 0) parts.push(`칭찬 정산 ${res.settled_settlements.length}건`);
           if (res.settled_regular_count > 0) parts.push(`정기 용돈 ${res.settled_regular_count}건`);

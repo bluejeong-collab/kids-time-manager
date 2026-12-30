@@ -14,6 +14,7 @@ import {
   getTargetPushSubscriptionsForChildAlert,
   isValidHttpUrl,
   logNotification,
+  normalizeParentActorName,
 } from './db.js';
 
 const VAPID_PATH = path.join(DATA_DIR, 'vapid.json');
@@ -294,6 +295,7 @@ export async function dispatchEventAlerts({
   title,
   body,
   targetParents = true,
+  excludeParentActor = null,
   targetChild = false,
   tag = 'kids-time-alert',
   parentUrl = '/parent',
@@ -307,13 +309,16 @@ export async function dispatchEventAlerts({
   const dad = parents.find((p) => p.actor_key === 'dad') || null;
   const mom = parents.find((p) => p.actor_key === 'mom') || null;
   const child = childId != null ? getChildById(childId) : null;
+  const excludedParentName = normalizeParentActorName(excludeParentActor);
+  const dadExcluded = excludedParentName === '아빠';
+  const momExcluded = excludedParentName === '엄마';
 
   const eventTimestampMs = Date.now();
   const tasks = [];
 
   // 1. Web Push (앱 알림): controlled independently per target via app_notify_enabled
   if (targetParents) {
-    const parentSubs = getTargetPushSubscriptionsForParentAlert(null);
+    const parentSubs = getTargetPushSubscriptionsForParentAlert(null, excludedParentName || null);
     if (parentSubs.length > 0) {
       tasks.push(
         notifySubscriptions(parentSubs, {
@@ -370,10 +375,10 @@ export async function dispatchEventAlerts({
   }
 
   // 2. Home Assistant Webhook (HA 알림 + HA 소리): all 3 channels are completely independent
-  const dadHaNotify = Boolean(targetParents && (dad ? dad.ha_notify_enabled : true));
-  const momHaNotify = Boolean(targetParents && (mom ? mom.ha_notify_enabled : true));
-  const dadHaSound = Boolean(targetParents && (dad ? dad.ha_sound_enabled : true));
-  const momHaSound = Boolean(targetParents && (mom ? mom.ha_sound_enabled : true));
+  const dadHaNotify = Boolean(targetParents && !dadExcluded && (dad ? dad.ha_notify_enabled : true));
+  const momHaNotify = Boolean(targetParents && !momExcluded && (mom ? mom.ha_notify_enabled : true));
+  const dadHaSound = Boolean(targetParents && !dadExcluded && (dad ? dad.ha_sound_enabled : true));
+  const momHaSound = Boolean(targetParents && !momExcluded && (mom ? mom.ha_sound_enabled : true));
   const dadHaActive = dadHaNotify || dadHaSound;
   const momHaActive = momHaNotify || momHaSound;
   const effectiveHaParents = dadHaNotify || momHaNotify;

@@ -9046,4 +9046,104 @@ br.praise-mobile-only {
   display: block;
 }
 
+.praise-settle-group-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.praise-settle-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.praise-inline-link {
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent, #2563eb);
+  cursor: pointer;
+}
+
+.praise-inline-link:hover {
+  text-decoration: underline;
+}
+
+.praise-settle-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.praise-settle-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-solid);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, opacity 0.12s ease;
+}
+
+.praise-settle-check-row:not(.is-checked) {
+  opacity: 0.58;
+}
+
+.praise-settle-check-row.is-checked {
+  border-color: color-mix(in srgb, var(--accent, #2563eb) 38%, var(--border));
+}
+
+.praise-settle-check-row input[type='checkbox'] {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.praise-settle-check-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.praise-settle-check-main strong {
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.praise-mini-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--ink-muted);
+}
+
+.praise-mini-tag.is-warn {
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  border-color: color-mix(in srgb, #f59e0b 40%, var(--border));
+  color: #b45309;
+}
+
+
 

@@ -977,6 +977,14 @@ export function getParentMemberByKey(actorKeyOrName) {
   return db.prepare('SELECT * FROM parent_members WHERE actor_key = ? OR name = ?').get(raw, raw);
 }
 
+export function normalizeParentActorName(actor) {
+  const raw = String(actor || '').trim();
+  if (!raw) return '';
+  if (raw === 'dad' || raw === '아빠' || raw.includes('아빠')) return '아빠';
+  if (raw === 'mom' || raw === '엄마' || raw.includes('엄마')) return '엄마';
+  return '';
+}
+
 export function resolveParentPushActor(sub) {
   if (!sub) return '';
   if (sub.actor_name === '아빠' || sub.actor_name === '엄마') return sub.actor_name;
@@ -986,18 +994,25 @@ export function resolveParentPushActor(sub) {
   return '';
 }
 
-export function getTargetPushSubscriptionsForParentAlert(actorName = null) {
+export function getTargetPushSubscriptionsForParentAlert(actorName = null, excludeActorName = null) {
   const subs = getPushSubscriptions('parent');
   const parents = getAllParentMembers();
   const enabledNames = new Set(parents.filter((p) => Boolean(p.app_notify_enabled)).map((p) => p.name));
+  const excluded = normalizeParentActorName(excludeActorName);
 
   return subs.filter((sub) => {
     const resolved = resolveParentPushActor(sub);
+    if (excluded && resolved && resolved === excluded) {
+      return false;
+    }
     if (actorName) {
       return resolved === actorName;
     }
     if (resolved) {
       return enabledNames.has(resolved);
+    }
+    if (excluded) {
+      return Array.from(enabledNames).some((name) => name !== excluded);
     }
     return enabledNames.size > 0;
   });

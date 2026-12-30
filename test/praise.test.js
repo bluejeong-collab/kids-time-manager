@@ -1708,6 +1708,366 @@ describe('Toss multi-account, unified money+time settlement, weekly auto-request
       }
     }
   });
+
+  test('supports partial item-selection settlement (splitting requested settlements, selective regular/time, and isolated undo)', async () => {
+    // Clean state for junwoo
+    dbMod.db.prepare('DELETE FROM praise_checks WHERE child_id = ?').run(junwoo.id);
+    dbMod.db.prepare('DELETE FROM money_settlements WHERE child_id = ?').run(junwoo.id);
+    dbMod.db.prepare('DELETE FROM time_requests WHERE child_id = ?').run(junwoo.id);
+    dbMod.db.prepare("DELETE FROM allowance_entries WHERE child_id = ? AND entry_type = 'regular' AND settlement_status = 'pending'").run(junwoo.id);
+
+    const item1k = praiseMod.createPraiseItem(
+      {
+        child_id: junwoo.id,
+        title: '부분정산 항목',
+        cycle: 'daily',
+        bonus_amount: 1000,
+        penalty_amount: 0,
+        bonus_minutes: 10,
+        penalty_minutes: 0,
+        start_date: '2026-12-01',
+      },
+      '아빠'
+    );
+
+    const c1 = praiseMod.upsertPraiseCheck({
+      childId: junwoo.id,
+      itemId: item1k.id,
+      checkDate: '2026-12-27',
+      result: 'achieved',
+      actorRole: 'parent',
+      actorName: '아빠',
+    });
+    const c2 = praiseMod.upsertPraiseCheck({
+      childId: junwoo.id,
+      itemId: item1k.id,
+      checkDate: '2026-12-28',
+      result: 'achieved',
+      actorRole: 'parent',
+      actorName: '아빠',
+    });
+    const c3 = praiseMod.upsertPraiseCheck({
+      childId: junwoo.id,
+      itemId: item1k.id,
+      checkDate: '2026-12-29',
+      result: 'achieved',
+      actorRole: 'parent',
+      actorName: '아빠',
+    });
+
+    // Put all 3 checks (3,000 won) into a single requested settlement (simulating scheduler auto-request)
+    const reqRes = await api('/api/parent/praise/settlements/execute', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { child_id: junwoo.id, settle_now: false },
+    });
+    assert.equal(reqRes.status, 200);
+    const openSid = reqRes.json.settlement.id;
+    assert.equal(reqRes.json.settlement.net_amount, 3000);
+    assert.equal(reqRes.json.settlement.item_count, 3);
+
+    // Inbox exposes selectable item lists
+    const inbox1 = await api('/api/parent/praise/inbox', { cookie: parentCookie });
+    const cand1 = inbox1.json.manual_settle_candidates.find((c) => c.child_id === junwoo.id);
+    assert.equal(cand1.money_check_items.length, 3);
+    assert.equal(cand1.time_check_items.length, 3);
+
+    const nowMs = Date.now();
+    const curWeek = timeMod.getWeekStart(nowMs);
+    const balBefore = dbMod.computeWeekBalance(junwoo.id, curWeek, nowMs).totalAllowedMinutes;
+
+    // Settle ONLY c1 and c2 (2,000 won) and time for c1 only (+10 min)
+    const partialRes = await api('/api/parent/praise/settlements/execute', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        child_id: junwoo.id,
+        settle_now: true,
+        include_time: true,
+        time_target_week: 'current',
+        selected_money_check_ids: [c1.id, c2.id],
+        selected_regular_ids: [],
+        selected_time_check_ids: [c1.id],
+      },
+    });
+    assert.equal(partialRes.status, 200);
+    assert.equal(partialRes.json.partial, true);
+    assert.equal(partialRes.json.settlement.net_amount, 2000);
+    assert.equal(partialRes.json.settlement.item_count, 2);
+    assert.equal(partialRes.json.applied_time_minutes, 10);
+
+    // Remaining open requested settlement must now hold ONLY c3 (1,000 won)
+    const openAfter = dbMod.db.prepare('SELECT * FROM money_settlements WHERE id = ?').get(openSid);
+    assert.equal(openAfter.status, 'requested');
+    assert.equal(openAfter.item_count, 1);
+    assert.equal(openAfter.net_amount, 1000);
+
+    const c3After = dbMod.db.prepare('SELECT money_status, money_settlement_id, time_status FROM praise_checks WHERE id = ?').get(c3.id);
+    assert.equal(c3After.money_status, 'requested');
+    assert.equal(c3After.money_settlement_id, openSid);
+    assert.equal(c3After.time_status, 'requested');
+
+    assert.equal(dbMod.computeWeekBalance(junwoo.id, curWeek, nowMs).totalAllowedMinutes, balBefore + 10);
+
+    // Undo the partial settlement -> reverts c1 & c2 money + c1 time, leaves c3 intact in openSid!
+    const undoRes = await api(`/api/parent/praise/settlements/${partialRes.json.settlement.id}/undo`, {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { reason: '부분 정산 취소 테스트' },
+    });
+    assert.equal(undoRes.status, 200);
+    assert.equal(undoRes.json.reverted_check_count, 2);
+    assert.equal(undoRes.json.reverted_time_count, 1);
+    assert.equal(dbMod.computeWeekBalance(junwoo.id, curWeek, nowMs).totalAllowedMinutes, balBefore);
+    const c3Still = dbMod.db.prepare('SELECT money_status, money_settlement_id FROM praise_checks WHERE id = ?').get(c3.id);
+    assert.equal(c3Still.money_status, 'requested');
+    assert.equal(c3Still.money_settlement_id, openSid);
+
+    // Reject empty selection
+    const emptyRes = await api('/api/parent/praise/settlements/execute', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        child_id: junwoo.id,
+        settle_now: true,
+        include_time: false,
+        selected_money_check_ids: [],
+        selected_regular_ids: [],
+        selected_time_check_ids: [],
+      },
+    });
+    assert.equal(emptyRes.status, 400);
+
+    // UI checkbox live recalculation test
+    const prevStorage = globalThis.localStorage;
+    if (!globalThis.localStorage) {
+      globalThis.localStorage = { getItem: () => null, setItem: () => {} };
+    }
+    try {
+      const { createParentPraiseController } = await import('../src/views/parentPraiseView.js');
+      const ctrl = createParentPraiseController({
+        getChildren: () => [{ id: junwoo.id, name: junwoo.name }],
+        getRender: () => () => {},
+        onReloadOverview: async () => {},
+      });
+      ctrl.state.inbox = inbox1.json;
+      ctrl.state.bankAccounts = [
+        {
+          id: 10,
+          child_id: junwoo.id,
+          child_name: junwoo.name,
+          label: '아이통장',
+          bank_name: '토스뱅크',
+          account_number: '1000-1234-5678',
+          account_type: 'kids_account',
+          is_default: true,
+        },
+      ];
+      await ctrl.handleClick({ dataset: { action: 'pp-open-settle-modal', mode: 'manual', childId: String(junwoo.id) } }, {});
+      let html = ctrl.renderModal();
+      assert.ok(html.includes('amount=3000'));
+      assert.ok(html.includes('3,000원'));
+
+      // Uncheck c3 -> total and Toss deep link must immediately drop to 2,000원
+      ctrl.handleInput({ target: { dataset: { ppSelMoney: String(c3.id) }, checked: false } });
+      html = ctrl.renderModal();
+      assert.ok(html.includes('amount=2000'));
+      assert.ok(html.includes('선택 항목 송금 금액'));
+      assert.ok(html.includes('미정산으로 남습니다'));
+      assert.ok(html.includes('선택 항목 일부 정산 확정'));
+
+      // From partial (2/3 selected), toggle button reads '전체 선택' -> selects all 3 -> second click deselects all (0)
+      assert.ok(html.includes('전체 선택'));
+      await ctrl.handleClick({ dataset: { action: 'pp-settle-toggle-all-money' } }, {});
+      assert.equal(ctrl.state.settleModalDraft.selectedMoneyCheckIds.length, 3);
+      await ctrl.handleClick({ dataset: { action: 'pp-settle-toggle-all-money' } }, {});
+      assert.equal(ctrl.state.settleModalDraft.selectedMoneyCheckIds.length, 0);
+      await ctrl.handleClick({ dataset: { action: 'pp-settle-toggle-all-time' } }, {});
+      assert.equal(ctrl.state.settleModalDraft.selectedTimeCheckIds.length, 0);
+      html = ctrl.renderModal();
+      assert.ok(html.includes('항목을 선택해 주세요'));
+    } finally {
+      if (prevStorage === undefined) delete globalThis.localStorage;
+      else globalThis.localStorage = prevStorage;
+    }
+  });
+
+  test('parent direct check and cancel notify child and other parent while excluding the acting parent', async () => {
+    const http = await import('node:http');
+
+    // 1) Web Push subscription targeting excludes the acting parent
+    dbMod.db.prepare('DELETE FROM push_subscriptions').run();
+    const now = Date.now();
+    dbMod.db
+      .prepare(
+        `INSERT INTO push_subscriptions (role, child_id, tablet_id, actor_name, actor_label, endpoint, p256dh, auth, user_agent, created_at, last_used_at)
+         VALUES ('parent', NULL, NULL, ?, ?, ?, 'p256', 'auth', 'test', ?, ?)`
+      )
+      .run('아빠', '아빠 iPhone', 'https://push.example/dad-1', now, now);
+    dbMod.db
+      .prepare(
+        `INSERT INTO push_subscriptions (role, child_id, tablet_id, actor_name, actor_label, endpoint, p256dh, auth, user_agent, created_at, last_used_at)
+         VALUES ('parent', NULL, NULL, ?, ?, ?, 'p256', 'auth', 'test', ?, ?)`
+      )
+      .run('엄마', '엄마 iPhone', 'https://push.example/mom-1', now, now);
+
+    const excludingDad = dbMod.getTargetPushSubscriptionsForParentAlert(null, '아빠');
+    assert.deepEqual(
+      excludingDad.map((s) => s.actor_name),
+      ['엄마']
+    );
+    const excludingMom = dbMod.getTargetPushSubscriptionsForParentAlert(null, '엄마');
+    assert.deepEqual(
+      excludingMom.map((s) => s.actor_name),
+      ['아빠']
+    );
+    const allParents = dbMod.getTargetPushSubscriptionsForParentAlert(null, null);
+    assert.equal(allParents.length, 2);
+    dbMod.db.prepare('DELETE FROM push_subscriptions').run();
+
+    // 2) End-to-end HA webhook fanout + notification logs for 아빠 vs 엄마 direct checks & cancel
+    const hookHits = [];
+    const hookServer = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        let body = null;
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        } catch {
+          body = null;
+        }
+        hookHits.push({ path: req.url, body });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"ok":true}');
+      });
+    });
+
+    await new Promise((resolve) => hookServer.listen(0, '127.0.0.1', resolve));
+    const hookBase = `http://127.0.0.1:${hookServer.address().port}`;
+
+    const prevSettings = dbMod.getSettings();
+    const prevParents = dbMod.getAllParentMembers();
+    const prevJunwoo = dbMod.getChildById(junwoo.id);
+
+    try {
+      dbMod.db
+        .prepare('UPDATE settings SET ha_webhook_enabled = 1, ha_webhook_url = ?, ha_webhook_url_parent = ? WHERE id = 1')
+        .run(`${hookBase}/global`, '');
+      dbMod.db
+        .prepare("UPDATE parent_members SET ha_notify_enabled = 1, ha_sound_enabled = 1, ha_webhook_url = ? WHERE actor_key = 'dad'")
+        .run(`${hookBase}/dad`);
+      dbMod.db
+        .prepare("UPDATE parent_members SET ha_notify_enabled = 1, ha_sound_enabled = 1, ha_webhook_url = ? WHERE actor_key = 'mom'")
+        .run(`${hookBase}/mom`);
+      dbMod.db
+        .prepare('UPDATE children SET ha_notify_enabled = 1, ha_sound_enabled = 1, ha_webhook_url = ? WHERE id = ?')
+        .run(`${hookBase}/junwoo`, junwoo.id);
+
+      const item = praiseMod.createPraiseItem(
+        {
+          child_id: junwoo.id,
+          title: '직접체크 알림 테스트 항목',
+          bonus_amount: 1000,
+          penalty_amount: 500,
+          bonus_minutes: 10,
+          penalty_minutes: 5,
+          cycle: 'daily',
+          start_date: '2026-12-01',
+        },
+        '아빠'
+      );
+
+      // Login as 엄마 too
+      const momLoginRes = await fetch(`${baseUrl}/api/parent/auth/login-pin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: '1234', actor_name: '엄마' }),
+      });
+      assert.equal(momLoginRes.status, 200);
+      const momCookie = momLoginRes.headers.get('set-cookie').split(';')[0];
+
+      // A) 아빠 presses achieved direct check -> 엄마 + 준우 notified, 아빠 excluded!
+      hookHits.length = 0;
+      const dadAchieved = await api('/api/parent/praise/checks', {
+        method: 'POST',
+        cookie: parentCookie, // 아빠
+        body: { child_id: junwoo.id, item_id: item.id, check_date: '2026-12-27', result: 'achieved' },
+      });
+      assert.equal(dadAchieved.status, 201);
+      assert.ok(hookHits.some((h) => h.path === '/mom'), '엄마 webhook must fire when 아빠 checks');
+      assert.ok(hookHits.some((h) => h.path === '/junwoo'), '자녀 webhook must fire when 아빠 checks');
+      assert.ok(!hookHits.some((h) => h.path === '/dad'), '아빠 webhook must NOT fire when 아빠 checks');
+      const momHit = hookHits.find((h) => h.path === '/mom');
+      assert.equal(momHit.body.event, 'praise_parent_check_achieved');
+      assert.equal(momHit.body.notify_dad, false);
+      assert.equal(momHit.body.sound_dad, false);
+      assert.equal(momHit.body.notify_mom, true);
+      assert.equal(momHit.body.notify_child, true);
+      assert.ok(momHit.body.title.includes('달성 체크 (아빠)'));
+      assert.ok(momHit.body.message.includes('+1,000원'));
+      assert.ok(momHit.body.message.includes('+10분'));
+
+      // B) 아빠 cancels the check -> 엄마 + 준우 notified of cancellation, 아빠 excluded!
+      hookHits.length = 0;
+      const dadCancel = await api(`/api/parent/praise/checks/${dadAchieved.json.check.id}`, {
+        method: 'DELETE',
+        cookie: parentCookie,
+      });
+      assert.equal(dadCancel.status, 200);
+      assert.ok(hookHits.some((h) => h.path === '/mom'));
+      assert.ok(hookHits.some((h) => h.path === '/junwoo'));
+      assert.ok(!hookHits.some((h) => h.path === '/dad'));
+      const momCancelHit = hookHits.find((h) => h.path === '/mom');
+      assert.equal(momCancelHit.body.event, 'praise_parent_check_cancelled');
+      assert.ok(momCancelHit.body.title.includes('체크 취소 (아빠)'));
+
+      // C) 엄마 presses missed direct check -> 아빠 + 준우 notified, 엄마 excluded!
+      hookHits.length = 0;
+      const momMissed = await api('/api/parent/praise/checks', {
+        method: 'POST',
+        cookie: momCookie, // 엄마
+        body: { child_id: junwoo.id, item_id: item.id, check_date: '2026-12-28', result: 'missed' },
+      });
+      assert.equal(momMissed.status, 201);
+      assert.ok(hookHits.some((h) => h.path === '/dad'), '아빠 webhook must fire when 엄마 checks');
+      assert.ok(hookHits.some((h) => h.path === '/junwoo'), '자녀 webhook must fire when 엄마 checks');
+      assert.ok(!hookHits.some((h) => h.path === '/mom'), '엄마 webhook must NOT fire when 엄마 checks');
+      const dadHit = hookHits.find((h) => h.path === '/dad');
+      assert.equal(dadHit.body.event, 'praise_parent_check_missed');
+      assert.equal(dadHit.body.notify_mom, false);
+      assert.equal(dadHit.body.sound_mom, false);
+      assert.equal(dadHit.body.notify_dad, true);
+      assert.equal(dadHit.body.notify_child, true);
+      assert.ok(dadHit.body.title.includes('미달성 체크 (엄마)'));
+      assert.ok(dadHit.body.message.includes('-500원'));
+      assert.ok(dadHit.body.message.includes('-5분'));
+
+      // Check notifications_log contains all 3 events
+      const logs = dbMod.db
+        .prepare('SELECT event_type, title FROM notifications_log WHERE child_id = ? ORDER BY id DESC LIMIT 5')
+        .all(junwoo.id);
+      const types = logs.map((l) => l.event_type);
+      assert.ok(types.includes('praise_parent_check_achieved'));
+      assert.ok(types.includes('praise_parent_check_cancelled'));
+      assert.ok(types.includes('praise_parent_check_missed'));
+    } finally {
+      dbMod.db
+        .prepare('UPDATE settings SET ha_webhook_enabled = ?, ha_webhook_url = ?, ha_webhook_url_parent = ? WHERE id = 1')
+        .run(prevSettings.ha_webhook_enabled, prevSettings.ha_webhook_url || '', prevSettings.ha_webhook_url_parent || '');
+      for (const p of prevParents) {
+        dbMod.db
+          .prepare('UPDATE parent_members SET ha_notify_enabled = ?, ha_sound_enabled = ?, ha_webhook_url = ? WHERE id = ?')
+          .run(p.ha_notify_enabled, p.ha_sound_enabled, p.ha_webhook_url || '', p.id);
+      }
+      dbMod.db
+        .prepare('UPDATE children SET ha_notify_enabled = ?, ha_sound_enabled = ?, ha_webhook_url = ? WHERE id = ?')
+        .run(prevJunwoo.ha_notify_enabled, prevJunwoo.ha_sound_enabled, prevJunwoo.ha_webhook_url || '', prevJunwoo.id);
+      hookServer.closeAllConnections?.();
+      await new Promise((resolve) => hookServer.close(resolve));
+    }
+  });
 });
+
 
 

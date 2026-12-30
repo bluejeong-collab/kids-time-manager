@@ -7,6 +7,7 @@ import {
   restorePraiseItem,
   upsertPraiseCheck,
   deletePraiseCheck,
+  notifyParentDirectCheck,
   reviewPraiseCheck,
   createItemRequest,
   reviewItemRequest,
@@ -459,19 +460,23 @@ export async function handleParentPraiseRoute({
         actorName: session.actor,
         sourceDevice: 'web_ui',
       });
+      await notifyParentDirectCheck({ check, action: 'check', actorName: session.actor });
       broadcastUpdate(check.child_id);
       return sendJson(res, 201, { ok: true, check, pending_summary: getPraisePendingSummary() });
     }
 
     const delParentCheckMatch = pathname.match(/^\/api\/parent\/praise\/checks\/(\d+)$/);
     if (method === 'DELETE' && delParentCheckMatch) {
-      const result = deletePraiseCheck({
+      const { deleted, ...result } = deletePraiseCheck({
         checkId: Number(delParentCheckMatch[1]),
         childId: null,
         actorRole: 'parent',
         actorName: session.actor,
         sourceDevice: 'web_ui',
       });
+      if (deleted) {
+        await notifyParentDirectCheck({ check: deleted, action: 'uncheck', actorName: session.actor });
+      }
       broadcastUpdate(result.child_id ?? null);
       return sendJson(res, 200, { ...result, pending_summary: getPraisePendingSummary() });
     }
@@ -514,6 +519,9 @@ export async function handleParentPraiseRoute({
         settleRegular: body.settle_regular !== false,
         timeTargetWeek: body.time_target_week || null,
         timeTargetWeekStart: body.time_target_week_start || null,
+        selectedMoneyCheckIds: Array.isArray(body.selected_money_check_ids) ? body.selected_money_check_ids : null,
+        selectedRegularIds: Array.isArray(body.selected_regular_ids) ? body.selected_regular_ids : null,
+        selectedTimeCheckIds: Array.isArray(body.selected_time_check_ids) ? body.selected_time_check_ids : null,
       });
       broadcastUpdate(result.child_id);
       return sendJson(res, 200, { ok: true, ...result, pending_summary: getPraisePendingSummary() });

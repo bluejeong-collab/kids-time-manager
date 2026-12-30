@@ -2343,7 +2343,7 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     const assetVer = Number(versionJson.asset_version);
     assert.ok(releaseParts.length >= 1 && releaseParts.every((p) => /^\d+$/.test(p)));
     assert.ok(Number.isInteger(assetVer) && assetVer >= 39);
-    assert.equal(versionJson.version, 'v1.9.5');
+    assert.equal(versionJson.version, 'v1.9.6');
     const expectedPkg = [releaseParts[0], releaseParts[1] || '0', releaseParts[2] || '0'].join('.');
     assert.equal(pkgJson.version, expectedPkg);
     assert.ok(appCss.includes('color-scheme: dark;'));
@@ -2366,9 +2366,10 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     const praiseUtilsJs = fs.readFileSync(path.join(process.cwd(), 'src', 'views', 'praiseUtils.js'), 'utf8');
     assert.ok(childViewJs.includes('renderVersionPill'));
     assert.ok(tabletViewJs.includes('renderVersionPill'));
-    assert.ok(childPraiseJs.includes('is-compact-row'));
-    assert.ok(childPraiseJs.includes('praise-item-head-inline'));
-    assert.ok(appCss.includes('.card.praise-item-card.is-compact-row'));
+    assert.ok(childPraiseJs.includes('is-slim-card'));
+    assert.ok(childPraiseJs.includes('praise-item-meta-line'));
+    assert.ok(childPraiseJs.includes('praise-item-title-line'));
+    assert.ok(appCss.includes('.card.praise-item-card.is-slim-card'));
     assert.ok(parentViewJs.includes('rec-wcal-kpi-wrap'));
     assert.ok(parentViewJs.includes('rec-mobile-card-list'));
     assert.ok(appCss.includes('.rec-mobile-card-list'));

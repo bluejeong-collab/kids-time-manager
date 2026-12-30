@@ -136,16 +136,16 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                       : it.cycle === 'monthly'
                         ? Number(it.month_achieved_count || 0)
                         : 0;
-                  const shortPeriodUnit = it.cycle === 'weekly' ? '주' : '월';
-                  const cyclePillLabel =
-                    (it.cycle === 'weekly' || it.cycle === 'monthly') && targetCount > 1 && !periodDone
-                      ? `${shortPeriodUnit} ${achievedCount}/${targetCount}회`
-                      : formatCycleLabel(it.cycle, targetCount);
-                  const periodDonePillLabel = periodDone
+                  const periodLbl = it.cycle === 'weekly' ? '이번 주' : '이번 달';
+                  const periodDoneLabel = periodDone
                     ? targetCount === 1
-                      ? `${shortPeriodUnit}간 완료 (${Number(periodDone.check_date.slice(5, 7))}/${Number(periodDone.check_date.slice(8, 10))})`
-                      : `${shortPeriodUnit} ${achievedCount}/${targetCount} 완료`
+                      ? `${periodLbl} 완료 (${Number(periodDone.check_date.slice(5, 7))}/${Number(periodDone.check_date.slice(8, 10))})`
+                      : `${periodLbl} 완료 (${achievedCount}/${targetCount})`
                     : '';
+                  const extraCnt =
+                    it.cycle === 'weekly' || it.cycle === 'monthly'
+                      ? periodDoneLabel || (targetCount > 1 ? `${periodLbl} ${achievedCount}/${targetCount}회` : '')
+                      : '';
                   const achieveLocked = locked || Boolean(periodDone);
                   const cardStateClass = isAch || periodDone ? 'is-achieved' : isMiss ? 'is-missed' : '';
                   const descText = String(it.description || '').trim();
@@ -157,67 +157,79 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                   const isRejected = ck?.confirm_status === 'rejected';
 
                   const achBtnLabel = periodDone
-                    ? '완료됨'
+                    ? `${periodLbl} 완료`
                     : !isAch
-                      ? '달성'
+                      ? '달성 체크'
                       : isSettledDone
-                        ? '정산됨'
+                        ? '정산 완료'
                         : isReqWaiting
-                          ? '정산대기'
+                          ? '정산 대기'
                           : isConfirmPending
-                            ? '대기중'
-                            : '승인됨';
+                            ? '확인 대기 중'
+                            : '승인 완료!';
                   const missBtnLabel = !isMiss
                     ? '미달성'
                     : isSettledDone
-                      ? '정산됨'
+                      ? '정산 완료'
                       : isReqWaiting
-                        ? '정산대기'
+                        ? '정산 대기'
                         : isConfirmPending
-                          ? '대기중'
-                          : '미달성';
+                          ? '확인 대기 중'
+                          : '미달성 확인됨';
 
-                  let subMetaHtml = '';
-                  if (isRejected) {
-                    subMetaHtml = `<div class="praise-item-submeta is-rejected">반려됨${ck.confirm_note ? ` · ${escapeHtml(ck.confirm_note)}` : ''}</div>`;
-                  } else if (isConfirmPending) {
-                    subMetaHtml = `<div class="praise-item-submeta is-pending">부모 확인 대기 중 · 다시 누르면 취소</div>`;
-                  } else if (ck && (ck.confirm_status === 'approved' || ck.confirm_status === 'auto_approved')) {
-                    const settleBadges = [
-                      ck.money_status && ck.money_status !== 'none' ? renderStatusBadge('금액', ck.money_status) : '',
-                      ck.time_status && ck.time_status !== 'none' ? renderStatusBadge('시간', ck.time_status) : '',
-                    ]
-                      .filter(Boolean)
-                      .join('');
-                    const cancelHint = !locked ? '<span class="praise-cancel-hint">다시 누르면 취소</span>' : '';
-                    if (settleBadges || cancelHint) {
-                      subMetaHtml = `<div class="praise-item-submeta">${settleBadges}${cancelHint}</div>`;
-                    }
-                  }
+                  const guideText = isConfirmPending
+                    ? '확인 대기 중 · 다시 누르면 취소'
+                    : isRejected
+                      ? `반려됨${ck.confirm_note ? ` · ${ck.confirm_note}` : ''}`
+                      : ck?.confirm_status === 'approved' || ck?.confirm_status === 'auto_approved'
+                        ? locked
+                          ? '부모 확인 완료'
+                          : '다시 누르면 취소'
+                        : '체크 후 부모님 승인 시 반영';
+                  const guideToneCls = isRejected ? 'is-rejected' : isConfirmPending ? 'is-pending' : '';
+                  const statusPillsHtml = [
+                    ck?.confirm_status && ck.confirm_status !== 'auto_approved'
+                      ? renderStatusBadge('확인', ck.confirm_status)
+                      : '',
+                    ck?.money_status && ck.money_status !== 'none' ? renderStatusBadge('금액', ck.money_status) : '',
+                    ck?.time_status && ck.time_status !== 'none' ? renderStatusBadge('시간', ck.time_status) : '',
+                  ]
+                    .filter(Boolean)
+                    .join('');
 
                   return `
-                    <article class="card praise-item-card is-compact-row ${cardStateClass}">
-                      <div class="praise-item-row-main">
-                        <div class="praise-item-head-inline">
-                          <span class="praise-item-title">${escapeHtml(it.title)}</span>
-                          <span class="praise-pill is-muted is-xs tabular">${escapeHtml(cyclePillLabel)}</span>
-                          ${periodDonePillLabel ? `<span class="praise-pill is-ok is-xs tabular">${escapeHtml(periodDonePillLabel)}</span>` : ''}
+                    <article class="card praise-item-card is-slim-card ${cardStateClass}">
+                      <div class="praise-item-meta-line">
+                        <div class="praise-item-meta-left">
+                          <span class="praise-pill is-muted is-xs">${escapeHtml(formatCycleLabel(it.cycle, targetCount))}</span>
+                          ${extraCnt ? `<span class="praise-item-quota tabular ${periodDone ? 'praise-pos' : ''}">${escapeHtml(extraCnt)}</span>` : ''}
+                        </div>
+                        <div class="praise-item-meta-right">
+                          <span class="praise-item-guide ${guideToneCls}">${escapeHtml(guideText)}</span>
+                          ${statusPillsHtml}
+                        </div>
+                      </div>
+
+                      <div class="praise-item-title-line">
+                        <div class="praise-item-title">${escapeHtml(it.title)}</div>
+                        <div class="praise-item-rewards">
                           ${renderRewardPills(it.bonus_amount, it.bonus_minutes, it.penalty_amount, it.penalty_minutes)}
                         </div>
-                        ${showDesc ? `<p class="praise-item-desc">${escapeHtml(descText)}</p>` : ''}
-                        ${subMetaHtml}
                       </div>
-                      <div class="praise-item-side-actions ${hasBonus && hasPenalty ? 'is-dual' : ''}">
+
+                      ${showDesc ? `<p class="praise-item-desc">${escapeHtml(descText)}</p>` : ''}
+
+                      <div class="praise-check-row is-slim">
                         ${
                           hasBonus
-                            ? `<button type="button" class="btn praise-achieve-btn is-compact ${isAch || periodDone ? 'is-done' : 'btn-primary'} ${isAch && isConfirmPending ? 'is-pending-confirm' : ''}" data-action="cp-check" data-item-id="${it.id}" data-check-id="${ck?.id || ''}" data-result="achieved" ${achieveLocked ? 'disabled' : ''}>
+                            ? `<button type="button" class="btn praise-achieve-btn is-slim ${isAch || periodDone ? 'is-done' : 'btn-primary'} ${isAch && isConfirmPending ? 'is-pending-confirm' : ''}" data-action="cp-check" data-item-id="${it.id}" data-check-id="${ck?.id || ''}" data-result="achieved" ${achieveLocked ? 'disabled' : ''}>
                                  ${isAch && isConfirmPending ? STATUS_ICONS.pending : STATUS_ICONS.achieved}<span>${escapeHtml(achBtnLabel)}</span>
                                </button>`
                             : ''
                         }
                         ${
                           hasPenalty
-                            ? `<button type="button" class="btn praise-miss-btn is-compact ${hasBonus ? 'is-secondary' : 'is-solo'} ${isMiss ? 'is-done' : ''} ${isMiss && isConfirmPending ? 'is-pending-confirm' : ''}" data-action="cp-check" data-item-id="${it.id}" data-check-id="${ck?.id || ''}" data-result="missed" ${locked ? 'disabled' : ''}>
+                            ? `<button type="button" class="btn praise-miss-btn is-slim ${hasBonus ? 'is-secondary' : 'is-solo'} ${isMiss ? 'is-done' : ''} ${isMiss && isConfirmPending ? 'is-pending-confirm' : ''}" data-action="cp-check" data-item-id="${it.id}" data-check-id="${ck?.id || ''}" data-result="missed" ${locked ? 'disabled' : ''}>
                                  ${isMiss && isConfirmPending ? STATUS_ICONS.pending : STATUS_ICONS.missed}<span>${escapeHtml(missBtnLabel)}</span>
                                </button>`
                             : ''

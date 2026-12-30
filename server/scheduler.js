@@ -19,7 +19,11 @@ import {
   computeOvertimeSeconds,
 } from './time.js';
 import { dispatchEventAlerts } from './push.js';
-import { runRegularAllowanceScheduler, runPraisePendingReminderIfNeeded } from './praise.js';
+import {
+  runRegularAllowanceScheduler,
+  runWeeklyAutoSettlementScheduler,
+  runPraisePendingReminderIfNeeded,
+} from './praise.js';
 
 let tickInFlight = false;
 
@@ -364,6 +368,7 @@ export async function runSchedulerTick(nowMs = Date.now(), broadcast = null, opt
     await runRegularAllowanceScheduler(nowMs, broadcast, {
       promoteExistingPending: Boolean(opts.promoteExistingPending),
     });
+    await runWeeklyAutoSettlementScheduler(nowMs, broadcast);
     await runPraisePendingReminderIfNeeded(nowMs);
   } catch (err) {
     console.error('[Scheduler Error]', err);

@@ -383,6 +383,19 @@ export function initSchema() {
       created_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS child_bank_accounts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+      label TEXT NOT NULL DEFAULT '',
+      bank_name TEXT NOT NULL,
+      account_number TEXT NOT NULL,
+      account_type TEXT NOT NULL DEFAULT 'youth_card' CHECK (account_type IN ('youth_card', 'kids_account', 'other')),
+      is_default INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_sessions_child_week ON sessions(child_id, week_start);
     CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
     CREATE INDEX IF NOT EXISTS idx_holidays_child_date ON holidays(child_id, holiday_date);
@@ -398,6 +411,7 @@ export function initSchema() {
     CREATE INDEX IF NOT EXISTS idx_allowance_entries_child_date ON allowance_entries(child_id, entry_date DESC);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_allowance_rule_key ON allowance_entries(linked_rule_id, linked_key) WHERE linked_rule_id IS NOT NULL AND linked_key IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_praise_audit_created ON praise_audit_logs(created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_child_bank_accounts_child ON child_bank_accounts(child_id, is_default DESC, sort_order ASC, id ASC);
   `);
 
   const settingCols = db.prepare('PRAGMA table_info(settings)').all();
@@ -421,6 +435,18 @@ export function initSchema() {
   }
   if (!settingCols.some((c) => c.name === 'praise_remind_last_sent_at')) {
     db.exec('ALTER TABLE settings ADD COLUMN praise_remind_last_sent_at INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!settingCols.some((c) => c.name === 'praise_auto_settle_enabled')) {
+    db.exec('ALTER TABLE settings ADD COLUMN praise_auto_settle_enabled INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!settingCols.some((c) => c.name === 'praise_auto_settle_day')) {
+    db.exec('ALTER TABLE settings ADD COLUMN praise_auto_settle_day INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!settingCols.some((c) => c.name === 'praise_auto_settle_time_hhmm')) {
+    db.exec("ALTER TABLE settings ADD COLUMN praise_auto_settle_time_hhmm TEXT NOT NULL DEFAULT '17:00'");
+  }
+  if (!settingCols.some((c) => c.name === 'praise_auto_settle_last_week')) {
+    db.exec("ALTER TABLE settings ADD COLUMN praise_auto_settle_last_week TEXT NOT NULL DEFAULT ''");
   }
 
   const adjCols = db.prepare('PRAGMA table_info(adjustments)').all();
@@ -1084,3 +1110,30 @@ export function getTargetPushSubscriptionsForChildAlert(childId, startedTabletId
   }
   return Array.from(byEndpoint.values());
 }
+
+export function getChildBankAccounts(childId = null) {
+  const rows =
+    childId != null
+      ? db
+          .prepare(
+            `SELECT a.*, c.name AS child_name
+             FROM child_bank_accounts a
+             JOIN children c ON c.id = a.child_id
+             WHERE a.child_id = ?
+             ORDER BY a.is_default DESC, a.sort_order ASC, a.id ASC`
+          )
+          .all(Number(childId))
+      : db
+          .prepare(
+            `SELECT a.*, c.name AS child_name
+             FROM child_bank_accounts a
+             JOIN children c ON c.id = a.child_id
+             ORDER BY c.sort_order ASC, c.id ASC, a.is_default DESC, a.sort_order ASC, a.id ASC`
+          )
+          .all();
+  return rows.map((r) => ({
+    ...r,
+    is_default: Boolean(r.is_default),
+  }));
+}
+

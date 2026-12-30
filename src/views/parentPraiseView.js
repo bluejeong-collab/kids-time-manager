@@ -2,6 +2,16 @@ import { apiFetch } from '../utils/api.js';
 import { escapeHtml, formatKstDateTime, getTodayKstDateStr } from '../utils/format.js';
 import { showToast } from '../components/toast.js';
 import { ICONS, STATUS_ICONS } from '../utils/icons.js';
+import { renderQrSvg } from '../utils/qrSvg.js';
+import {
+  ACCOUNT_TYPE_OPTIONS,
+  ACCOUNT_TYPE_LABELS,
+  BANK_OPTIONS,
+  buildTossSendUrl,
+  cleanAccountDigits,
+  maskAccountTail,
+  isMobileDevice,
+} from '../utils/tossTransfer.js';
 import { createWeeklyCalendarController, parseYmdUtc } from './weeklyCalendar.js';
 import {
   CYCLE_LABELS,
@@ -78,17 +88,33 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     auditSourceFilter: 'all',
     auditEntityFilter: 'all',
     auditQuery: '',
-    modal: null, // null | { type: 'item' | 'approve_item_req' | 'reject' | 'excel_preview' | 'allowance_entry' | 'allowance_rule', ... }
+    bankAccounts: [],
+    autoSettleSettings: null,
+    modal: null, // null | { type: 'item' | 'approve_item_req' | 'reject' | 'excel_preview' | 'allowance_entry' | 'allowance_rule' | 'settle_modal' | 'account_form' | 'auto_settle_modal', ... }
     itemDraft: null,
     rejectDraft: { kind: '', id: 0, reason: '' },
     excelPreview: null,
     entryDraft: null,
     ruleDraft: null,
+    settleModalDraft: null,
+    accountDraft: null,
+    autoSettleDraft: null,
     recentSettledOpen: false,
     busy: false,
   };
 
   let mountedRootEl = null;
+
+  function getAccountsForChild(childId) {
+    return (state.bankAccounts || []).filter((a) => Number(a.child_id) === Number(childId));
+  }
+
+  function formatMinSigned(mins) {
+    const n = Math.round(Number(mins || 0));
+    if (n > 0) return `+${n}분`;
+    if (n < 0) return `${n}분`;
+    return '0분';
+  }
 
   function isCheckLocked(ck) {
     if (!ck) return false;
@@ -441,6 +467,8 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           apiFetch(`/api/parent/praise/history?from=${pFrom}&to=${pTo}&limit=500`),
         ]);
         state.inbox = inboxRes;
+        if (Array.isArray(inboxRes?.bank_accounts)) state.bankAccounts = inboxRes.bank_accounts;
+        if (inboxRes?.auto_settle_settings) state.autoSettleSettings = inboxRes.auto_settle_settings;
         state.items = itemsRes.items || [];
         const pRows = periodHistRes.rows || [];
         state.directCheckPeriodRows = pRows;
@@ -518,6 +546,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         const qs = new URLSearchParams({ month: state.allowanceMonth });
         if (state.allowanceChildFilter !== 'all') qs.set('child_id', state.allowanceChildFilter);
         state.allowance = await apiFetch(`/api/parent/allowance?${qs.toString()}`);
+        if (Array.isArray(state.allowance?.bank_accounts)) state.bankAccounts = state.allowance.bank_accounts;
       } else if (tab === 'audit') {
         const qs = new URLSearchParams();
         if (state.auditEntityFilter !== 'all') qs.set('entity_type', state.auditEntityFilter);
@@ -736,6 +765,9 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         const pendingReg = Number(s.pending_regular_amount || 0);
         const totalPayout = pendingReg + Number(s.net_amount || 0);
         const isRegularOnly = Number(s.item_count || 0) === 0 && pendingReg > 0;
+        const childTimeNet = Number(s.unapplied_net_minutes || 0) + Number(s.requested_time_net_minutes || 0);
+        const hasChildTime =
+          Number(s.unapplied_time_count || 0) > 0 || Number(s.requested_time_count || 0) > 0;
         const fid = `settle-${s.id}`;
         const srcBadge = s.source_device === 'scheduler' ? '자동 정산 요청' : '금액 정산 요청';
         cards.push(`
@@ -757,17 +789,16 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                   ? `<div class="praise-warn-box">벌금 초과분 ${Math.abs(s.net_amount).toLocaleString('ko-KR')}원은 정기 용돈에서 차감 반영됩니다.</div>`
                   : ''
             }
+            ${
+              hasChildTime
+                ? `<div class="praise-time-banner tabular">${ICONS.clock}<span>미반영 칭찬·벌칙 시간 <strong>${escapeHtml(formatMinSigned(childTimeNet))}</strong> — 정산 시 게임·미디어 시간에 함께 반영 가능</span></div>`
+                : ''
+            }
             <div class="praise-inbox-actions">
-              ${
-                pendingReg > 0
-                  ? `<button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-review-settle" data-id="${s.id}" data-decision="approve" data-settle-regular="1" title="정기 용돈 포함 정산 완료"><span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span><span>정기용돈 포함 정산 완료</span></button>`
-                  : ''
-              }
-              ${
-                !isRegularOnly
-                  ? `<button type="button" class="btn btn-sm ${pendingReg > 0 ? '' : 'praise-ok-btn'}" data-action="pp-review-settle" data-id="${s.id}" data-decision="approve" title="승인 · 용돈 반영"><span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span><span>${pendingReg > 0 ? '칭찬만 반영' : '용돈 반영'}</span></button>`
-                  : ''
-              }
+              <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-open-settle-modal" data-mode="settlement" data-id="${s.id}" title="토스 송금 및 정산 완료">
+                <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span>
+                <span>${totalPayout > 0 ? '토스 송금 · 정산하기' : '정산 완료하기'}</span>
+              </button>
               <button type="button" class="btn praise-ico-btn is-solid is-round" data-action="pp-open-reject" data-kind="settlement" data-id="${s.id}" title="반려" aria-label="반려"><span class="praise-ico-cap">${STATUS_ICONS.rejected}</span></button>
             </div>
           </article>
@@ -785,7 +816,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
             <h4 class="praise-card-h">${escapeHtml(e.title)}</h4>
             <p class="helper-text tabular">송금 예정 금액: <strong class="praise-pos">${Number(e.amount).toLocaleString('ko-KR')}원</strong></p>
             <div class="praise-inbox-actions">
-              <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-settle-entry" data-id="${e.id}" title="송금 · 정산 완료"><span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span><span>지급·정산 완료</span></button>
+              <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-open-settle-modal" data-mode="regular_entry" data-id="${e.id}" title="토스 송금 · 정산 완료"><span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span><span>토스 송금 · 지급 완료</span></button>
             </div>
           </article>
         `);
@@ -798,11 +829,11 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         cards.push(`
           <article class="card praise-inbox-card ${state.focusCardId === fid ? 'focus-ring' : ''}" data-focus-id="${fid}">
             <div class="praise-req-top">
-              <span class="praise-pill is-accent">${ICONS.clock}<span>시간 적용 요청</span></span>
+              <span class="praise-pill is-accent">${ICONS.clock}<span>${t.source_device === 'scheduler' ? '자동 시간 적용 요청' : '시간 적용 요청'}</span></span>
               <span class="helper-text">${escapeHtml(t.child_name)} · ${escapeHtml(formatKstDateTime(t.requested_at))}</span>
             </div>
             <h4 class="praise-card-h">미디어 시간 ${t.net_minutes >= 0 ? '+' : ''}${t.net_minutes}분 (${t.item_count}건)</h4>
-            <p class="helper-text tabular">희망 주차: <strong>${escapeHtml(t.target_week_start)}</strong> (+${t.total_bonus_minutes}분 / −${t.total_penalty_minutes}분)</p>
+            <p class="helper-text tabular">적용 주차: <strong>${escapeHtml(t.target_week_start)}</strong> (+${t.total_bonus_minutes}분 / −${t.total_penalty_minutes}분)</p>
             <div class="praise-inbox-actions">
               <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-review-time" data-id="${t.id}" data-decision="approve" title="승인 · 시간 반영"><span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span><span>시간 반영</span></button>
               <button type="button" class="btn praise-ico-btn is-solid is-round" data-action="pp-open-reject" data-kind="time_request" data-id="${t.id}" title="반려" aria-label="반려"><span class="praise-ico-cap">${STATUS_ICONS.rejected}</span></button>
@@ -844,62 +875,92 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       ['check_confirm', `달성/벌금 확인 (${sum.check_confirms || 0})`],
     ];
 
+    const autoCfg = state.autoSettleSettings || inbox.auto_settle_settings || {
+      praise_auto_settle_enabled: true,
+      praise_auto_settle_day: 0,
+      praise_auto_settle_time_hhmm: '17:00',
+    };
+    const autoDayKo = WEEKDAY_KO[Number(autoCfg.praise_auto_settle_day ?? 0)] || '일';
+    const autoScheduleLabel = autoCfg.praise_auto_settle_enabled
+      ? `자동 요청: 매주 ${autoDayKo} ${autoCfg.praise_auto_settle_time_hhmm || '17:00'}`
+      : '자동 요청: 꺼짐';
+
     const candidates = inbox.manual_settle_candidates || [];
-    const manualSettleHtml =
-      candidates.length > 0
-        ? `
-          <div class="card praise-manual-settle-card">
-            <div class="praise-req-top" style="margin-bottom:8px;">
-              <strong style="font-size:13.5px;">부모 수시 정산 (요일 제한 없음)</strong>
-              <span class="helper-text" style="margin:0;">미승인 체크 포함 한 번에 정산 완료</span>
-            </div>
-            <div class="praise-stack" style="gap:8px;">
-              ${candidates
-                .map((c) => {
-                  const parts = [];
-                  if (c.pending_check_count > 0) parts.push(`승인대기 ${c.pending_check_count}건`);
-                  if (c.unsettled_check_count > 0) parts.push(`미정산 ${formatWonSigned(c.unsettled_net_amount)}`);
-                  if (c.requested_settlement_count > 0 && Number(c.requested_settlement_net || 0) !== 0) {
-                    parts.push(`요청됨 ${formatWonSigned(c.requested_settlement_net)}`);
-                  }
-                  if (c.pending_regular_amount > 0) parts.push(`정기용돈 ${c.pending_regular_amount.toLocaleString('ko-KR')}원`);
-                  const totalAmt =
-                    Number(c.unsettled_net_amount || 0) +
-                    Number(c.requested_settlement_net || 0) +
-                    Number(c.pending_regular_amount || 0);
-                  const hasMoney =
-                    c.unsettled_check_count > 0 ||
-                    Number(c.requested_settlement_net || 0) !== 0 ||
-                    c.pending_regular_amount > 0;
-                  const totalLabel =
-                    totalAmt >= 0
-                      ? `총 ${totalAmt.toLocaleString('ko-KR')}원`
-                      : `총 ${formatWonSigned(totalAmt)}`;
-                  return `
-                    <div class="praise-manual-settle-row">
-                      <div class="praise-manual-settle-meta">
-                        <strong style="font-size:13px;">${escapeHtml(c.child_name)}</strong>
-                        ${parts.length > 0 ? `<span class="helper-text tabular" style="margin:0;">${escapeHtml(parts.join(' · '))}</span>` : ''}
-                        ${hasMoney ? `<span class="praise-pill ${totalAmt < 0 ? 'is-danger' : 'is-ok'} tabular">${escapeHtml(totalLabel)}</span>` : ''}
-                      </div>
-                      <div class="praise-settle-group" role="group" aria-label="${escapeHtml(c.child_name)} 수시 정산">
-                        <button type="button" class="btn btn-sm praise-settle-seg is-complete" data-action="pp-exec-settle" data-child-id="${c.child_id}" data-settle-now="1" title="승인부터 용돈 원장 반영·지급 완료까지 한 번에 처리합니다" ${state.busy ? 'disabled' : ''}>
-                          <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span>
-                          <span>바로 정산 완료</span>
-                        </button>
-                      </div>
-                    </div>
-                  `;
-                })
-                .join('')}
-            </div>
+    const manualSettleHtml = `
+      <div class="card praise-manual-settle-card">
+        <div class="praise-req-top" style="margin-bottom:${candidates.length > 0 ? '8px' : '0'}; flex-wrap:wrap; gap:6px;">
+          <div style="display:flex; flex-direction:column; gap:2px;">
+            <strong style="font-size:13.5px;">정산하기 (용돈 · 칭찬/벌칙 시간 통합)</strong>
+            <span class="helper-text" style="margin:0;">토스 송금(유스카드·아이통장)과 미디어 시간 가감을 한 번에 처리</span>
           </div>
-        `
-        : '';
+          <button type="button" class="btn btn-xs btn-ghost praise-auto-pill-btn" data-action="pp-open-auto-settle" title="주간 자동 정산 요청 시각 설정">
+            ${ICONS.clock}<span>${escapeHtml(autoScheduleLabel)}</span>
+          </button>
+        </div>
+        ${
+          candidates.length > 0
+            ? `<div class="praise-stack" style="gap:8px;">
+                ${candidates
+                  .map((c) => {
+                    const parts = [];
+                    if (c.pending_check_count > 0) parts.push(`승인대기 ${c.pending_check_count}건`);
+                    const praiseAmtTotal =
+                      Number(c.unsettled_net_amount || 0) +
+                      Number(c.requested_settlement_net || 0) +
+                      Number(c.pending_check_money_net || 0);
+                    if (c.unsettled_check_count > 0 || Number(c.pending_check_money_net || 0) !== 0) {
+                      parts.push(`칭찬 ${formatWonSigned(Number(c.unsettled_net_amount || 0) + Number(c.pending_check_money_net || 0))}`);
+                    }
+                    if (c.requested_settlement_count > 0 && Number(c.requested_settlement_net || 0) !== 0) {
+                      parts.push(`요청됨 ${formatWonSigned(c.requested_settlement_net)}`);
+                    }
+                    if (c.pending_regular_amount > 0) parts.push(`정기용돈 ${c.pending_regular_amount.toLocaleString('ko-KR')}원`);
+                    const totalAmt = praiseAmtTotal + Number(c.pending_regular_amount || 0);
+                    const hasMoney =
+                      c.unsettled_check_count > 0 ||
+                      Number(c.pending_check_money_net || 0) !== 0 ||
+                      Number(c.requested_settlement_net || 0) !== 0 ||
+                      c.pending_regular_amount > 0;
+                    const totalTimeMin =
+                      Number(c.unapplied_net_minutes || 0) +
+                      Number(c.requested_time_net_minutes || 0) +
+                      Number(c.pending_check_time_net || 0);
+                    const hasTime =
+                      Number(c.unapplied_time_count || 0) > 0 ||
+                      Number(c.requested_time_count || 0) > 0 ||
+                      Number(c.pending_check_time_count || 0) > 0;
+                    const totalLabel =
+                      totalAmt >= 0
+                        ? `총 ${totalAmt.toLocaleString('ko-KR')}원`
+                        : `총 ${formatWonSigned(totalAmt)}`;
+                    return `
+                      <div class="praise-manual-settle-row">
+                        <div class="praise-manual-settle-meta">
+                          <strong style="font-size:13px;">${escapeHtml(c.child_name)}</strong>
+                          ${parts.length > 0 ? `<span class="helper-text tabular" style="margin:0;">${escapeHtml(parts.join(' · '))}</span>` : ''}
+                          ${hasMoney ? `<span class="praise-pill ${totalAmt < 0 ? 'is-danger' : 'is-ok'} tabular">${escapeHtml(totalLabel)}</span>` : ''}
+                          ${hasTime ? `<span class="praise-pill ${totalTimeMin < 0 ? 'is-danger' : 'is-accent'} tabular">시간 ${escapeHtml(formatMinSigned(totalTimeMin))}</span>` : ''}
+                        </div>
+                        <div class="praise-settle-group" role="group" aria-label="${escapeHtml(c.child_name)} 정산">
+                          <button type="button" class="btn btn-sm praise-settle-seg is-complete" data-action="pp-open-settle-modal" data-mode="manual" data-child-id="${c.child_id}" title="토스 송금 및 용돈·시간 통합 정산 팝업을 엽니다" ${state.busy ? 'disabled' : ''}>
+                            <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span>
+                            <span>정산하기</span>
+                          </button>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>`
+            : `<p class="helper-text" style="margin:6px 0 0;">현재 미정산 금액·시간이 없습니다. 미정산 항목이 남으면 매주 ${autoDayKo}요일 ${escapeHtml(autoCfg.praise_auto_settle_time_hhmm || '17:00')}에 자동으로 정산 요청됩니다.</p>`
+        }
+      </div>
+    `;
 
     const recentSettlements = inbox.recent_settled_settlements || [];
     const recentRegulars = inbox.recent_settled_regular_entries || [];
-    const recentCount = recentSettlements.length + recentRegulars.length;
+    const recentTimes = inbox.recent_settled_time_requests || [];
+    const recentCount = recentSettlements.length + recentRegulars.length + recentTimes.length;
     const recentSettledHtml =
       recentCount > 0
         ? `
@@ -913,11 +974,14 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                 .map((s) => {
                   const regAmt = Number(s.linked_regular_amount || 0);
                   const netAmt = Number(s.net_amount || 0);
+                  const timeMin = Number(s.linked_time_minutes || 0);
+                  const hasLinkedTime = Number(s.linked_time_count || 0) > 0;
                   const amtParts = [];
                   if (regAmt > 0) amtParts.push(`정기 ${regAmt.toLocaleString('ko-KR')}원`);
                   if (Number(s.item_count || 0) > 0 || netAmt !== 0) {
                     amtParts.push(`칭찬 ${formatWonSigned(netAmt)}`);
                   }
+                  if (hasLinkedTime) amtParts.push(`시간 ${formatMinSigned(timeMin)}`);
                   return `
                     <div class="praise-recent-row">
                       <div style="min-width:0;">
@@ -940,6 +1004,20 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                         <span class="helper-text" style="margin-left:6px;">${escapeHtml(formatKstDateTime(e.settled_at || e.updated_at))}</span>
                       </div>
                       <button type="button" class="praise-inline-del" data-action="pp-unsettle-entry" data-id="${e.id}" ${state.busy ? 'disabled' : ''}>지급 취소</button>
+                    </div>
+                  `
+                )
+                .join('')}
+              ${recentTimes
+                .map(
+                  (t) => `
+                    <div class="praise-recent-row">
+                      <div style="min-width:0;">
+                        <strong style="font-size:12.5px;">${escapeHtml(t.child_name)}</strong>
+                        <span class="helper-text tabular" style="margin-left:6px;">${escapeHtml(t.target_week_start)}주 · 시간 ${escapeHtml(formatMinSigned(t.net_minutes))}</span>
+                        <span class="helper-text" style="margin-left:6px;">${escapeHtml(formatKstDateTime(t.reviewed_at || t.requested_at))}</span>
+                      </div>
+                      <button type="button" class="praise-inline-del" data-action="pp-undo-time" data-id="${t.id}" ${state.busy ? 'disabled' : ''}>반영 취소</button>
                     </div>
                   `
                 )
@@ -1426,6 +1504,51 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           }
         </div>
 
+        <div class="card">
+          <div class="praise-req-top" style="margin-bottom:10px; gap:8px; flex-wrap:wrap;">
+            <div>
+              <h3 class="card-title" style="margin:0;">자녀 토스 · 송금 계좌</h3>
+              <p class="helper-text" style="margin:2px 0 0;">토스 유스카드(토스머니 가상계좌)와 토스뱅크 아이통장을 모두 등록해 두고 정산 시 골라 송금할 수 있어요.</p>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" data-action="pp-open-account">${ICONS.plus}<span>계좌 추가</span></button>
+          </div>
+          ${(() => {
+            const accs = state.bankAccounts || a.bank_accounts || [];
+            if (accs.length === 0) {
+              return `<p class="helper-text">등록된 자녀 계좌가 없습니다. 계좌를 추가하면 정산 시 토스 앱 송금 화면(은행·계좌·금액 자동 입력)이 바로 열립니다.</p>`;
+            }
+            return `<div class="praise-rule-grid">
+              ${accs
+                .map(
+                  (acc) => `
+                    <div class="praise-rule-card">
+                      <div class="praise-req-top" style="gap:6px;">
+                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                          <strong>${escapeHtml(acc.child_name)} · ${escapeHtml(acc.label)}</strong>
+                          <span class="praise-pill ${acc.account_type === 'kids_account' ? 'is-accent' : 'is-muted'}">${escapeHtml(ACCOUNT_TYPE_LABELS[acc.account_type] || '계좌')}</span>
+                          ${acc.is_default ? `<span class="praise-pill is-ok">기본</span>` : ''}
+                        </div>
+                      </div>
+                      <div class="praise-req-top helper-text" style="margin-top:6px; gap:6px; flex-wrap:wrap;">
+                        <span class="tabular" style="font-weight:600; color:var(--text);">${escapeHtml(acc.bank_name)} ${escapeHtml(acc.account_number)}</span>
+                        <div style="display:flex; gap:6px; align-items:center; margin-left:auto;">
+                          ${
+                            acc.is_default
+                              ? ''
+                              : `<button type="button" class="btn btn-sm" data-action="pp-default-account" data-id="${acc.id}">기본 지정</button>`
+                          }
+                          <button type="button" class="btn btn-sm" data-action="pp-open-account" data-id="${acc.id}">수정</button>
+                          <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-del-account" data-id="${acc.id}">삭제</button>
+                        </div>
+                      </div>
+                    </div>
+                  `
+                )
+                .join('')}
+            </div>`;
+          })()}
+        </div>
+
         <div class="card records-card">
           <div class="records-card-head praise-ledger-head">
             <div class="praise-ledger-title-group">
@@ -1467,7 +1590,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                                       : e.entry_type === 'regular'
                                         ? `<span class="praise-ledger-status-cell"><span class="praise-pill is-ok">완료</span><button type="button" class="praise-inline-del" data-action="pp-unsettle-entry" data-id="${e.id}" ${state.busy ? 'disabled' : ''}>취소</button></span>`
                                         : `<span class="praise-pill is-ok">완료</span>`
-                                    : `<button type="button" class="btn btn-sm praise-warn-btn" data-action="pp-settle-entry" data-id="${e.id}">미지급</button>`
+                                    : `<button type="button" class="btn btn-sm praise-warn-btn" data-action="pp-open-settle-modal" data-mode="regular_entry" data-id="${e.id}">미지급 · 송금</button>`
                                 }
                               </td>
                               <td class="tabular nowrap ${e.amount < 0 ? 'praise-neg' : 'praise-pos'}" style="text-align:right; font-weight:800;">${escapeHtml(formatWonSigned(e.amount))}</td>
@@ -1908,6 +2031,310 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       `;
     }
 
+    if (m.type === 'settle_modal' && state.settleModalDraft) {
+      const d = state.settleModalDraft;
+      const childAccounts = getAccountsForChild(d.childId);
+      const selectedAcc =
+        childAccounts.find((a) => Number(a.id) === Number(d.selectedAccountId)) ||
+        childAccounts[0] ||
+        null;
+      const regIncluded = d.mode === 'regular_entry' ? true : d.includeRegular;
+      const effectiveRegAmt = regIncluded ? Number(d.pendingRegularAmount || 0) : 0;
+      const praiseAmt = d.mode === 'regular_entry' ? 0 : Number(d.praiseNetAmount || 0);
+      const totalPayout = effectiveRegAmt + praiseAmt;
+      const hasTransfer = totalPayout > 0;
+      const tossUrl =
+        hasTransfer && selectedAcc
+          ? buildTossSendUrl({
+              bankName: selectedAcc.bank_name,
+              accountNumber: selectedAcc.account_number,
+              amount: totalPayout,
+            })
+          : '';
+      const qrSvg = tossUrl && d.showQr ? renderQrSvg(tossUrl, { pixelSize: 168, label: `${d.childName} 토스 송금 QR` }) : '';
+
+      return `
+        <div class="modal-backdrop" data-action="pp-close-modal-bg">
+          <div class="modal-card praise-modal-lg">
+            <div class="modal-head">
+              <h3>${escapeHtml(d.childName)} 정산 · 토스 송금</h3>
+              <button type="button" class="btn btn-sm" data-action="pp-close-modal">닫기</button>
+            </div>
+            <div class="modal-body praise-stack" style="gap:12px;">
+              <div class="praise-settle-summary-box">
+                ${
+                  d.mode === 'regular_entry'
+                    ? `<div class="praise-settle-line"><span>정기 용돈</span><strong class="tabular">${escapeHtml(d.entryTitle || '정기 용돈')} · ${Number(d.pendingRegularAmount || 0).toLocaleString('ko-KR')}원</strong></div>`
+                    : `
+                      ${
+                        Number(d.pendingCheckCount || 0) > 0
+                          ? `<div class="praise-settle-line"><span>승인 대기 체크</span><strong class="tabular">${d.pendingCheckCount}건 자동 승인 포함</strong></div>`
+                          : ''
+                      }
+                      ${
+                        Number(d.pendingRegularAmount || 0) > 0
+                          ? `<div class="praise-settle-line">
+                               <label class="praise-check-inline" style="margin:0; font-weight:600;">
+                                 <input type="checkbox" data-pp-settle="includeRegular" ${regIncluded ? 'checked' : ''} ${d.isRegularOnly ? 'disabled' : ''} />
+                                 <span>미지급 정기 용돈 포함</span>
+                               </label>
+                               <strong class="tabular ${regIncluded ? 'praise-pos' : 'muted'}">${Number(d.pendingRegularAmount).toLocaleString('ko-KR')}원</strong>
+                             </div>`
+                          : ''
+                      }
+                      ${
+                        !d.isRegularOnly
+                          ? `<div class="praise-settle-line">
+                               <span>칭찬 · 벌금 정산</span>
+                               <strong class="tabular ${praiseAmt < 0 ? 'praise-neg' : praiseAmt > 0 ? 'praise-pos' : ''}">${escapeHtml(formatWonSigned(praiseAmt))}</strong>
+                             </div>`
+                          : ''
+                      }
+                    `
+                }
+                <div class="praise-settle-total-row">
+                  <span>총 송금 금액</span>
+                  <strong class="tabular ${totalPayout < 0 ? 'praise-neg' : 'praise-pos'}" style="font-size:20px;">
+                    ${totalPayout > 0 ? `${totalPayout.toLocaleString('ko-KR')}원` : totalPayout < 0 ? `${formatWonSigned(totalPayout)} (차감)` : '0원 (송금 없음)'}
+                  </strong>
+                </div>
+              </div>
+
+              ${
+                d.hasTime
+                  ? `<div class="praise-settle-time-box">
+                       <div class="praise-req-top" style="margin-bottom:6px;">
+                         <strong style="font-size:13.5px; display:flex; align-items:center; gap:6px;">${ICONS.clock}<span>칭찬 · 벌칙 게임/미디어 시간 반영</span></strong>
+                         <span class="praise-pill ${d.timeNetMinutes < 0 ? 'is-danger' : 'is-accent'} tabular">${escapeHtml(formatMinSigned(d.timeNetMinutes))}</span>
+                       </div>
+                       <p class="helper-text tabular" style="margin:0 0 8px;">
+                         보너스 +${Number(d.timeBonusMinutes || 0)}분 / 벌칙 차감 −${Number(d.timePenaltyMinutes || 0)}분 → 정산 확정 시 게임·미디어 잔여 시간에 즉시 반영됩니다.
+                       </p>
+                       <div class="chip-row">
+                         <button type="button" class="chip ${d.timeApplyMode === 'current' ? 'active' : ''}" data-action="pp-settle-time-mode" data-val="current">이번 주 반영</button>
+                         <button type="button" class="chip ${d.timeApplyMode === 'next' ? 'active' : ''}" data-action="pp-settle-time-mode" data-val="next">다음 주 반영</button>
+                         <button type="button" class="chip ${d.timeApplyMode === 'skip' ? 'active' : ''}" data-action="pp-settle-time-mode" data-val="skip">시간 미반영</button>
+                       </div>
+                     </div>`
+                  : ''
+              }
+
+              ${
+                hasTransfer
+                  ? `<div class="praise-toss-box">
+                       <div class="praise-req-top" style="margin-bottom:8px;">
+                         <strong style="font-size:13.5px;">토스 송금 계좌 선택</strong>
+                         <button type="button" class="btn btn-xs btn-ghost" data-action="pp-open-account" data-child-id="${d.childId}" data-from-settle="1">${ICONS.plus}<span>계좌 추가</span></button>
+                       </div>
+                       ${
+                         childAccounts.length === 0
+                           ? `<div class="praise-warn-box" style="display:flex; flex-direction:column; gap:8px;">
+                                <span>${escapeHtml(d.childName)}의 등록된 계좌가 없습니다. 토스 유스카드(토스머니 가상계좌)나 토스뱅크 아이통장을 등록하면 버튼 한 번으로 송금 화면이 열립니다.</span>
+                                <div>
+                                  <button type="button" class="btn btn-sm btn-primary" data-action="pp-open-account" data-child-id="${d.childId}" data-from-settle="1">${ICONS.plus}<span>유스카드 / 아이통장 등록하기</span></button>
+                                </div>
+                              </div>`
+                           : `
+                             <div class="chip-row" style="margin-bottom:10px;">
+                               ${childAccounts
+                                 .map(
+                                   (acc) => `
+                                     <button type="button" class="chip ${selectedAcc && Number(selectedAcc.id) === Number(acc.id) ? 'active' : ''}" data-action="pp-settle-pick-account" data-id="${acc.id}">
+                                       ${escapeHtml(acc.label)} (${escapeHtml(acc.bank_name)} ${escapeHtml(maskAccountTail(acc.account_number))})
+                                     </button>
+                                   `
+                                 )
+                                 .join('')}
+                             </div>
+                             ${
+                               selectedAcc
+                                 ? `<div class="praise-toss-acc-strip">
+                                      <div style="min-width:0;">
+                                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                          <strong>${escapeHtml(selectedAcc.label)}</strong>
+                                          <span class="praise-pill is-muted">${escapeHtml(ACCOUNT_TYPE_LABELS[selectedAcc.account_type] || '계좌')}</span>
+                                        </div>
+                                        <div class="tabular helper-text" style="margin:2px 0 0; color:var(--text); font-weight:600;">
+                                          ${escapeHtml(selectedAcc.bank_name)} ${escapeHtml(selectedAcc.account_number)}
+                                        </div>
+                                      </div>
+                                      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                        <button type="button" class="btn btn-xs" data-action="pp-copy-account" data-val="${escapeHtml(`${selectedAcc.bank_name} ${selectedAcc.account_number}`)}">계좌 복사</button>
+                                        <button type="button" class="btn btn-xs" data-action="pp-copy-amount" data-val="${totalPayout}">금액 복사</button>
+                                      </div>
+                                    </div>
+                                    <div class="praise-toss-launch-row">
+                                      <a href="${escapeHtml(tossUrl)}" class="btn praise-toss-btn" data-action="pp-launch-toss">
+                                        <span>토스 앱으로 ${totalPayout.toLocaleString('ko-KR')}원 송금하기</span>
+                                      </a>
+                                      <button type="button" class="btn btn-sm" data-action="pp-toggle-qr">
+                                        ${d.showQr ? 'QR 숨기기' : 'PC용 QR 보기'}
+                                      </button>
+                                    </div>
+                                    ${
+                                      d.tossOpened
+                                        ? `<p class="helper-text" style="margin:6px 0 0; color:var(--ok); font-weight:600;">토스 앱 송금 화면을 열었습니다. 송금을 마친 뒤 아래 [송금 완료 · 정산 확정]을 눌러 주세요.</p>`
+                                        : `<p class="helper-text" style="margin:6px 0 0;">모바일에서는 버튼을 누르면 토스 송금 화면(은행·계좌·금액 자동 입력)이 열립니다. 최종 송금 후 돌아와 정산 확정을 눌러 주세요.</p>`
+                                    }
+                                    ${
+                                      qrSvg
+                                        ? `<div class="praise-qr-box">
+                                             <div class="praise-qr-frame">${qrSvg}</div>
+                                             <p class="helper-text" style="margin:6px 0 0; text-align:center;">PC에서는 스마트폰 카메라로 QR을 스캔하면 토스 송금 화면이 바로 열립니다.</p>
+                                           </div>`
+                                        : ''
+                                    }`
+                                 : ''
+                             }
+                           `
+                       }
+                     </div>`
+                  : ''
+              }
+            </div>
+            <div class="modal-foot">
+              <button type="button" class="btn" data-action="pp-close-modal">취소</button>
+              <button type="button" class="btn praise-ok-btn" data-action="pp-confirm-settle-modal" ${state.busy ? 'disabled' : ''}>
+                <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span>
+                <span>${hasTransfer ? (d.tossOpened ? '송금 완료 · 정산 확정' : '정산 완료 확정') : '정산 완료 확정'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (m.type === 'account_form' && state.accountDraft) {
+      const a = state.accountDraft;
+      const children = getChildren();
+      const typeMeta = ACCOUNT_TYPE_OPTIONS.find((o) => o.value === a.account_type) || ACCOUNT_TYPE_OPTIONS[0];
+      const isCustomBank = a.bank_select === '__custom__';
+      return `
+        <div class="modal-backdrop" data-action="pp-close-modal-bg">
+          <div class="modal-card praise-modal">
+            <div class="modal-head">
+              <h3>${a.id ? '자녀 송금 계좌 수정' : '자녀 송금 계좌 추가'}</h3>
+              <button type="button" class="btn btn-sm" data-action="pp-close-modal">닫기</button>
+            </div>
+            <div class="modal-body praise-form">
+              <div class="praise-field">
+                <label class="praise-label">대상 자녀</label>
+                <select class="input" data-pp-acc="child_id" ${a.id || a.lockChild ? 'disabled' : ''}>
+                  ${children.map((c) => `<option value="${c.id}" ${String(a.child_id) === String(c.id) ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
+                </select>
+              </div>
+              <div class="praise-field">
+                <label class="praise-label">계좌 유형</label>
+                <div class="chip-row">
+                  ${ACCOUNT_TYPE_OPTIONS.map(
+                    (opt) => `
+                      <button type="button" class="chip ${a.account_type === opt.value ? 'active' : ''}" data-action="pp-acc-type" data-val="${opt.value}">
+                        ${escapeHtml(opt.label)}
+                      </button>
+                    `
+                  ).join('')}
+                </div>
+                <p class="helper-text" style="margin:4px 0 0;">${escapeHtml(typeMeta.hint)}</p>
+              </div>
+              <div class="praise-grid-2">
+                <div class="praise-field">
+                  <label class="praise-label">계좌 별칭</label>
+                  <input class="input" placeholder="예: 유스카드, 아이통장" maxlength="24" value="${escapeHtml(a.label)}" data-pp-acc="label" />
+                </div>
+                <div class="praise-field">
+                  <label class="praise-label">은행</label>
+                  <select class="input" data-pp-acc="bank_select">
+                    <option value="">은행 선택...</option>
+                    ${BANK_OPTIONS.map(
+                      (bk) => `<option value="${escapeHtml(bk)}" ${a.bank_select === bk ? 'selected' : ''}>${escapeHtml(bk)}</option>`
+                    ).join('')}
+                    <option value="__custom__" ${isCustomBank ? 'selected' : ''}>직접 입력</option>
+                  </select>
+                </div>
+              </div>
+              ${
+                isCustomBank
+                  ? `<div class="praise-field">
+                       <label class="praise-label">은행명 직접 입력</label>
+                       <input class="input" placeholder="예: 하나은행" maxlength="30" value="${escapeHtml(a.bank_name)}" data-pp-acc="bank_name" />
+                     </div>`
+                  : ''
+              }
+              <div class="praise-field">
+                <label class="praise-label">계좌번호</label>
+                <input class="input tabular" inputmode="numeric" placeholder="예: 1000-1234-5678 (숫자·하이픈)" maxlength="30" value="${escapeHtml(a.account_number)}" data-pp-acc="account_number" />
+              </div>
+              <label class="praise-check-inline">
+                <input type="checkbox" ${a.is_default ? 'checked' : ''} data-pp-acc="is_default" />
+                <span>이 자녀의 기본 송금 계좌로 지정</span>
+              </label>
+            </div>
+            <div class="modal-foot">
+              <button type="button" class="btn" data-action="pp-close-account-modal">취소</button>
+              <button type="button" class="btn btn-primary" data-action="pp-save-account" ${state.busy ? 'disabled' : ''}>계좌 저장</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (m.type === 'auto_settle_modal' && state.autoSettleDraft) {
+      const cfg = state.autoSettleDraft;
+      return `
+        <div class="modal-backdrop" data-action="pp-close-modal-bg">
+          <div class="modal-card praise-modal">
+            <div class="modal-head">
+              <h3>주간 자동 정산 요청 시각 설정</h3>
+              <button type="button" class="btn btn-sm" data-action="pp-close-modal">닫기</button>
+            </div>
+            <div class="modal-body praise-form">
+              <label class="praise-check-inline">
+                <input type="checkbox" ${cfg.praise_auto_settle_enabled ? 'checked' : ''} data-pp-autosettle="enabled" />
+                <span>지정 시각까지 미정산 항목이 남으면 자동으로 정산 요청 생성</span>
+              </label>
+              <div class="praise-field">
+                <label class="praise-label">요일 선택</label>
+                <div class="chip-row">
+                  ${WEEKDAY_KO.map(
+                    (lbl, idx) => `
+                      <button type="button" class="chip ${Number(cfg.praise_auto_settle_day) === idx ? 'active' : ''}" data-action="pp-autosettle-day" data-val="${idx}" ${cfg.praise_auto_settle_enabled ? '' : 'disabled'}>
+                        ${lbl}${idx === 0 ? ' (기본)' : ''}
+                      </button>
+                    `
+                  ).join('')}
+                </div>
+              </div>
+              <div class="praise-field">
+                <label class="praise-label">시각 (KST)</label>
+                <div class="chip-row" style="margin-bottom:6px;">
+                  ${[
+                    ['17:00', '오후 5시 (기본)'],
+                    ['18:00', '오후 6시'],
+                    ['20:00', '오후 8시'],
+                    ['09:00', '오전 9시'],
+                  ]
+                    .map(
+                      ([t, lbl]) => `
+                        <button type="button" class="chip ${cfg.praise_auto_settle_time_hhmm === t ? 'active' : ''}" data-action="pp-autosettle-time" data-val="${t}" ${cfg.praise_auto_settle_enabled ? '' : 'disabled'}>
+                          ${lbl}
+                        </button>
+                      `
+                    )
+                    .join('')}
+                </div>
+                <input type="time" class="input tabular" style="max-width:150px;" value="${escapeHtml(cfg.praise_auto_settle_time_hhmm)}" data-pp-autosettle="time" ${cfg.praise_auto_settle_enabled ? '' : 'disabled'} />
+              </div>
+              <p class="helper-text" style="margin:0;">이미 정산 완료한 주에는 중복 요청되지 않으며, 남은 미정산 용돈과 칭찬·벌칙 시간만 자동으로 정산 요청을 올려 알려드립니다.</p>
+            </div>
+            <div class="modal-foot">
+              <button type="button" class="btn" data-action="pp-close-modal">취소</button>
+              <button type="button" class="btn btn-primary" data-action="pp-save-auto-settle" ${state.busy ? 'disabled' : ''}>저장</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
     return '';
   }
 
@@ -1955,6 +2382,41 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     if (rField && state.ruleDraft) {
       state.ruleDraft[rField] = ['amount', 'pay_day'].includes(rField) ? Number(e.target.value) : e.target.value;
       if (rField === 'cycle') getRender()();
+      return true;
+    }
+    const sField = e.target.dataset.ppSettle;
+    if (sField && state.settleModalDraft) {
+      if (sField === 'includeRegular') {
+        state.settleModalDraft.includeRegular = Boolean(e.target.checked);
+        getRender()();
+      }
+      return true;
+    }
+    const accField = e.target.dataset.ppAcc;
+    if (accField && state.accountDraft) {
+      if (accField === 'bank_select') {
+        state.accountDraft.bank_select = e.target.value;
+        if (e.target.value && e.target.value !== '__custom__') {
+          state.accountDraft.bank_name = e.target.value;
+        } else if (e.target.value === '__custom__') {
+          state.accountDraft.bank_name = '';
+        }
+        getRender()();
+      } else if (accField === 'is_default') {
+        state.accountDraft.is_default = Boolean(e.target.checked);
+      } else {
+        state.accountDraft[accField] = e.target.value;
+      }
+      return true;
+    }
+    const autoField = e.target.dataset.ppAutosettle;
+    if (autoField && state.autoSettleDraft) {
+      if (autoField === 'enabled') {
+        state.autoSettleDraft.praise_auto_settle_enabled = Boolean(e.target.checked);
+        getRender()();
+      } else if (autoField === 'time') {
+        state.autoSettleDraft.praise_auto_settle_time_hhmm = e.target.value;
+      }
       return true;
     }
     const hField = e.target.dataset.ppHist;
@@ -2255,6 +2717,412 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       getRender()();
       return true;
     }
+    if (act === 'pp-open-settle-modal') {
+      const mode = btn.dataset.mode || 'manual';
+      const inbox = state.inbox || {};
+      let draft = null;
+
+      if (mode === 'manual') {
+        const childId = Number(btn.dataset.childId);
+        const c = (inbox.manual_settle_candidates || []).find((row) => Number(row.child_id) === childId);
+        if (!c) return true;
+        const praiseNet =
+          Number(c.unsettled_net_amount || 0) +
+          Number(c.requested_settlement_net || 0) +
+          Number(c.pending_check_money_net || 0);
+        const timeBonus =
+          Number(c.unapplied_bonus_minutes || 0) +
+          Number(c.requested_time_bonus_minutes || 0) +
+          Number(c.pending_check_bonus_minutes || 0);
+        const timePenalty =
+          Number(c.unapplied_penalty_minutes || 0) +
+          Number(c.requested_time_penalty_minutes || 0) +
+          Number(c.pending_check_penalty_minutes || 0);
+        const timeNet = timeBonus - timePenalty;
+        const hasTime =
+          Number(c.unapplied_time_count || 0) > 0 ||
+          Number(c.requested_time_count || 0) > 0 ||
+          Number(c.pending_check_time_count || 0) > 0;
+        const childAccs = getAccountsForChild(childId);
+        draft = {
+          mode: 'manual',
+          childId,
+          childName: c.child_name,
+          settlementId: null,
+          entryId: null,
+          entryTitle: '',
+          pendingCheckCount: Number(c.pending_check_count || 0),
+          praiseNetAmount: praiseNet,
+          pendingRegularAmount: Number(c.pending_regular_amount || 0),
+          isRegularOnly:
+            Number(c.pending_regular_amount || 0) > 0 &&
+            Number(c.unsettled_check_count || 0) === 0 &&
+            Number(c.pending_check_count || 0) === 0 &&
+            Number(c.requested_settlement_net || 0) === 0,
+          includeRegular: Number(c.pending_regular_amount || 0) > 0,
+          timeNetMinutes: timeNet,
+          timeBonusMinutes: timeBonus,
+          timePenaltyMinutes: timePenalty,
+          hasTime,
+          timeApplyMode: hasTime ? 'current' : 'skip',
+          selectedAccountId: childAccs[0]?.id ?? null,
+          showQr: !isMobileDevice(),
+          tossOpened: false,
+        };
+      } else if (mode === 'settlement') {
+        const sid = Number(btn.dataset.id);
+        const s = (inbox.money_settlements || []).find((row) => Number(row.id) === sid);
+        if (!s) return true;
+        const pendingReg = Number(s.pending_regular_amount || 0);
+        const isRegularOnly = Number(s.item_count || 0) === 0 && pendingReg > 0;
+        const timeBonus =
+          Number(s.unapplied_bonus_minutes || 0) + Number(s.requested_time_bonus_minutes || 0);
+        const timePenalty =
+          Number(s.unapplied_penalty_minutes || 0) + Number(s.requested_time_penalty_minutes || 0);
+        const timeNet = timeBonus - timePenalty;
+        const hasTime =
+          Number(s.unapplied_time_count || 0) > 0 || Number(s.requested_time_count || 0) > 0;
+        const childAccs = getAccountsForChild(s.child_id);
+        draft = {
+          mode: 'settlement',
+          childId: s.child_id,
+          childName: s.child_name,
+          settlementId: s.id,
+          entryId: null,
+          entryTitle: '',
+          pendingCheckCount: 0,
+          praiseNetAmount: Number(s.net_amount || 0),
+          pendingRegularAmount: pendingReg,
+          isRegularOnly,
+          includeRegular: pendingReg > 0,
+          timeNetMinutes: timeNet,
+          timeBonusMinutes: timeBonus,
+          timePenaltyMinutes: timePenalty,
+          hasTime,
+          timeApplyMode: hasTime ? 'current' : 'skip',
+          selectedAccountId: childAccs[0]?.id ?? null,
+          showQr: !isMobileDevice(),
+          tossOpened: false,
+        };
+      } else if (mode === 'regular_entry') {
+        const eid = Number(btn.dataset.id);
+        const entry =
+          (inbox.pending_regular_entries || []).find((row) => Number(row.id) === eid) ||
+          (state.allowance?.entries || []).find((row) => Number(row.id) === eid);
+        if (!entry) return true;
+        const childAccs = getAccountsForChild(entry.child_id);
+        draft = {
+          mode: 'regular_entry',
+          childId: entry.child_id,
+          childName: entry.child_name,
+          settlementId: null,
+          entryId: entry.id,
+          entryTitle: entry.title || '정기 용돈',
+          pendingCheckCount: 0,
+          praiseNetAmount: 0,
+          pendingRegularAmount: Number(entry.amount || 0),
+          isRegularOnly: true,
+          includeRegular: true,
+          timeNetMinutes: 0,
+          timeBonusMinutes: 0,
+          timePenaltyMinutes: 0,
+          hasTime: false,
+          timeApplyMode: 'skip',
+          selectedAccountId: childAccs[0]?.id ?? null,
+          showQr: !isMobileDevice(),
+          tossOpened: false,
+        };
+      }
+
+      if (draft) {
+        state.settleModalDraft = draft;
+        state.modal = { type: 'settle_modal' };
+        getRender()();
+      }
+      return true;
+    }
+    if (act === 'pp-settle-time-mode' && state.settleModalDraft) {
+      state.settleModalDraft.timeApplyMode = btn.dataset.val || 'current';
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-settle-pick-account' && state.settleModalDraft) {
+      state.settleModalDraft.selectedAccountId = Number(btn.dataset.id);
+      state.settleModalDraft.tossOpened = false;
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-toggle-qr' && state.settleModalDraft) {
+      state.settleModalDraft.showQr = !state.settleModalDraft.showQr;
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-launch-toss' && state.settleModalDraft) {
+      // Allow native <a href="supertoss://send?..."> navigation to proceed cleanly before re-rendering
+      state.settleModalDraft.tossOpened = true;
+      setTimeout(() => {
+        if (state.modal?.type === 'settle_modal') getRender()();
+      }, 250);
+      return true;
+    }
+    if (act === 'pp-copy-account' || act === 'pp-copy-amount') {
+      const val = String(btn.dataset.val || '');
+      if (val) {
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(val);
+          } else {
+            const ta = document.createElement('textarea');
+            ta.value = val;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            ta.remove();
+          }
+          showToast(act === 'pp-copy-account' ? `계좌를 복사했습니다 (${val}).` : `송금 금액(${Number(val).toLocaleString('ko-KR')}원)을 복사했습니다.`);
+        } catch {
+          showToast('클립보드 복사에 실패했습니다.', true);
+        }
+      }
+      return true;
+    }
+    if (act === 'pp-confirm-settle-modal' && state.settleModalDraft) {
+      if (state.busy) return true;
+      const d = state.settleModalDraft;
+      const applyTime = Boolean(d.hasTime && d.timeApplyMode !== 'skip');
+      const timeTargetWeek = applyTime ? d.timeApplyMode : null;
+      state.busy = true;
+      try {
+        const parts = [];
+        if (d.mode === 'manual') {
+          const res = await apiFetch('/api/parent/praise/settlements/execute', {
+            method: 'POST',
+            body: {
+              child_id: d.childId,
+              settle_now: true,
+              settle_regular: d.includeRegular,
+              include_time: applyTime,
+              time_target_week: timeTargetWeek,
+            },
+          });
+          if (res.approved_count > 0) parts.push(`자동 승인 ${res.approved_count}건`);
+          if (res.settled_settlements?.length > 0) parts.push(`칭찬 정산 ${res.settled_settlements.length}건`);
+          if (res.settled_regular_count > 0) parts.push(`정기 용돈 ${res.settled_regular_count}건`);
+          if (res.settled_time_requests?.length > 0) {
+            parts.push(`시간 ${formatMinSigned(res.applied_time_minutes)}`);
+          }
+        } else if (d.mode === 'settlement') {
+          const res = await apiFetch(`/api/parent/praise/settlements/${d.settlementId}/review`, {
+            method: 'POST',
+            body: {
+              decision: 'approve',
+              settle_pending_regular: d.includeRegular,
+              apply_time: applyTime,
+              time_target_week: timeTargetWeek,
+            },
+          });
+          parts.push(d.includeRegular && d.pendingRegularAmount > 0 ? '정기용돈 포함 정산' : '용돈 정산');
+          if (res.settled_time_requests?.length > 0) {
+            parts.push(`시간 ${formatMinSigned(res.applied_time_minutes)}`);
+          }
+        } else if (d.mode === 'regular_entry') {
+          await apiFetch(`/api/parent/allowance/entries/${d.entryId}/settle`, { method: 'POST', body: {} });
+          parts.push('정기 용돈 지급');
+        }
+        state.modal = null;
+        state.settleModalDraft = null;
+        state.recentSettledOpen = true;
+        showToast(`정산 완료 (${parts.join(' · ') || '처리됨'}).`);
+        await onReloadOverview?.();
+        await loadTabData(state.subTab);
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
+      }
+      return true;
+    }
+    if (act === 'pp-open-account') {
+      const editId = btn.dataset.id ? Number(btn.dataset.id) : null;
+      const fromSettle = btn.dataset.fromSettle === '1';
+      const existing = editId ? (state.bankAccounts || []).find((a) => Number(a.id) === editId) : null;
+      const firstChild = getChildren()[0];
+      const targetChildId = existing
+        ? existing.child_id
+        : btn.dataset.childId
+          ? Number(btn.dataset.childId)
+          : firstChild?.id || '';
+      const bankName = existing ? existing.bank_name : '';
+      const isKnownBank = !bankName || BANK_OPTIONS.includes(bankName);
+      state.accountDraft = {
+        id: existing ? existing.id : null,
+        child_id: String(targetChildId),
+        lockChild: Boolean(fromSettle),
+        returnToSettleModal: Boolean(fromSettle),
+        account_type: existing ? existing.account_type : 'youth_card',
+        label: existing ? existing.label : '유스카드',
+        bank_select: existing ? (isKnownBank ? bankName : '__custom__') : '',
+        bank_name: bankName,
+        account_number: existing ? existing.account_number : '',
+        is_default: existing ? Boolean(existing.is_default) : getAccountsForChild(targetChildId).length === 0,
+      };
+      state.modal = { type: 'account_form' };
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-close-account-modal') {
+      const backToSettle = Boolean(state.accountDraft?.returnToSettleModal && state.settleModalDraft);
+      state.accountDraft = null;
+      state.modal = backToSettle ? { type: 'settle_modal' } : null;
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-acc-type' && state.accountDraft) {
+      const nextType = btn.dataset.val || 'youth_card';
+      const prevDefaults = ['유스카드', '아이통장', '일반계좌', ''];
+      state.accountDraft.account_type = nextType;
+      const meta = ACCOUNT_TYPE_OPTIONS.find((o) => o.value === nextType);
+      if (meta && prevDefaults.includes(String(state.accountDraft.label || '').trim())) {
+        state.accountDraft.label = meta.shortLabel;
+      }
+      if (nextType === 'kids_account') {
+        state.accountDraft.bank_select = '토스뱅크';
+        state.accountDraft.bank_name = '토스뱅크';
+      }
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-save-account' && state.accountDraft) {
+      if (state.busy) return true;
+      const d = state.accountDraft;
+      const resolvedBank = d.bank_select && d.bank_select !== '__custom__' ? d.bank_select : d.bank_name;
+      if (!String(resolvedBank || '').trim()) {
+        showToast('은행을 선택하거나 입력해 주세요.', true);
+        return true;
+      }
+      if (cleanAccountDigits(d.account_number).length < 6) {
+        showToast('계좌번호를 숫자 6자리 이상 입력해 주세요.', true);
+        return true;
+      }
+      state.busy = true;
+      try {
+        const payload = {
+          child_id: Number(d.child_id),
+          account_type: d.account_type,
+          label: String(d.label || '').trim(),
+          bank_name: String(resolvedBank).trim(),
+          account_number: String(d.account_number || '').trim(),
+          is_default: Boolean(d.is_default),
+        };
+        const res = d.id
+          ? await apiFetch(`/api/parent/praise/bank-accounts/${d.id}`, { method: 'PUT', body: payload })
+          : await apiFetch('/api/parent/praise/bank-accounts', { method: 'POST', body: payload });
+        if (Array.isArray(res.accounts)) state.bankAccounts = res.accounts;
+        const returnToSettle = Boolean(d.returnToSettleModal && state.settleModalDraft);
+        if (returnToSettle && res.account?.id) {
+          state.settleModalDraft.selectedAccountId = res.account.id;
+        }
+        state.accountDraft = null;
+        state.modal = returnToSettle ? { type: 'settle_modal' } : null;
+        showToast(d.id ? '송금 계좌를 수정했습니다.' : '송금 계좌를 등록했습니다.');
+        await loadTabData(state.subTab, false);
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
+      }
+      return true;
+    }
+    if (act === 'pp-default-account') {
+      if (state.busy) return true;
+      state.busy = true;
+      try {
+        const res = await apiFetch(`/api/parent/praise/bank-accounts/${btn.dataset.id}`, {
+          method: 'PUT',
+          body: { is_default: true },
+        });
+        if (Array.isArray(res.accounts)) state.bankAccounts = res.accounts;
+        showToast('기본 송금 계좌를 변경했습니다.');
+        await loadTabData(state.subTab, false);
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
+      }
+      return true;
+    }
+    if (act === 'pp-del-account') {
+      if (state.busy) return true;
+      if (!confirm('이 송금 계좌를 삭제할까요?')) return true;
+      state.busy = true;
+      try {
+        const res = await apiFetch(`/api/parent/praise/bank-accounts/${btn.dataset.id}`, { method: 'DELETE' });
+        if (Array.isArray(res.accounts)) state.bankAccounts = res.accounts;
+        showToast('송금 계좌를 삭제했습니다.');
+        await loadTabData(state.subTab, false);
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
+      }
+      return true;
+    }
+    if (act === 'pp-open-auto-settle') {
+      const cur = state.autoSettleSettings || state.inbox?.auto_settle_settings || {
+        praise_auto_settle_enabled: true,
+        praise_auto_settle_day: 0,
+        praise_auto_settle_time_hhmm: '17:00',
+      };
+      state.autoSettleDraft = {
+        praise_auto_settle_enabled: cur.praise_auto_settle_enabled !== false,
+        praise_auto_settle_day: Number.isInteger(Number(cur.praise_auto_settle_day)) ? Number(cur.praise_auto_settle_day) : 0,
+        praise_auto_settle_time_hhmm: cur.praise_auto_settle_time_hhmm || '17:00',
+      };
+      state.modal = { type: 'auto_settle_modal' };
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-autosettle-day' && state.autoSettleDraft) {
+      state.autoSettleDraft.praise_auto_settle_day = Number(btn.dataset.val);
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-autosettle-time' && state.autoSettleDraft) {
+      state.autoSettleDraft.praise_auto_settle_time_hhmm = btn.dataset.val || '17:00';
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-save-auto-settle' && state.autoSettleDraft) {
+      if (state.busy) return true;
+      state.busy = true;
+      try {
+        const res = await apiFetch('/api/parent/praise/auto-settle-settings', {
+          method: 'PUT',
+          body: state.autoSettleDraft,
+        });
+        if (res.auto_settle_settings) state.autoSettleSettings = res.auto_settle_settings;
+        const dKo = WEEKDAY_KO[Number(state.autoSettleDraft.praise_auto_settle_day)] || '일';
+        state.modal = null;
+        state.autoSettleDraft = null;
+        showToast(
+          res.auto_settle_settings?.praise_auto_settle_enabled
+            ? `자동 정산 요청 시각을 매주 ${dKo}요일 ${res.auto_settle_settings.praise_auto_settle_time_hhmm}로 저장했습니다.`
+            : '주간 자동 정산 요청을 껐습니다.'
+        );
+        await onReloadOverview?.();
+        await loadTabData(state.subTab, false);
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
+      }
+      return true;
+    }
     if (act === 'pp-review-settle') {
       const settleRegular = btn.dataset.settleRegular === '1';
       try {
@@ -2289,7 +3157,27 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         const parts = [];
         if (res.reverted_check_count > 0) parts.push(`칭찬 체크 ${res.reverted_check_count}건 미정산 복원`);
         if (res.reverted_regular_count > 0) parts.push(`정기 용돈 ${res.reverted_regular_count}건 미지급 복원`);
+        if (res.reverted_time_count > 0) parts.push(`시간 ${formatMinSigned(res.reverted_time_minutes)} 원복`);
         showToast(`정산을 취소했습니다${parts.length ? ` (${parts.join(' · ')})` : ''}.`);
+        await onReloadOverview?.();
+        await loadTabData(state.subTab);
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
+      }
+      return true;
+    }
+    if (act === 'pp-undo-time') {
+      if (state.busy) return true;
+      state.busy = true;
+      try {
+        const res = await apiFetch(`/api/parent/praise/time-requests/${btn.dataset.id}/undo`, {
+          method: 'POST',
+          body: { reason: '부모 시간 반영 취소(되돌리기)' },
+        });
+        showToast(`시간 반영을 취소했습니다${res.reverted_check_count > 0 ? ` (${res.reverted_check_count}건 미반영 복원)` : ''}.`);
         await onReloadOverview?.();
         await loadTabData(state.subTab);
       } catch (err) {
@@ -2318,6 +3206,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           state.recentSettledOpen = true;
           if (res.settled_settlements?.length > 0) parts.push(`칭찬 정산 ${res.settled_settlements.length}건`);
           if (res.settled_regular_count > 0) parts.push(`정기 용돈 ${res.settled_regular_count}건`);
+          if (res.settled_time_requests?.length > 0) parts.push(`시간 ${formatMinSigned(res.applied_time_minutes)}`);
           showToast(`정산 완료 (${parts.join(' · ') || '처리됨'}).`);
         } else {
           if (res.settlement) parts.push('정산 요청 생성');

@@ -1,6 +1,14 @@
-import { db, getSettings, ensureWeekLedger, getChildById, getAllChildren } from './db.js';
+import { db, getSettings, ensureWeekLedger, getChildById, getAllChildren, getChildBankAccounts } from './db.js';
 import { getKstParts, getWeekStart, getNextWeekStart, addDaysToDateStr, formatWeekRangeKo, formatMinutesKo } from './time.js';
 import { dispatchEventAlerts } from './push.js';
+
+export const WEEKDAY_KO = ['일', '월', '화', '수', '목', '금', '토'];
+export const VALID_ACCOUNT_TYPES = ['youth_card', 'kids_account', 'other'];
+export const ACCOUNT_TYPE_DEFAULT_LABELS = {
+  youth_card: '유스카드',
+  kids_account: '아이통장',
+  other: '은행계좌',
+};
 
 export const VALID_CYCLES = ['daily', 'weekly', 'monthly', 'once'];
 export const CYCLE_LABELS = {
@@ -1265,11 +1273,94 @@ export async function createMoneySettlementRequest({ child, note = '', sourceDev
   return created;
 }
 
+function resolveTimeTargetWeek(targetWeek = 'current', targetWeekStart = null, nowMs = Date.now()) {
+  const currentWeek = getWeekStart(nowMs);
+  if (targetWeekStart && isValidDateStr(targetWeekStart)) {
+    return getWeekStart(targetWeekStart);
+  }
+  if (targetWeek === 'next') {
+    return getNextWeekStart(currentWeek);
+  }
+  return currentWeek;
+}
+
+function createAutoTimeRequestFromUnapplied({
+  childId,
+  targetWeek = 'current',
+  targetWeekStart = null,
+  actorRole = 'system',
+  actorName = '스케줄러(자동)',
+  sourceDevice = 'scheduler',
+  note = '',
+  nowMs = Date.now(),
+}) {
+  const eligibleTime = getEligibleTimeChecks(childId);
+  if (eligibleTime.length === 0) return null;
+
+  const resolvedWeek = resolveTimeTargetWeek(targetWeek, targetWeekStart, nowMs);
+  const { bonusMinutes, penaltyMinutes, netMinutes } = summarizeTimeChecks(eligibleTime);
+  let created;
+
+  db.exec('BEGIN;');
+  try {
+    const info = db
+      .prepare(
+        `INSERT INTO time_requests
+         (child_id, target_week_start, total_bonus_minutes, total_penalty_minutes, net_minutes, item_count,
+          status, requested_by, requested_at, source_device, note)
+         VALUES (?, ?, ?, ?, ?, ?, 'requested', ?, ?, ?, ?)`
+      )
+      .run(
+        childId,
+        resolvedWeek,
+        bonusMinutes,
+        penaltyMinutes,
+        netMinutes,
+        eligibleTime.length,
+        actorName,
+        nowMs,
+        sourceDevice,
+        String(note || '').trim()
+      );
+    const tid = Number(info.lastInsertRowid);
+    const updCheck = db.prepare(
+      "UPDATE praise_checks SET time_status = 'requested', time_request_id = ?, updated_at = ? WHERE id = ?"
+    );
+    for (const c of eligibleTime) updCheck.run(tid, nowMs, c.id);
+    created = db.prepare('SELECT * FROM time_requests WHERE id = ?').get(tid);
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+
+  writePraiseAuditLog({
+    entityType: 'time_request',
+    entityId: created.id,
+    childId,
+    action: 'request',
+    requestedByRole: actorRole,
+    requestedByName: actorName,
+    actorRole,
+    actorName,
+    source: sourceDevice,
+    beforeObj: null,
+    afterObj: created,
+    reason: note || `${resolvedWeek} 주차 자동 시간 적용 요청`,
+    nowMs,
+  });
+
+  return created;
+}
+
 export async function reviewMoneySettlement({
   settlementId,
   decision,
   rejectionReason = '',
   settlePendingRegular = false,
+  applyTime = false,
+  timeTargetWeek = null,
+  timeTargetWeekStart = null,
   actorName,
   nowMs = Date.now(),
 }) {
@@ -1371,6 +1462,39 @@ export async function reviewMoneySettlement({
     throw err;
   }
 
+  const appliedTimeRequests = [];
+  let appliedTimeMinutes = 0;
+  if (decision === 'approve' && applyTime) {
+    const overrideWeek =
+      timeTargetWeekStart || timeTargetWeek
+        ? resolveTimeTargetWeek(timeTargetWeek || 'current', timeTargetWeekStart, nowMs)
+        : null;
+    createAutoTimeRequestFromUnapplied({
+      childId: sRow.child_id,
+      targetWeek: timeTargetWeek || 'current',
+      targetWeekStart: timeTargetWeekStart,
+      actorRole: 'parent',
+      actorName,
+      sourceDevice: 'web_ui',
+      note: '정산 시 칭찬·벌칙 시간 함께 반영',
+      nowMs,
+    });
+    const openTimes = db
+      .prepare("SELECT id FROM time_requests WHERE child_id = ? AND status = 'requested' ORDER BY id ASC")
+      .all(sRow.child_id);
+    for (const tr of openTimes) {
+      const trRes = await reviewTimeRequest({
+        timeRequestId: tr.id,
+        decision: 'approve',
+        overrideTargetWeekStart: overrideWeek,
+        actorName,
+        nowMs,
+      });
+      appliedTimeRequests.push(trRes.time_request);
+      appliedTimeMinutes += Number(trRes.time_request?.net_minutes || 0);
+    }
+  }
+
   writePraiseAuditLog({
     entityType: 'money_settlement',
     entityId: sRow.id,
@@ -1419,7 +1543,13 @@ export async function reviewMoneySettlement({
     });
   }
 
-  return { settlement: updated, allowance_entry: linkedEntry, settled_regular_count: settledRegularCount };
+  return {
+    settlement: updated,
+    allowance_entry: linkedEntry,
+    settled_regular_count: settledRegularCount,
+    settled_time_requests: appliedTimeRequests,
+    applied_time_minutes: appliedTimeMinutes,
+  };
 }
 
 export function undoMoneySettlement({
@@ -1427,6 +1557,7 @@ export function undoMoneySettlement({
   actorName,
   reason = '',
   revertLinkedRegular = true,
+  revertLinkedTime = true,
   nowMs = Date.now(),
 }) {
   const sRow = db.prepare('SELECT * FROM money_settlements WHERE id = ?').get(Number(settlementId));
@@ -1437,6 +1568,8 @@ export function undoMoneySettlement({
   let updated;
   let revertedCheckCount = 0;
   let revertedRegularCount = 0;
+  let revertedTimeCount = 0;
+  let revertedTimeMinutes = 0;
 
   db.exec('BEGIN;');
   try {
@@ -1462,6 +1595,32 @@ export function undoMoneySettlement({
         )
         .run(nowMs, sRow.child_id, sRow.reviewed_at);
       revertedRegularCount = Number(regRes.changes || 0);
+    }
+
+    if (revertLinkedTime && sRow.reviewed_at) {
+      const linkedTimes = db
+        .prepare(
+          `SELECT * FROM time_requests
+           WHERE child_id = ? AND status = 'approved' AND reviewed_at = ?`
+        )
+        .all(sRow.child_id, sRow.reviewed_at);
+      for (const tr of linkedTimes) {
+        if (tr.linked_adjustment_id) {
+          db.prepare('DELETE FROM adjustments WHERE id = ?').run(tr.linked_adjustment_id);
+        }
+        db.prepare(
+          `UPDATE praise_checks
+           SET time_status = 'unapplied', time_request_id = NULL, updated_at = ?
+           WHERE time_request_id = ?`
+        ).run(nowMs, tr.id);
+        db.prepare(
+          `UPDATE time_requests
+           SET status = 'cancelled', linked_adjustment_id = NULL, reviewed_by = ?, reviewed_at = ?, note = ?
+           WHERE id = ?`
+        ).run(actorName, nowMs, cleanReason, tr.id);
+        revertedTimeCount += 1;
+        revertedTimeMinutes += Number(tr.net_minutes || 0);
+      }
     }
 
     db.prepare(
@@ -1498,6 +1657,67 @@ export function undoMoneySettlement({
     settlement: updated,
     reverted_check_count: revertedCheckCount,
     reverted_regular_count: revertedRegularCount,
+    reverted_time_count: revertedTimeCount,
+    reverted_time_minutes: revertedTimeMinutes,
+  };
+}
+
+export function undoTimeRequest({ timeRequestId, actorName, reason = '', nowMs = Date.now() }) {
+  const tRow = db.prepare('SELECT * FROM time_requests WHERE id = ?').get(Number(timeRequestId));
+  if (!tRow) throw createPraiseError(404, '시간 반영 내역을 찾을 수 없습니다.');
+  if (tRow.status !== 'approved') throw createPraiseError(409, '반영 완료된 시간 내역만 취소할 수 있습니다.');
+
+  const cleanReason = String(reason || '').trim() || '시간 반영 취소(되돌리기)';
+  let updated;
+  let revertedCheckCount = 0;
+
+  db.exec('BEGIN;');
+  try {
+    if (tRow.linked_adjustment_id) {
+      db.prepare('DELETE FROM adjustments WHERE id = ?').run(tRow.linked_adjustment_id);
+    }
+    const chkRes = db
+      .prepare(
+        `UPDATE praise_checks
+         SET time_status = 'unapplied', time_request_id = NULL, updated_at = ?
+         WHERE time_request_id = ?`
+      )
+      .run(nowMs, tRow.id);
+    revertedCheckCount = Number(chkRes.changes || 0);
+
+    db.prepare(
+      `UPDATE time_requests
+       SET status = 'cancelled', linked_adjustment_id = NULL, reviewed_by = ?, reviewed_at = ?, note = ?
+       WHERE id = ?`
+    ).run(actorName, nowMs, cleanReason, tRow.id);
+
+    updated = db.prepare('SELECT * FROM time_requests WHERE id = ?').get(tRow.id);
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+
+  const child = getChildById(tRow.child_id);
+  writePraiseAuditLog({
+    entityType: 'time_request',
+    entityId: tRow.id,
+    childId: tRow.child_id,
+    action: 'cancel',
+    requestedByRole: tRow.source_device === 'scheduler' ? 'system' : 'child',
+    requestedByName: tRow.requested_by || child?.name || '',
+    actorRole: 'parent',
+    actorName,
+    source: 'web_ui',
+    beforeObj: tRow,
+    afterObj: updated,
+    reason: cleanReason,
+    nowMs,
+  });
+
+  return {
+    time_request: updated,
+    reverted_check_count: revertedCheckCount,
   };
 }
 
@@ -1508,6 +1728,9 @@ function prepareAutoSettlement({
   sourceDevice = 'scheduler',
   note = '',
   createIfRegularPending = false,
+  includeTime = true,
+  timeTargetWeek = 'current',
+  timeTargetWeekStart = null,
   nowMs = Date.now(),
 }) {
   const pendingChecks = db
@@ -1648,39 +1871,83 @@ function prepareAutoSettlement({
     });
   }
 
-  return { approvedChecks, settlement };
+  let timeRequest = null;
+  if (includeTime) {
+    timeRequest = createAutoTimeRequestFromUnapplied({
+      childId,
+      targetWeek: timeTargetWeek,
+      targetWeekStart: timeTargetWeekStart,
+      actorRole,
+      actorName,
+      sourceDevice,
+      note: note || '정산 단계 자동 시간 적용 요청',
+      nowMs,
+    });
+  }
+
+  return { approvedChecks, settlement, timeRequest };
 }
 
-export async function executeParentSettlement({ childId, actorName, settleNow = false, nowMs = Date.now() }) {
+export async function executeParentSettlement({
+  childId,
+  actorName,
+  settleNow = false,
+  includeTime = true,
+  settleRegular = true,
+  timeTargetWeek = null,
+  timeTargetWeekStart = null,
+  nowMs = Date.now(),
+}) {
   const child = getChildById(Number(childId));
   if (!child) throw createPraiseError(404, '자녀 정보를 찾을 수 없습니다.');
 
-  const { approvedChecks, settlement } = prepareAutoSettlement({
+  const { approvedChecks, settlement, timeRequest } = prepareAutoSettlement({
     childId: child.id,
     actorRole: 'parent',
     actorName,
     sourceDevice: 'web_ui',
     note: settleNow ? '부모 즉시 정산 처리' : '부모 수동 자동승인·정산 요청',
     createIfRegularPending: !settleNow,
+    includeTime,
+    timeTargetWeek: timeTargetWeek || 'current',
+    timeTargetWeekStart,
     nowMs,
   });
 
   const pendingSettlements = db
     .prepare("SELECT id FROM money_settlements WHERE child_id = ? AND status = 'requested' ORDER BY id ASC")
     .all(child.id);
-  const pendingRegulars = db
-    .prepare("SELECT * FROM allowance_entries WHERE child_id = ? AND entry_type = 'regular' AND settlement_status = 'pending' ORDER BY id ASC")
-    .all(child.id);
+  const pendingRegulars = settleRegular
+    ? db
+        .prepare("SELECT * FROM allowance_entries WHERE child_id = ? AND entry_type = 'regular' AND settlement_status = 'pending' ORDER BY id ASC")
+        .all(child.id)
+    : [];
+  const pendingTimeRequests = includeTime
+    ? db
+        .prepare("SELECT id FROM time_requests WHERE child_id = ? AND status = 'requested' ORDER BY id ASC")
+        .all(child.id)
+    : [];
 
-  if (!settleNow && approvedChecks.length === 0 && !settlement && pendingSettlements.length === 0 && pendingRegulars.length === 0) {
-    throw createPraiseError(400, '승인 대기 또는 정산할 항목이 없습니다.');
+  if (
+    !settleNow &&
+    approvedChecks.length === 0 &&
+    !settlement &&
+    !timeRequest &&
+    pendingSettlements.length === 0 &&
+    pendingRegulars.length === 0 &&
+    pendingTimeRequests.length === 0
+  ) {
+    throw createPraiseError(400, '승인 대기 또는 정산할 금액·시간 항목이 없습니다.');
   }
 
   const settledList = [];
   const settledRegularIds = [];
+  const settledTimeList = [];
+  let appliedTimeMinutes = 0;
+
   if (settleNow) {
-    if (pendingSettlements.length === 0 && pendingRegulars.length === 0) {
-      throw createPraiseError(400, '정산 완료할 요청 또는 미지급 정기 용돈이 없습니다.');
+    if (pendingSettlements.length === 0 && pendingRegulars.length === 0 && pendingTimeRequests.length === 0) {
+      throw createPraiseError(400, '정산 완료할 금액·용돈·시간 항목이 없습니다.');
     }
     for (const s of pendingSettlements) {
       const res = await reviewMoneySettlement({
@@ -1695,14 +1962,32 @@ export async function executeParentSettlement({ childId, actorName, settleNow = 
       settleAllowanceEntry(entry.id, actorName, nowMs);
       settledRegularIds.push(entry.id);
     }
+    const overrideWeek =
+      timeTargetWeekStart || timeTargetWeek
+        ? resolveTimeTargetWeek(timeTargetWeek || 'current', timeTargetWeekStart, nowMs)
+        : null;
+    for (const tr of pendingTimeRequests) {
+      const trRes = await reviewTimeRequest({
+        timeRequestId: tr.id,
+        decision: 'approve',
+        overrideTargetWeekStart: overrideWeek,
+        actorName,
+        nowMs,
+      });
+      settledTimeList.push(trRes.time_request);
+      appliedTimeMinutes += Number(trRes.time_request?.net_minutes || 0);
+    }
   }
 
   return {
     child_id: child.id,
     approved_count: approvedChecks.length,
     settlement,
+    time_request: timeRequest,
     settled_settlements: settledList,
     settled_regular_count: settledRegularIds.length,
+    settled_time_requests: settledTimeList,
+    applied_time_minutes: appliedTimeMinutes,
     settle_now: Boolean(settleNow),
   };
 }
@@ -2322,6 +2607,7 @@ export function getAllowanceSummary({ childId = null, month = null, fromDate = n
     balances,
     rules: getAllowanceRules(childId),
     entries,
+    bank_accounts: getChildBankAccounts(childId),
     totals: {
       regular: regularTotal,
       praise_bonus: praiseBonusTotal,
@@ -2405,13 +2691,38 @@ export function getParentPraiseInbox() {
     .all();
 
   const childrenRows = db.prepare('SELECT id, name FROM children ORDER BY sort_order ASC, id ASC').all();
+  const childTimeMetaMap = new Map();
   const manualSettleCandidates = childrenRows
     .map((ch) => {
-      const pendingChecks = db
-        .prepare("SELECT COUNT(*) AS cnt FROM praise_checks WHERE child_id = ? AND confirm_status = 'pending'")
-        .get(ch.id).cnt;
+      const pendingCheckRows = db
+        .prepare("SELECT * FROM praise_checks WHERE child_id = ? AND confirm_status = 'pending'")
+        .all(ch.id);
+      let pendingMoneyBonus = 0;
+      let pendingMoneyPenalty = 0;
+      let pendingTimeBonus = 0;
+      let pendingTimePenalty = 0;
+      let pendingTimeCount = 0;
+      for (const pc of pendingCheckRows) {
+        if (pc.money_status === 'unsettled') {
+          if (pc.result === 'achieved') pendingMoneyBonus += Number(pc.snapshot_bonus_amount || 0);
+          else pendingMoneyPenalty += Number(pc.snapshot_penalty_amount || 0);
+        }
+        if (pc.time_status === 'unapplied') {
+          pendingTimeCount += 1;
+          if (pc.result === 'achieved') pendingTimeBonus += Number(pc.snapshot_bonus_minutes || 0);
+          else pendingTimePenalty += Number(pc.snapshot_penalty_minutes || 0);
+        }
+      }
+
       const eligible = getEligibleMoneyChecks(ch.id);
-      const { netAmount } = summarizeMoneyChecks(eligible);
+      const { bonusSum: unsettledBonusAmt, penaltySum: unsettledPenaltyAmt, netAmount } = summarizeMoneyChecks(eligible);
+      const eligibleTime = getEligibleTimeChecks(ch.id);
+      const {
+        bonusMinutes: unappliedBonusMin,
+        penaltyMinutes: unappliedPenaltyMin,
+        netMinutes: unappliedNetMin,
+      } = summarizeTimeChecks(eligibleTime);
+
       const pendingRegAmt = db
         .prepare(
           "SELECT COALESCE(SUM(amount), 0) AS s FROM allowance_entries WHERE child_id = ? AND entry_type = 'regular' AND settlement_status = 'pending'"
@@ -2420,15 +2731,48 @@ export function getParentPraiseInbox() {
       const reqSettlements = db
         .prepare("SELECT COUNT(*) AS cnt, COALESCE(SUM(net_amount), 0) AS s FROM money_settlements WHERE child_id = ? AND status = 'requested'")
         .get(ch.id);
+      const reqTimes = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt,
+             COALESCE(SUM(total_bonus_minutes), 0) AS bonus_m,
+             COALESCE(SUM(total_penalty_minutes), 0) AS penalty_m,
+             COALESCE(SUM(net_minutes), 0) AS net_m
+           FROM time_requests
+           WHERE child_id = ? AND status = 'requested'`
+        )
+        .get(ch.id);
+
+      const timeMeta = {
+        unapplied_time_count: eligibleTime.length,
+        unapplied_bonus_minutes: Number(unappliedBonusMin || 0),
+        unapplied_penalty_minutes: Number(unappliedPenaltyMin || 0),
+        unapplied_net_minutes: Number(unappliedNetMin || 0),
+        requested_time_count: Number(reqTimes.cnt || 0),
+        requested_time_bonus_minutes: Number(reqTimes.bonus_m || 0),
+        requested_time_penalty_minutes: Number(reqTimes.penalty_m || 0),
+        requested_time_net_minutes: Number(reqTimes.net_m || 0),
+        pending_check_time_count: pendingTimeCount,
+        pending_check_bonus_minutes: pendingTimeBonus,
+        pending_check_penalty_minutes: pendingTimePenalty,
+        pending_check_time_net: pendingTimeBonus - pendingTimePenalty,
+      };
+      childTimeMetaMap.set(ch.id, timeMeta);
+
       return {
         child_id: ch.id,
         child_name: ch.name,
-        pending_check_count: Number(pendingChecks || 0),
+        pending_check_count: pendingCheckRows.length,
+        pending_check_bonus_amount: pendingMoneyBonus,
+        pending_check_penalty_amount: pendingMoneyPenalty,
+        pending_check_money_net: pendingMoneyBonus - pendingMoneyPenalty,
         unsettled_check_count: eligible.length,
+        unsettled_bonus_amount: Number(unsettledBonusAmt || 0),
+        unsettled_penalty_amount: Number(unsettledPenaltyAmt || 0),
         unsettled_net_amount: Number(netAmount || 0),
         requested_settlement_count: Number(reqSettlements.cnt || 0),
         requested_settlement_net: Number(reqSettlements.s || 0),
         pending_regular_amount: Number(pendingRegAmt || 0),
+        ...timeMeta,
       };
     })
     .filter(
@@ -2436,8 +2780,31 @@ export function getParentPraiseInbox() {
         c.pending_check_count > 0 ||
         c.unsettled_check_count > 0 ||
         c.requested_settlement_count > 0 ||
-        c.pending_regular_amount > 0
+        c.pending_regular_amount > 0 ||
+        c.unapplied_time_count > 0 ||
+        c.requested_time_count > 0
     );
+
+  const enrichedMoneySettlements = moneySettlements.map((ms) => {
+    const tm = childTimeMetaMap.get(ms.child_id) || {
+      unapplied_time_count: 0,
+      unapplied_bonus_minutes: 0,
+      unapplied_penalty_minutes: 0,
+      unapplied_net_minutes: 0,
+      requested_time_count: 0,
+      requested_time_bonus_minutes: 0,
+      requested_time_penalty_minutes: 0,
+      requested_time_net_minutes: 0,
+      pending_check_time_count: 0,
+      pending_check_bonus_minutes: 0,
+      pending_check_penalty_minutes: 0,
+      pending_check_time_net: 0,
+    };
+    return {
+      ...ms,
+      ...tm,
+    };
+  });
 
   const recentSettledSettlements = db
     .prepare(
@@ -2448,7 +2815,19 @@ export function getParentPraiseInbox() {
              AND ae.entry_type = 'regular'
              AND ae.settlement_status = 'settled'
              AND ms.reviewed_at IS NOT NULL
-             AND ae.settled_at = ms.reviewed_at) AS linked_regular_amount
+             AND ae.settled_at = ms.reviewed_at) AS linked_regular_amount,
+         (SELECT COALESCE(SUM(tr.net_minutes), 0)
+            FROM time_requests tr
+           WHERE tr.child_id = ms.child_id
+             AND tr.status = 'approved'
+             AND ms.reviewed_at IS NOT NULL
+             AND tr.reviewed_at = ms.reviewed_at) AS linked_time_minutes,
+         (SELECT COUNT(*)
+            FROM time_requests tr
+           WHERE tr.child_id = ms.child_id
+             AND tr.status = 'approved'
+             AND ms.reviewed_at IS NOT NULL
+             AND tr.reviewed_at = ms.reviewed_at) AS linked_time_count
        FROM money_settlements ms
        JOIN children c ON c.id = ms.child_id
        WHERE ms.status = 'approved'
@@ -2460,6 +2839,11 @@ export function getParentPraiseInbox() {
   const recentSettleKeys = new Set(
     recentSettledSettlements
       .filter((s) => s.reviewed_at && Number(s.linked_regular_amount || 0) > 0)
+      .map((s) => `${s.child_id}:${s.reviewed_at}`)
+  );
+  const recentTimeSettleKeys = new Set(
+    recentSettledSettlements
+      .filter((s) => s.reviewed_at && Number(s.linked_time_count || 0) > 0)
       .map((s) => `${s.child_id}:${s.reviewed_at}`)
   );
 
@@ -2476,17 +2860,33 @@ export function getParentPraiseInbox() {
     .filter((e) => !recentSettleKeys.has(`${e.child_id}:${e.settled_at}`))
     .slice(0, 6);
 
+  const recentSettledTimeRequests = db
+    .prepare(
+      `SELECT tr.*, c.name AS child_name
+       FROM time_requests tr
+       JOIN children c ON c.id = tr.child_id
+       WHERE tr.status = 'approved'
+       ORDER BY tr.reviewed_at DESC, tr.id DESC
+       LIMIT 12`
+    )
+    .all()
+    .filter((t) => !recentTimeSettleKeys.has(`${t.child_id}:${t.reviewed_at}`))
+    .slice(0, 6);
+
   const summary = getPraisePendingSummary();
   return {
     summary,
     item_requests: itemRequests,
     check_confirms: checkConfirms,
-    money_settlements: moneySettlements,
+    money_settlements: enrichedMoneySettlements,
     pending_regular_entries: pendingRegularEntries,
     time_requests: timeRequests,
     manual_settle_candidates: manualSettleCandidates,
     recent_settled_settlements: recentSettledSettlements,
     recent_settled_regular_entries: recentSettledRegularEntries,
+    recent_settled_time_requests: recentSettledTimeRequests,
+    bank_accounts: getChildBankAccounts(),
+    auto_settle_settings: getAutoSettleSettings(),
   };
 }
 
@@ -2990,3 +3390,375 @@ export async function runPraisePendingReminderIfNeeded(nowMs = Date.now()) {
 
   return { sent: true, pending };
 }
+
+// ---------- Child Bank Accounts (Toss Youth Card / Kids Account / Banks) ----------
+function sanitizeAccountNumber(raw) {
+  const cleaned = String(raw || '').trim().replace(/\s+/g, '');
+  const digits = cleaned.replace(/[^0-9]/g, '');
+  if (digits.length < 6 || digits.length > 20) {
+    throw createPraiseError(400, '계좌번호는 숫자 6~20자리로 입력해 주세요.');
+  }
+  if (/[^0-9-]/.test(cleaned)) {
+    throw createPraiseError(400, '계좌번호에는 숫자와 하이픈(-)만 입력할 수 있습니다.');
+  }
+  return cleaned.slice(0, 30);
+}
+
+export function listChildBankAccounts(childId = null) {
+  return getChildBankAccounts(childId);
+}
+
+export function createChildBankAccount(body, actorName, nowMs = Date.now()) {
+  const childId = Number(body.child_id);
+  const child = getChildById(childId);
+  if (!child) throw createPraiseError(404, '자녀 정보를 찾을 수 없습니다.');
+
+  const accountType = VALID_ACCOUNT_TYPES.includes(body.account_type) ? body.account_type : 'youth_card';
+  const bankName = String(body.bank_name || (accountType === 'kids_account' ? '토스뱅크' : '')).trim();
+  if (!bankName || bankName.length > 30) {
+    throw createPraiseError(400, '은행명을 입력해 주세요 (최대 30자).');
+  }
+  const accountNumber = sanitizeAccountNumber(body.account_number);
+  const rawLabel = String(body.label || '').trim();
+  const label = (rawLabel || ACCOUNT_TYPE_DEFAULT_LABELS[accountType] || bankName).slice(0, 24);
+
+  const existingCount = db
+    .prepare('SELECT COUNT(*) AS cnt FROM child_bank_accounts WHERE child_id = ?')
+    .get(childId).cnt;
+  const isDefault = existingCount === 0 || Boolean(body.is_default) ? 1 : 0;
+
+  let created;
+  db.exec('BEGIN;');
+  try {
+    if (isDefault) {
+      db.prepare('UPDATE child_bank_accounts SET is_default = 0, updated_at = ? WHERE child_id = ?').run(nowMs, childId);
+    }
+    const maxSort = db
+      .prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM child_bank_accounts WHERE child_id = ?')
+      .get(childId).m;
+    const info = db
+      .prepare(
+        `INSERT INTO child_bank_accounts
+         (child_id, label, bank_name, account_number, account_type, is_default, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(childId, label, bankName, accountNumber, accountType, isDefault, Number(maxSort || 0) + 1, nowMs, nowMs);
+    created = db
+      .prepare(
+        `SELECT a.*, c.name AS child_name
+         FROM child_bank_accounts a
+         JOIN children c ON c.id = a.child_id
+         WHERE a.id = ?`
+      )
+      .get(Number(info.lastInsertRowid));
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+
+  writePraiseAuditLog({
+    entityType: 'child_bank_account',
+    entityId: created.id,
+    childId,
+    action: 'create',
+    requestedByRole: 'parent',
+    requestedByName: actorName,
+    actorRole: 'parent',
+    actorName,
+    source: 'web_ui',
+    afterObj: created,
+    reason: `송금 계좌 등록 (${label} · ${bankName})`,
+    nowMs,
+  });
+
+  return { ...created, is_default: Boolean(created.is_default) };
+}
+
+export function updateChildBankAccount(id, body, actorName, nowMs = Date.now()) {
+  const existing = db.prepare('SELECT * FROM child_bank_accounts WHERE id = ?').get(Number(id));
+  if (!existing) throw createPraiseError(404, '등록된 계좌를 찾을 수 없습니다.');
+
+  const accountType =
+    body.account_type !== undefined
+      ? VALID_ACCOUNT_TYPES.includes(body.account_type)
+        ? body.account_type
+        : existing.account_type
+      : existing.account_type;
+  const bankName =
+    body.bank_name !== undefined ? String(body.bank_name || '').trim() : existing.bank_name;
+  if (!bankName || bankName.length > 30) {
+    throw createPraiseError(400, '은행명을 입력해 주세요 (최대 30자).');
+  }
+  const accountNumber =
+    body.account_number !== undefined ? sanitizeAccountNumber(body.account_number) : existing.account_number;
+  const label =
+    body.label !== undefined
+      ? (String(body.label || '').trim() || ACCOUNT_TYPE_DEFAULT_LABELS[accountType] || bankName).slice(0, 24)
+      : existing.label;
+  const wantDefault = body.is_default !== undefined ? Boolean(body.is_default) : Boolean(existing.is_default);
+
+  let updated;
+  db.exec('BEGIN;');
+  try {
+    if (wantDefault) {
+      db.prepare('UPDATE child_bank_accounts SET is_default = 0, updated_at = ? WHERE child_id = ?').run(nowMs, existing.child_id);
+    }
+    db.prepare(
+      `UPDATE child_bank_accounts
+       SET label = ?, bank_name = ?, account_number = ?, account_type = ?, is_default = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(label, bankName, accountNumber, accountType, wantDefault ? 1 : 0, nowMs, existing.id);
+
+    // Ensure at least one default remains if this child has any accounts
+    const hasDefault = db
+      .prepare('SELECT id FROM child_bank_accounts WHERE child_id = ? AND is_default = 1 LIMIT 1')
+      .get(existing.child_id);
+    if (!hasDefault) {
+      const first = db
+        .prepare('SELECT id FROM child_bank_accounts WHERE child_id = ? ORDER BY sort_order ASC, id ASC LIMIT 1')
+        .get(existing.child_id);
+      if (first) {
+        db.prepare('UPDATE child_bank_accounts SET is_default = 1, updated_at = ? WHERE id = ?').run(nowMs, first.id);
+      }
+    }
+
+    updated = db
+      .prepare(
+        `SELECT a.*, c.name AS child_name
+         FROM child_bank_accounts a
+         JOIN children c ON c.id = a.child_id
+         WHERE a.id = ?`
+      )
+      .get(existing.id);
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+
+  writePraiseAuditLog({
+    entityType: 'child_bank_account',
+    entityId: existing.id,
+    childId: existing.child_id,
+    action: 'update',
+    requestedByRole: 'parent',
+    requestedByName: actorName,
+    actorRole: 'parent',
+    actorName,
+    source: 'web_ui',
+    beforeObj: existing,
+    afterObj: updated,
+    reason: `송금 계좌 수정 (${label} · ${bankName})`,
+    nowMs,
+  });
+
+  return { ...updated, is_default: Boolean(updated.is_default) };
+}
+
+export function deleteChildBankAccount(id, actorName, nowMs = Date.now()) {
+  const existing = db.prepare('SELECT * FROM child_bank_accounts WHERE id = ?').get(Number(id));
+  if (!existing) throw createPraiseError(404, '등록된 계좌를 찾을 수 없습니다.');
+
+  db.exec('BEGIN;');
+  try {
+    db.prepare('DELETE FROM child_bank_accounts WHERE id = ?').run(existing.id);
+    if (existing.is_default) {
+      const next = db
+        .prepare('SELECT id FROM child_bank_accounts WHERE child_id = ? ORDER BY sort_order ASC, id ASC LIMIT 1')
+        .get(existing.child_id);
+      if (next) {
+        db.prepare('UPDATE child_bank_accounts SET is_default = 1, updated_at = ? WHERE id = ?').run(nowMs, next.id);
+      }
+    }
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+
+  writePraiseAuditLog({
+    entityType: 'child_bank_account',
+    entityId: existing.id,
+    childId: existing.child_id,
+    action: 'delete',
+    requestedByRole: 'parent',
+    requestedByName: actorName,
+    actorRole: 'parent',
+    actorName,
+    source: 'web_ui',
+    beforeObj: existing,
+    reason: `송금 계좌 삭제 (${existing.label} · ${existing.bank_name})`,
+    nowMs,
+  });
+
+  return { ok: true, child_id: existing.child_id };
+}
+
+// ---------- Weekly Auto-Settlement Request Settings & Scheduler ----------
+export function getAutoSettleSettings() {
+  const s = getSettings() || {};
+  return {
+    praise_auto_settle_enabled: s.praise_auto_settle_enabled !== 0 && s.praise_auto_settle_enabled !== false,
+    praise_auto_settle_day: Number.isInteger(Number(s.praise_auto_settle_day)) ? Number(s.praise_auto_settle_day) : 0,
+    praise_auto_settle_time_hhmm: isValidHhmm(s.praise_auto_settle_time_hhmm) ? s.praise_auto_settle_time_hhmm : '17:00',
+    praise_auto_settle_last_week: String(s.praise_auto_settle_last_week || ''),
+  };
+}
+
+export function updateAutoSettleSettings(body, nowMs = Date.now()) {
+  const cur = getAutoSettleSettings();
+  const enabled =
+    body.praise_auto_settle_enabled !== undefined
+      ? body.praise_auto_settle_enabled
+        ? 1
+        : 0
+      : cur.praise_auto_settle_enabled
+        ? 1
+        : 0;
+  const day =
+    body.praise_auto_settle_day !== undefined ? Number(body.praise_auto_settle_day) : cur.praise_auto_settle_day;
+  const hhmm =
+    body.praise_auto_settle_time_hhmm !== undefined
+      ? String(body.praise_auto_settle_time_hhmm || '').trim()
+      : cur.praise_auto_settle_time_hhmm;
+
+  if (!Number.isInteger(day) || day < 0 || day > 6) {
+    throw createPraiseError(400, '자동 정산 요청 요일은 0(일)~6(토) 사이여야 합니다.');
+  }
+  if (!isValidHhmm(hhmm)) {
+    throw createPraiseError(400, '자동 정산 요청 시각(HH:MM) 형식이 올바르지 않습니다.');
+  }
+
+  // If the updated schedule time has not passed yet this week, clear last_week so it fires on the new schedule
+  const kst = getKstParts(nowMs);
+  const weekStart = getWeekStart(nowMs);
+  const offsetFromMon = (day + 6) % 7;
+  const scheduledDateStr = addDaysToDateStr(weekStart, offsetFromMon);
+  const alreadyPassedThisWeek =
+    kst.dateStr > scheduledDateStr || (kst.dateStr === scheduledDateStr && kst.hhmm >= hhmm);
+  const nextLastWeek = alreadyPassedThisWeek ? cur.praise_auto_settle_last_week : '';
+
+  db.prepare(
+    `UPDATE settings
+     SET praise_auto_settle_enabled = ?,
+         praise_auto_settle_day = ?,
+         praise_auto_settle_time_hhmm = ?,
+         praise_auto_settle_last_week = ?,
+         updated_at = ?
+     WHERE id = 1`
+  ).run(enabled, day, hhmm, nextLastWeek, nowMs);
+
+  return getAutoSettleSettings();
+}
+
+export async function runWeeklyAutoSettlementScheduler(nowMs = Date.now(), broadcast = null) {
+  const cfg = getAutoSettleSettings();
+  if (!cfg.praise_auto_settle_enabled) {
+    return { triggered: false, reason: 'disabled', results: [] };
+  }
+
+  const kst = getKstParts(nowMs);
+  const weekStart = getWeekStart(nowMs);
+  if (cfg.praise_auto_settle_last_week === weekStart) {
+    return { triggered: false, reason: 'already_ran', results: [] };
+  }
+
+  const offsetFromMon = (cfg.praise_auto_settle_day + 6) % 7;
+  const scheduledDateStr = addDaysToDateStr(weekStart, offsetFromMon);
+  const isDue = kst.dateStr > scheduledDateStr || (kst.dateStr === scheduledDateStr && kst.hhmm >= cfg.praise_auto_settle_time_hhmm);
+  if (!isDue) {
+    return { triggered: false, reason: 'not_due', results: [] };
+  }
+
+  // Record weekly run marker so subsequent ticks in the same week won't re-trigger
+  db.prepare('UPDATE settings SET praise_auto_settle_last_week = ?, updated_at = ? WHERE id = 1').run(weekStart, nowMs);
+
+  const dayKo = WEEKDAY_KO[cfg.praise_auto_settle_day] || '일';
+  const children = getAllChildren();
+  const results = [];
+
+  for (const child of children) {
+    const pendingCheckCount = db
+      .prepare("SELECT COUNT(*) AS cnt FROM praise_checks WHERE child_id = ? AND confirm_status = 'pending'")
+      .get(child.id).cnt;
+    const unsettledMoneyCount = getEligibleMoneyChecks(child.id).length;
+    const unappliedTimeCount = getEligibleTimeChecks(child.id).length;
+    const pendingRegAmt = Number(
+      db
+        .prepare(
+          "SELECT COALESCE(SUM(amount), 0) AS s FROM allowance_entries WHERE child_id = ? AND entry_type = 'regular' AND settlement_status = 'pending'"
+        )
+        .get(child.id).s || 0
+    );
+    const hasOpenSettle = Boolean(
+      db.prepare("SELECT id FROM money_settlements WHERE child_id = ? AND status = 'requested' LIMIT 1").get(child.id)
+    );
+
+    const hasAnythingToRequest =
+      pendingCheckCount > 0 ||
+      unsettledMoneyCount > 0 ||
+      unappliedTimeCount > 0 ||
+      (pendingRegAmt > 0 && !hasOpenSettle);
+
+    if (!hasAnythingToRequest) continue;
+
+    const { approvedChecks, settlement, timeRequest } = prepareAutoSettlement({
+      childId: child.id,
+      actorRole: 'system',
+      actorName: '스케줄러(자동)',
+      sourceDevice: 'scheduler',
+      note: `주간 자동 정산 요청 (${dayKo}요일 ${cfg.praise_auto_settle_time_hhmm})`,
+      createIfRegularPending: true,
+      includeTime: true,
+      timeTargetWeek: 'current',
+      nowMs,
+    });
+
+    if (approvedChecks.length === 0 && !settlement && !timeRequest) continue;
+
+    results.push({
+      child_id: child.id,
+      child_name: child.name,
+      approved_count: approvedChecks.length,
+      settlement_id: settlement?.id ?? null,
+      time_request_id: timeRequest?.id ?? null,
+    });
+
+    const parts = [];
+    if (pendingRegAmt > 0) parts.push(`정기 용돈 ${pendingRegAmt.toLocaleString('ko-KR')}원`);
+    if (settlement && Number(settlement.item_count || 0) > 0) {
+      const net = Number(settlement.net_amount || 0);
+      parts.push(`칭찬 정산 ${net >= 0 ? '+' : ''}${net.toLocaleString('ko-KR')}원`);
+    }
+    if (timeRequest) {
+      const netM = Number(timeRequest.net_minutes || 0);
+      parts.push(`칭찬·벌칙 시간 ${netM >= 0 ? '+' : ''}${netM}분`);
+    }
+    if (approvedChecks.length > 0) {
+      parts.push(`자동 승인 ${approvedChecks.length}건`);
+    }
+
+    await dispatchEventAlerts({
+      childId: child.id,
+      childName: child.name,
+      eventType: 'praise_settlement_requested',
+      title: `⏰ ${child.name} 주간 자동 정산 요청`,
+      body: `${parts.join(' · ')} — [칭찬·용돈]에서 토스 송금 및 정산 완료를 진행해 주세요.`,
+      targetParents: true,
+      targetChild: false,
+      tag: `praise-auto-weekly-${weekStart}-${child.id}`,
+      parentUrl: '/parent?mode=praise&tab=inbox&filter=money_settlement',
+      webhookPayload: {
+        week_start: weekStart,
+        settlement_id: settlement?.id ?? null,
+        time_request_id: timeRequest?.id ?? null,
+        auto_approved_count: approvedChecks.length,
+      },
+    });
+  }
+
+  if (results.length > 0 && broadcast) broadcast(null);
+  return { triggered: true, week_start: weekStart, results };
+}
+

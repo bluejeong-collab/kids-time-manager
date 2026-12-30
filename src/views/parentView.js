@@ -1884,6 +1884,81 @@ export function mountParentView(root) {
             })()}
           </div>
 
+          <div class="settings-kv-stack">
+            ${(() => {
+              const autoEnabled = settings.praise_auto_settle_enabled !== false;
+              const autoDay = Number.isInteger(Number(settings.praise_auto_settle_day))
+                ? Number(settings.praise_auto_settle_day)
+                : 0;
+              const autoTime = settings.praise_auto_settle_time_hhmm || '17:00';
+              const days = [
+                [0, '일'],
+                [1, '월'],
+                [2, '화'],
+                [3, '수'],
+                [4, '목'],
+                [5, '금'],
+                [6, '토'],
+              ];
+              const dayKo = days.find(([d]) => d === autoDay)?.[1] || '일';
+              return `
+                <div class="flex-between" style="margin-bottom:6px; gap:8px;">
+                  <strong style="font-size:14px; display:flex; align-items:center; gap:6px;">${ICONS.wallet}<span>주간 자동 정산 요청 시각</span></strong>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked="${autoEnabled ? 'true' : 'false'}"
+                    aria-label="주간 자동 정산 요청"
+                    class="rb-switch"
+                    data-action="toggle-praise-auto-settle"
+                    data-next="${autoEnabled ? '0' : '1'}"
+                  ></button>
+                </div>
+                <p class="helper-text" style="margin:0 0 8px;">
+                  ${
+                    autoEnabled
+                      ? `매주 ${dayKo}요일 ${escapeHtml(autoTime)}(KST)까지 정산하지 않은 금액·칭찬/벌칙 시간이 있으면 자동으로 정산 요청을 생성합니다.`
+                      : '꺼짐 상태 — 부모가 [칭찬·용돈]에서 직접 정산할 때만 처리됩니다.'
+                  }
+                </p>
+                <div class="chip-row" style="margin-bottom:8px;">
+                  ${days
+                    .map(
+                      ([d, lbl]) => `
+                    <button type="button" class="chip ${autoDay === d ? 'active' : ''}" data-action="pick-praise-auto-settle-day" data-val="${d}" ${autoEnabled ? '' : 'disabled'}>
+                      ${lbl}${d === 0 ? ' (기본)' : ''}
+                    </button>
+                  `
+                    )
+                    .join('')}
+                </div>
+                <div class="chip-row" style="margin-bottom:8px;">
+                  ${[
+                    ['17:00', '오후 5시 (기본)'],
+                    ['18:00', '오후 6시'],
+                    ['20:00', '오후 8시'],
+                    ['09:00', '오전 9시'],
+                  ]
+                    .map(
+                      ([t, lbl]) => `
+                    <button type="button" class="chip ${autoTime === t ? 'active' : ''}" data-action="pick-praise-auto-settle-time" data-val="${t}" ${autoEnabled ? '' : 'disabled'}>
+                      ${lbl}
+                    </button>
+                  `
+                    )
+                    .join('')}
+                </div>
+                <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+                  <input type="hidden" id="praise-auto-settle-day-input" value="${autoDay}" />
+                  <span class="helper-text" style="margin:0; font-weight:600;">자동 요청 시각</span>
+                  <input type="time" id="praise-auto-settle-time-input" class="input tabular" value="${escapeHtml(autoTime)}" style="max-width:136px;" ${autoEnabled ? '' : 'disabled'} />
+                  <span class="helper-text" style="margin:0;">(KST)</span>
+                  <button type="button" class="btn btn-xs btn-primary" style="margin-left:auto;" data-action="save-praise-auto-settle" ${autoEnabled ? '' : 'disabled'}>저장</button>
+                </div>
+              `;
+            })()}
+          </div>
+
           <div class="settings-kv-row" style="background:var(--surface-subtle);">
             <strong style="font-size:13.5px; display:flex; align-items:center; gap:6px;">
               <span>연결된 웹 푸시 브라우저 (${push_devices.length}대)</span>
@@ -3792,6 +3867,59 @@ export function mountParentView(root) {
         });
         await loadOverview();
         showToast(`승인 대기 리마인드(${formatRemindIntervalLabel(interval)}, 방해금지 ${quietStart}~${quietEnd})를 저장했습니다.`);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    if (action === 'toggle-praise-auto-settle') {
+      const nextEnabled = btn.dataset.next === '1';
+      try {
+        await apiFetch('/api/parent/praise/auto-settle-settings', {
+          method: 'PUT',
+          body: { praise_auto_settle_enabled: nextEnabled },
+        });
+        await loadOverview();
+        showToast(nextEnabled ? '주간 자동 정산 요청을 켰습니다.' : '주간 자동 정산 요청을 껐습니다.');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    if (action === 'pick-praise-auto-settle-day') {
+      const inp = root.querySelector('#praise-auto-settle-day-input');
+      if (inp) inp.value = btn.dataset.val;
+      root.querySelectorAll('[data-action="pick-praise-auto-settle-day"]').forEach((c) => {
+        c.classList.toggle('active', c.dataset.val === btn.dataset.val);
+      });
+      return;
+    }
+
+    if (action === 'pick-praise-auto-settle-time') {
+      const inp = root.querySelector('#praise-auto-settle-time-input');
+      if (inp) inp.value = btn.dataset.val;
+      root.querySelectorAll('[data-action="pick-praise-auto-settle-time"]').forEach((c) => {
+        c.classList.toggle('active', c.dataset.val === btn.dataset.val);
+      });
+      return;
+    }
+
+    if (action === 'save-praise-auto-settle') {
+      const day = Math.floor(Number(root.querySelector('#praise-auto-settle-day-input')?.value ?? 0));
+      const hhmm = String(root.querySelector('#praise-auto-settle-time-input')?.value || '').trim();
+      const dayKo = ['일', '월', '화', '수', '목', '금', '토'][day] || '일';
+      try {
+        await apiFetch('/api/parent/praise/auto-settle-settings', {
+          method: 'PUT',
+          body: {
+            praise_auto_settle_day: day,
+            praise_auto_settle_time_hhmm: hhmm,
+          },
+        });
+        await loadOverview();
+        showToast(`주간 자동 정산 요청 시각을 매주 ${dayKo}요일 ${hhmm}로 저장했습니다.`);
       } catch (err) {
         showToast(err.message, true);
       }

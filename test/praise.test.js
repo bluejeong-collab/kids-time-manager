@@ -1237,3 +1237,339 @@ describe('Parent direct praise checks (auto-approve, bonus/penalty toggle, delet
     assert.equal(openAfterReboot.length, 0);
   });
 });
+
+describe('Toss multi-account, unified money+time settlement, weekly auto-request scheduler, and QR generator', () => {
+  test('supports multiple child bank accounts (Youth Card + Kids Account) with default switching and validation', async () => {
+    const c1 = await api('/api/parent/praise/bank-accounts', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        child_id: jiwoo.id,
+        account_type: 'youth_card',
+        label: '유스카드',
+        bank_name: '하나은행',
+        account_number: '123-456789-01234',
+      },
+    });
+    assert.equal(c1.status, 201);
+    assert.equal(c1.json.account.is_default, true);
+    assert.equal(c1.json.account.label, '유스카드');
+
+    const c2 = await api('/api/parent/praise/bank-accounts', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        child_id: jiwoo.id,
+        account_type: 'kids_account',
+        label: '아이통장',
+        bank_name: '토스뱅크',
+        account_number: '1000-1234-5678',
+        is_default: true,
+      },
+    });
+    assert.equal(c2.status, 201);
+    assert.equal(c2.json.account.is_default, true);
+
+    const listRes = await api(`/api/parent/praise/bank-accounts?child_id=${jiwoo.id}`, {
+      cookie: parentCookie,
+    });
+    assert.equal(listRes.status, 200);
+    assert.equal(listRes.json.accounts.length, 2);
+    assert.equal(listRes.json.accounts[0].id, c2.json.account.id);
+    assert.equal(listRes.json.accounts[0].is_default, true);
+    assert.equal(listRes.json.accounts[1].is_default, false);
+
+    // Invalid short account number rejected
+    const badRes = await api('/api/parent/praise/bank-accounts', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        child_id: jiwoo.id,
+        account_type: 'other',
+        bank_name: '신한은행',
+        account_number: '123',
+      },
+    });
+    assert.equal(badRes.status, 400);
+
+    // Delete default promotes remaining account to default
+    const delRes = await api(`/api/parent/praise/bank-accounts/${c2.json.account.id}`, {
+      method: 'DELETE',
+      cookie: parentCookie,
+    });
+    assert.equal(delRes.status, 200);
+    const afterDel = listRes.json.accounts.length;
+    assert.equal(afterDel, 2);
+    const remRes = await api(`/api/parent/praise/bank-accounts?child_id=${jiwoo.id}`, {
+      cookie: parentCookie,
+    });
+    assert.equal(remRes.json.accounts.length, 1);
+    assert.equal(remRes.json.accounts[0].id, c1.json.account.id);
+    assert.equal(remRes.json.accounts[0].is_default, true);
+
+    // Inbox & allowance responses include bank_accounts
+    const inboxRes = await api('/api/parent/praise/inbox', { cookie: parentCookie });
+    assert.equal(inboxRes.status, 200);
+    assert.ok(inboxRes.json.bank_accounts.some((a) => a.id === c1.json.account.id));
+  });
+
+  test('unified settlement applies money and deducts/adds praise-penalty time in game/media ledger, and undo reverts both', async () => {
+    // Clear prior unsettled checks for junwoo to keep balance assertion exact
+    dbMod.db.prepare('DELETE FROM praise_checks WHERE child_id = ?').run(junwoo.id);
+    dbMod.db.prepare('DELETE FROM money_settlements WHERE child_id = ?').run(junwoo.id);
+    dbMod.db.prepare('DELETE FROM time_requests WHERE child_id = ?').run(junwoo.id);
+    dbMod.db.prepare("DELETE FROM allowance_entries WHERE child_id = ? AND entry_type = 'regular' AND settlement_status = 'pending'").run(junwoo.id);
+
+    const itemMoneyTime = praiseMod.createPraiseItem(
+      {
+        child_id: junwoo.id,
+        title: '숙제 완료 (금액+시간)',
+        cycle: 'daily',
+        bonus_amount: 1000,
+        penalty_amount: 500,
+        bonus_minutes: 10,
+        penalty_minutes: 30,
+        requires_parent_confirm: true,
+        start_date: '2026-12-01',
+      },
+      '아빠'
+    );
+
+    const nowMs = Date.now();
+    const curWeek = timeMod.getWeekStart(nowMs);
+    const balBefore = dbMod.computeWeekBalance(junwoo.id, curWeek, nowMs).totalAllowedMinutes;
+
+    // 1 achieved (+1000w, +10m) and 1 missed (-500w, -30m) => net +500w, -20m
+    praiseMod.upsertPraiseCheck({
+      childId: junwoo.id,
+      itemId: itemMoneyTime.id,
+      checkDate: '2026-12-28',
+      result: 'achieved',
+      actorRole: 'child',
+      actorName: junwoo.name,
+    });
+    praiseMod.upsertPraiseCheck({
+      childId: junwoo.id,
+      itemId: itemMoneyTime.id,
+      checkDate: '2026-12-29',
+      result: 'missed',
+      actorRole: 'child',
+      actorName: junwoo.name,
+    });
+
+    const inboxPreview = praiseMod.getParentPraiseInbox();
+    const cand = inboxPreview.manual_settle_candidates.find((c) => c.child_id === junwoo.id);
+    assert.ok(cand);
+    assert.equal(cand.pending_check_money_net, 500);
+    assert.equal(cand.pending_check_time_net, -20);
+
+    // Execute unified settlement (money + time applied to current week)
+    const execRes = await api('/api/parent/praise/settlements/execute', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        child_id: junwoo.id,
+        settle_now: true,
+        include_time: true,
+        time_target_week: 'current',
+      },
+    });
+    assert.equal(execRes.status, 200);
+    assert.equal(execRes.json.settled_settlements.length, 1);
+    assert.equal(execRes.json.settled_settlements[0].net_amount, 500);
+    assert.equal(execRes.json.settled_time_requests.length, 1);
+    assert.equal(execRes.json.applied_time_minutes, -20);
+
+    const balAfter = dbMod.computeWeekBalance(junwoo.id, curWeek, nowMs).totalAllowedMinutes;
+    assert.equal(balAfter, balBefore - 20, 'Penalty net -20m must be deducted from game/media weekly balance');
+
+    // Undo settlement must revert both money and linked time adjustment!
+    const sid = execRes.json.settled_settlements[0].id;
+    const undoRes = await api(`/api/parent/praise/settlements/${sid}/undo`, {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { reason: '통합 정산 되돌리기 테스트' },
+    });
+    assert.equal(undoRes.status, 200);
+    assert.equal(undoRes.json.reverted_time_count, 1);
+    assert.equal(undoRes.json.reverted_time_minutes, -20);
+
+    const balRestored = dbMod.computeWeekBalance(junwoo.id, curWeek, nowMs).totalAllowedMinutes;
+    assert.equal(balRestored, balBefore, 'Undo must restore deducted game/media minutes');
+
+    // Standalone time-only item settlement & undo
+    const timeOnlyItem = praiseMod.createPraiseItem(
+      {
+        child_id: junwoo.id,
+        title: '지각 벌칙 (시간 전용)',
+        cycle: 'daily',
+        bonus_amount: 0,
+        penalty_amount: 0,
+        bonus_minutes: 0,
+        penalty_minutes: 15,
+        start_date: '2026-12-01',
+      },
+      '아빠'
+    );
+    dbMod.db.prepare('DELETE FROM praise_checks WHERE child_id = ?').run(junwoo.id);
+    praiseMod.upsertPraiseCheck({
+      childId: junwoo.id,
+      itemId: timeOnlyItem.id,
+      checkDate: '2026-12-29',
+      result: 'missed',
+      actorRole: 'parent',
+      actorName: '아빠',
+    });
+    const execTimeOnly = await api('/api/parent/praise/settlements/execute', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { child_id: junwoo.id, settle_now: true, include_time: true, time_target_week: 'current' },
+    });
+    assert.equal(execTimeOnly.status, 200);
+    assert.equal(execTimeOnly.json.applied_time_minutes, -15);
+    assert.equal(dbMod.computeWeekBalance(junwoo.id, curWeek, nowMs).totalAllowedMinutes, balBefore - 15);
+
+    const tid = execTimeOnly.json.settled_time_requests[0].id;
+    const undoTimeRes = await api(`/api/parent/praise/time-requests/${tid}/undo`, {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { reason: '단독 시간 반영 취소' },
+    });
+    assert.equal(undoTimeRes.status, 200);
+    assert.equal(dbMod.computeWeekBalance(junwoo.id, curWeek, nowMs).totalAllowedMinutes, balBefore);
+  });
+
+  test('weekly auto-settlement scheduler triggers at configured day/time (default Sun 17:00 KST) and skips already-settled children', async () => {
+    // Reset test data cleanly for both children
+    dbMod.db.prepare('DELETE FROM praise_checks').run();
+    dbMod.db.prepare('DELETE FROM money_settlements').run();
+    dbMod.db.prepare('DELETE FROM time_requests').run();
+    dbMod.db.prepare("DELETE FROM allowance_entries WHERE entry_type = 'regular' AND settlement_status = 'pending'").run();
+    dbMod.db.prepare("UPDATE settings SET praise_auto_settle_enabled = 1, praise_auto_settle_day = 0, praise_auto_settle_time_hhmm = '17:00', praise_auto_settle_last_week = '' WHERE id = 1").run();
+
+    const bothItem = praiseMod.createPraiseItem(
+      {
+        child_id: null,
+        title: '자동정산 테스트 항목',
+        cycle: 'daily',
+        bonus_amount: 1000,
+        penalty_amount: 0,
+        bonus_minutes: 0,
+        penalty_minutes: 20,
+        requires_parent_confirm: true,
+        start_date: '2026-12-01',
+      },
+      '아빠'
+    );
+
+    // Jiwoo has unsettled money + penalty time; Junwoo has nothing (already settled)
+    praiseMod.upsertPraiseCheck({
+      childId: jiwoo.id,
+      itemId: bothItem.id,
+      checkDate: '2027-01-02',
+      result: 'achieved',
+      actorRole: 'child',
+      actorName: jiwoo.name,
+    });
+    praiseMod.upsertPraiseCheck({
+      childId: jiwoo.id,
+      itemId: bothItem.id,
+      checkDate: '2027-01-03',
+      result: 'missed',
+      actorRole: 'child',
+      actorName: jiwoo.name,
+    });
+
+    // Sunday 2027-01-03 16:59 KST -> NOT due yet
+    const sun1659 = Date.parse('2027-01-03T16:59:00+09:00');
+    const rBefore = await praiseMod.runWeeklyAutoSettlementScheduler(sun1659);
+    assert.equal(rBefore.triggered, false);
+    assert.equal(rBefore.reason, 'not_due');
+
+    // Sunday 2027-01-03 17:00 KST -> triggers for Jiwoo only!
+    const sun1700 = Date.parse('2027-01-03T17:00:00+09:00');
+    const rDue = await praiseMod.runWeeklyAutoSettlementScheduler(sun1700);
+    assert.equal(rDue.triggered, true);
+    assert.equal(rDue.results.length, 1);
+    assert.equal(rDue.results[0].child_id, jiwoo.id);
+    assert.ok(rDue.results[0].settlement_id);
+    assert.ok(rDue.results[0].time_request_id);
+
+    // Running again at 17:05 -> already_ran (idempotent)
+    const sun1705 = Date.parse('2027-01-03T17:05:00+09:00');
+    const rDup = await praiseMod.runWeeklyAutoSettlementScheduler(sun1705);
+    assert.equal(rDup.triggered, false);
+    assert.equal(rDup.reason, 'already_ran');
+
+    // Configurable schedule via API (PUT /api/parent/praise/auto-settle-settings)
+    const updRes = await api('/api/parent/praise/auto-settle-settings', {
+      method: 'PUT',
+      cookie: parentCookie,
+      body: {
+        praise_auto_settle_enabled: true,
+        praise_auto_settle_day: 6, // Saturday
+        praise_auto_settle_time_hhmm: '18:30',
+      },
+    });
+    assert.equal(updRes.status, 200);
+    assert.equal(updRes.json.auto_settle_settings.praise_auto_settle_day, 6);
+    assert.equal(updRes.json.auto_settle_settings.praise_auto_settle_time_hhmm, '18:30');
+
+    // Overview reflects updated auto-settle settings
+    const ovRes = await api('/api/parent/overview', { cookie: parentCookie });
+    assert.equal(ovRes.status, 200);
+    assert.equal(ovRes.json.settings.praise_auto_settle_day, 6);
+    assert.equal(ovRes.json.settings.praise_auto_settle_time_hhmm, '18:30');
+
+    // Restore default Sun 17:00
+    await api('/api/parent/praise/auto-settle-settings', {
+      method: 'PUT',
+      cookie: parentCookie,
+      body: { praise_auto_settle_enabled: true, praise_auto_settle_day: 0, praise_auto_settle_time_hhmm: '17:00' },
+    });
+  });
+
+  test('builds valid Toss deep link URLs, encodes ISO QR SVG, and serves new frontend modules', async () => {
+    const tossMod = await import('../src/utils/tossTransfer.js');
+    const qrMod = await import('../src/utils/qrSvg.js');
+
+    const url1 = tossMod.buildTossSendUrl({
+      bankName: '토스뱅크',
+      accountNumber: '1000-1234-5678',
+      amount: 15000,
+    });
+    assert.ok(url1.startsWith('supertoss://send?'));
+    assert.ok(url1.includes('accountNo=100012345678'));
+    assert.ok(url1.includes('amount=15000'));
+    assert.equal(decodeURIComponent(new URL(url1).searchParams.get('bank')), '토스뱅크');
+
+    const url2 = tossMod.buildTossSendUrl({
+      bankName: 'KB국민은행',
+      accountNumber: '123456-01-789012',
+      amount: 5000,
+    });
+    assert.equal(new URL(url2).searchParams.get('bank'), '국민은행');
+    assert.equal(tossMod.buildTossSendUrl({ bankName: '토스뱅크', accountNumber: '100012345678', amount: 0 }), '');
+
+    const matrix = qrMod.encodeQrMatrix(url1);
+    assert.ok(matrix);
+    assert.ok(matrix.size >= 21);
+    // Verify top-left finder pattern center (3,3) is dark and separator (7,7) is light
+    assert.equal(matrix.modules[3][3], 1);
+    assert.equal(matrix.modules[0][0], 1);
+    assert.equal(matrix.modules[1][1], 0);
+    assert.equal(matrix.modules[7][7], 0);
+    // Verify dark module at (size - 8, 8)
+    assert.equal(matrix.modules[matrix.size - 8][8], 1);
+
+    const svg = qrMod.renderQrSvg(url1, { pixelSize: 168 });
+    assert.ok(svg.startsWith('<svg '));
+    assert.ok(svg.includes('<path d="M'));
+
+    const resToss = await fetch(`${baseUrl}/src/utils/tossTransfer.js`);
+    assert.equal(resToss.status, 200);
+    const resQr = await fetch(`${baseUrl}/src/utils/qrSvg.js`);
+    assert.equal(resQr.status, 200);
+  });
+});
+

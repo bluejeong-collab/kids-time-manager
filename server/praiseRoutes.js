@@ -16,6 +16,7 @@ import {
   executeParentSettlement,
   createTimeRequest,
   reviewTimeRequest,
+  undoTimeRequest,
   createAllowanceRule,
   updateAllowanceRule,
   deleteAllowanceRule,
@@ -30,6 +31,12 @@ import {
   searchPraiseHistory,
   getPraiseCalendarSummary,
   getPraiseAuditLogs,
+  listChildBankAccounts,
+  createChildBankAccount,
+  updateChildBankAccount,
+  deleteChildBankAccount,
+  getAutoSettleSettings,
+  updateAutoSettleSettings,
   isValidHhmm,
 } from './praise.js';
 import {
@@ -289,6 +296,59 @@ export async function handleParentPraiseRoute({
       });
     }
 
+    // ---- Weekly Auto-Settlement Request Settings ----
+    if (method === 'GET' && pathname === '/api/parent/praise/auto-settle-settings') {
+      return sendJson(res, 200, { auto_settle_settings: getAutoSettleSettings() });
+    }
+
+    if (method === 'PUT' && pathname === '/api/parent/praise/auto-settle-settings') {
+      const body = await readJsonBody(req);
+      const updated = updateAutoSettleSettings(body);
+      broadcastUpdate(null);
+      return sendJson(res, 200, { ok: true, auto_settle_settings: updated });
+    }
+
+    // ---- Child Bank Accounts (Toss Youth Card / Kids Account / Banks) ----
+    if (method === 'GET' && pathname === '/api/parent/praise/bank-accounts') {
+      const cParam = parsedUrl.searchParams.get('child_id');
+      const childId = cParam && cParam !== 'all' ? Number(cParam) : null;
+      return sendJson(res, 200, { accounts: listChildBankAccounts(Number.isInteger(childId) ? childId : null) });
+    }
+
+    if (method === 'POST' && pathname === '/api/parent/praise/bank-accounts') {
+      const body = await readJsonBody(req);
+      const account = createChildBankAccount(body, session.actor);
+      broadcastUpdate(account.child_id);
+      return sendJson(res, 201, {
+        ok: true,
+        account,
+        accounts: listChildBankAccounts(),
+      });
+    }
+
+    const bankAccMatch = pathname.match(/^\/api\/parent\/praise\/bank-accounts\/(\d+)$/);
+    if (bankAccMatch) {
+      const accId = Number(bankAccMatch[1]);
+      if (method === 'PUT') {
+        const body = await readJsonBody(req);
+        const account = updateChildBankAccount(accId, body, session.actor);
+        broadcastUpdate(account.child_id);
+        return sendJson(res, 200, {
+          ok: true,
+          account,
+          accounts: listChildBankAccounts(),
+        });
+      }
+      if (method === 'DELETE') {
+        const resDel = deleteChildBankAccount(accId, session.actor);
+        broadcastUpdate(resDel.child_id ?? null);
+        return sendJson(res, 200, {
+          ...resDel,
+          accounts: listChildBankAccounts(),
+        });
+      }
+    }
+
     // ---- Inbox ----
     if (method === 'GET' && pathname === '/api/parent/praise/inbox') {
       const s = getSettings();
@@ -450,6 +510,10 @@ export async function handleParentPraiseRoute({
         childId: Number(body.child_id),
         actorName: session.actor,
         settleNow: Boolean(body.settle_now),
+        includeTime: body.include_time !== false,
+        settleRegular: body.settle_regular !== false,
+        timeTargetWeek: body.time_target_week || null,
+        timeTargetWeekStart: body.time_target_week_start || null,
       });
       broadcastUpdate(result.child_id);
       return sendJson(res, 200, { ok: true, ...result, pending_summary: getPraisePendingSummary() });
@@ -463,6 +527,9 @@ export async function handleParentPraiseRoute({
         decision: body.decision,
         rejectionReason: body.rejection_reason || body.reason || '',
         settlePendingRegular: Boolean(body.settle_pending_regular),
+        applyTime: Boolean(body.apply_time),
+        timeTargetWeek: body.time_target_week || null,
+        timeTargetWeekStart: body.time_target_week_start || null,
         actorName: session.actor,
       });
       broadcastUpdate(result.settlement.child_id);
@@ -490,6 +557,18 @@ export async function handleParentPraiseRoute({
         overrideTargetWeekStart: body.target_week_start || null,
         rejectionReason: body.rejection_reason || body.reason || '',
         actorName: session.actor,
+      });
+      broadcastUpdate(result.time_request.child_id);
+      return sendJson(res, 200, { ok: true, ...result, pending_summary: getPraisePendingSummary() });
+    }
+
+    const timeUndoMatch = pathname.match(/^\/api\/parent\/praise\/time-requests\/(\d+)\/undo$/);
+    if (method === 'POST' && timeUndoMatch) {
+      const body = await readJsonBody(req);
+      const result = undoTimeRequest({
+        timeRequestId: Number(timeUndoMatch[1]),
+        actorName: session.actor,
+        reason: body.reason || '',
       });
       broadcastUpdate(result.time_request.child_id);
       return sendJson(res, 200, { ok: true, ...result, pending_summary: getPraisePendingSummary() });

@@ -19,6 +19,8 @@ import {
   formatKstDateTime,
   formatKstDateKey,
   formatKstDayLabel,
+  formatYmdDayLabel,
+  parseYmdKstMidnightMs,
   getTodayKstDateStr,
   escapeHtml,
   OVERTIME_GRACE_SECONDS,
@@ -61,7 +63,7 @@ import {
 import { ICONS, STATUS_ICONS } from '../utils/icons.js';
 import { createParentPraiseController } from './parentPraiseView.js';
 import { formatRemindIntervalLabel } from './praiseUtils.js';
-import { createWeeklyCalendarController, parseYmdUtc } from './weeklyCalendar.js';
+import { createWeeklyCalendarController, parseYmdUtc, formatRotatedWeekRangeKo } from './weeklyCalendar.js';
 
 export function mountParentView(root) {
   root.className = 'app-shell parent-shell';
@@ -165,6 +167,9 @@ export function mountParentView(root) {
       if (adj > 0) parts.push(`가감·휴일 ${adj}건`);
       return parts.length > 0 ? parts.join(' · ') : '기록 없음';
     },
+    onToggleExpand: () => {
+      patchRecCalendarSummaryDom();
+    },
     onSelectDate: async (nextDate, { monthChanged, patchedInPlace }) => {
       if (monthChanged) {
         ui.recCalLastKey = '';
@@ -172,6 +177,7 @@ export function mountParentView(root) {
         return;
       }
       if (patchedInPlace) {
+        patchRecCalendarSummaryDom(nextDate);
         const listEl = root.querySelector('#rec-wcal-day-list');
         if (listEl) {
           listEl.innerHTML = buildRecCalendarDayListHtml(nextDate);
@@ -197,6 +203,7 @@ export function mountParentView(root) {
   let tickTimer = null;
   let fallbackPollTimer = null;
   let lastPhaseMap = {};
+  let lastWeeklyExhaustedMap = {};
 
   function nowServerMs() {
     return Date.now() + ui.serverOffsetMs;
@@ -493,6 +500,7 @@ export function mountParentView(root) {
     const totalAllowedSec = snap.week.total_allowed_minutes * 60;
     const totalUsedSec = snap.week.completed_used_seconds + activeElapsed;
     const remainingWeeklySec = totalAllowedSec - totalUsedSec;
+    const weeklyExhausted = Boolean(s && remainingWeeklySec <= 0);
 
     return {
       activeElapsed,
@@ -505,6 +513,7 @@ export function mountParentView(root) {
       totalAllowedSec,
       totalUsedSec,
       remainingWeeklySec,
+      weeklyExhausted,
     };
   }
 
@@ -519,7 +528,11 @@ export function mountParentView(root) {
       if (lastPhaseMap[cid] !== undefined && lastPhaseMap[cid] !== m.alertPhase) {
         phaseChanged = true;
       }
+      if (lastWeeklyExhaustedMap[cid] !== undefined && lastWeeklyExhaustedMap[cid] !== m.weeklyExhausted) {
+        phaseChanged = true;
+      }
       lastPhaseMap[cid] = m.alertPhase;
+      lastWeeklyExhaustedMap[cid] = m.weeklyExhausted;
 
       if (brothOn && snap.active_session) {
         if (ui.brothFoldedByChild[cid]) {
@@ -547,6 +560,7 @@ export function mountParentView(root) {
       };
 
       setEl('weekly-remaining', formatSecondsSummary(m.remainingWeeklySec));
+      setEl('weekly-exhausted-rem', formatSecondsSummary(m.remainingWeeklySec));
       setEl('weekly-remaining-clock', formatClock(m.remainingWeeklySec));
       setEl('weekly-used', formatSecondsSummary(m.totalUsedSec));
       setEl('session-elapsed', formatClock(m.activeElapsed));
@@ -756,6 +770,7 @@ export function mountParentView(root) {
     const m = computeSnapLive(snap);
     const cid = snap.child.id;
     lastPhaseMap[cid] = m.alertPhase;
+    lastWeeklyExhaustedMap[cid] = m.weeklyExhausted;
 
     const { child, week, availability, active_session: s } = snap;
     const isOver = m.alertPhase === 'overtime';
@@ -764,6 +779,9 @@ export function mountParentView(root) {
     const pct = m.totalAllowedSec > 0 ? Math.min(100, Math.max(0, (m.totalUsedSec / m.totalAllowedSec) * 100)) : 100;
     const barClass = m.remainingWeeklySec <= 0 || isOver ? 'danger' : pct >= 80 ? 'warn' : '';
 
+    const manualOnlyMin =
+      week.manual_only_minutes !== undefined ? week.manual_only_minutes : week.manual_adjustment_minutes;
+    const praiseAdjMin = Number(week.praise_adjustment_minutes || 0);
     const breakdownParts = [`기본 ${week.base_minutes}분`];
     if (week.carryover_minutes !== 0) {
       breakdownParts.push(`이월 ${week.carryover_minutes > 0 ? '+' : ''}${week.carryover_minutes}분`);
@@ -771,19 +789,24 @@ export function mountParentView(root) {
     if (week.holiday_bonus_minutes > 0) {
       breakdownParts.push(`공휴일 +${week.holiday_bonus_minutes}분`);
     }
-    if (week.manual_adjustment_minutes !== 0) {
-      breakdownParts.push(`가감 ${week.manual_adjustment_minutes > 0 ? '+' : ''}${week.manual_adjustment_minutes}분`);
+    if (praiseAdjMin !== 0) {
+      breakdownParts.push(`칭찬 ${praiseAdjMin > 0 ? '+' : ''}${praiseAdjMin}분`);
+    }
+    if (manualOnlyMin !== 0) {
+      breakdownParts.push(`가감 ${manualOnlyMin > 0 ? '+' : ''}${manualOnlyMin}분`);
     }
 
     let statusBadge = '';
     if (s) {
       statusBadge = isOver
         ? `<span class="badge badge-danger">${ICONS.alert}<span>시간 초과</span></span>`
-        : isGrace
-          ? `<span class="badge badge-warn">${ICONS.clock}<span>종료 확인 중</span></span>`
-          : isWarn5
-            ? `<span class="badge badge-warn">${ICONS.clock}<span>5분 전</span></span>`
-            : `<span class="badge badge-ok">${ICONS.play}<span>사용 중</span></span>`;
+        : m.weeklyExhausted
+          ? `<span class="badge badge-danger">${ICONS.alert}<span>주간 시간 소진</span></span>`
+          : isGrace
+            ? `<span class="badge badge-warn">${ICONS.clock}<span>종료 확인 중</span></span>`
+            : isWarn5
+              ? `<span class="badge badge-warn">${ICONS.clock}<span>5분 전</span></span>`
+              : `<span class="badge badge-ok">${ICONS.play}<span>사용 중</span></span>`;
     } else if (availability.can_start) {
       statusBadge = '<span class="badge badge-neutral">대기 중 (사용 가능)</span>';
     } else {
@@ -799,18 +822,24 @@ export function mountParentView(root) {
       const devBadge = s.started_device_label
         ? `<span class="badge badge-neutral" style="padding:2px 7px; font-size:11px;">${ICONS.tablet}<span>${escapeHtml(s.started_device_label)}</span></span>`
         : '';
+      const exhaustedNoticeHtml =
+        !isOver && m.weeklyExhausted
+          ? `<div class="banner banner-danger" style="margin-bottom:10px; padding:9px 11px; font-size:12.5px;">
+               <div><strong>주간 잔여 시간 모두 소진됨</strong> (잔여 <strong class="tabular" data-parent-live="${cid}-weekly-exhausted-rem">${formatSecondsSummary(m.remainingWeeklySec)}</strong>)</div>
+             </div>`
+          : '';
 
       if (isBrothStyleActive()) {
         runningBox = ui.brothFoldedByChild[cid]
-          ? ''
-          : renderBrothActiveVessel({
+          ? exhaustedNoticeHtml
+          : `${exhaustedNoticeHtml}${renderBrothActiveVessel({
               idPrefix: `p-broth-${cid}`,
               childName: child.name,
               session: s,
               metrics: m,
               justUnfolded: ui.brothUnfoldedChildId === cid,
               isParent: true,
-            });
+            })}`;
       } else if (isOver) {
         runningBox = `
           <div style="background:var(--danger-soft); border:1.5px solid var(--danger-border); border-radius:14px; padding:12px; margin-bottom:12px;">
@@ -841,6 +870,7 @@ export function mountParentView(root) {
         `;
       } else if (isGrace) {
         runningBox = `
+          ${exhaustedNoticeHtml}
           <div class="running-panel is-caution" style="margin-top:0; margin-bottom:12px;">
             <div class="flex-between" style="flex-wrap:wrap; gap:6px;">
               <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
@@ -870,7 +900,8 @@ export function mountParentView(root) {
         `;
       } else {
         runningBox = `
-          <div class="running-panel ${isWarn5 ? 'is-caution' : ''}" style="margin-top:0; margin-bottom:12px;">
+          ${exhaustedNoticeHtml}
+          <div class="running-panel ${isWarn5 || m.weeklyExhausted ? 'is-caution' : ''}" style="margin-top:0; margin-bottom:12px;">
             <div class="flex-between" style="flex-wrap:wrap; gap:6px;">
               <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                 ${catBadge}
@@ -1145,11 +1176,15 @@ export function mountParentView(root) {
       });
     }
     for (const h of holidays) {
+      const hasValidHolidayYmd = /^\d{4}-\d{2}-\d{2}$/.test(String(h.holiday_date || ''));
+      const holidayDayKey = hasValidHolidayYmd ? h.holiday_date : formatKstDateKey(h.created_at);
+      const holidayDayLabel = hasValidHolidayYmd ? formatYmdDayLabel(h.holiday_date) : formatKstDayLabel(h.created_at);
+      const holidayMidnightMs = hasValidHolidayYmd ? parseYmdKstMidnightMs(h.holiday_date) : 0;
       allItems.push({
-        ts: h.created_at,
-        dayKey: formatKstDateKey(h.created_at),
-        dayLabel: formatKstDayLabel(h.created_at),
-        timeStr: formatKstTime(h.created_at),
+        ts: holidayMidnightMs > 0 ? holidayMidnightMs + (Number(h.id || 0) % 1000) : h.created_at,
+        dayKey: holidayDayKey,
+        dayLabel: holidayDayLabel,
+        timeStr: '종일',
         kind: 'adjust',
         type: 'holiday',
         id: h.id,
@@ -1159,7 +1194,7 @@ export function mountParentView(root) {
         iconBg: 'var(--accent-soft)',
         iconFg: 'var(--accent)',
         detail: `${h.title} (${h.holiday_date})`,
-        subMeta: h.created_by,
+        subMeta: `${h.created_by}${h.created_at ? ` · 등록 ${formatKstDateTime(h.created_at)}` : ''}`,
         deltaText: `+${h.bonus_minutes}분`,
         deltaPositive: true,
         usedSeconds: 0,
@@ -1172,6 +1207,7 @@ export function mountParentView(root) {
     for (const a of adjustments) {
       const isPos = a.delta_minutes > 0;
       const isCarry = a.kind === 'carryover';
+      const isPraise = a.kind === 'praise';
       allItems.push({
         ts: a.created_at,
         dayKey: formatKstDateKey(a.created_at),
@@ -1181,23 +1217,65 @@ export function mountParentView(root) {
         type: 'adjustment',
         id: a.id,
         childName: a.child_name || '',
-        catLabel: isCarry ? '이월' : isPos ? '추가' : '차감',
-        icon: isCarry ? ICONS.calendar : ICONS.sliders,
-        iconBg: isPos ? 'var(--ok-soft)' : 'var(--warn-bg)',
-        iconFg: isPos ? 'var(--ok)' : 'var(--warn)',
+        catLabel: isCarry ? '이월' : isPraise ? (isPos ? '칭찬 보너스' : '벌칙 차감') : isPos ? '추가' : '차감',
+        icon: isCarry ? ICONS.calendar : isPraise ? ICONS.star : ICONS.sliders,
+        iconBg: isCarry ? 'var(--accent-soft)' : isPos ? 'var(--ok-soft)' : isPraise ? 'var(--danger-soft)' : 'var(--warn-bg)',
+        iconFg: isCarry ? 'var(--accent)' : isPos ? 'var(--ok)' : isPraise ? 'var(--danger)' : 'var(--warn)',
         detail: a.reason,
         subMeta: a.created_by,
         deltaText: `${isPos ? '+' : ''}${a.delta_minutes}분`,
         deltaPositive: isPos,
         usedSeconds: 0,
         adjustMinutes: a.delta_minutes,
-        statusText: isCarry ? '주간 이월' : isPos ? '수동 추가' : '수동 차감',
-        tone: isCarry ? 'accent' : isPos ? 'ok' : 'warn',
+        statusText: isCarry ? '주간 이월' : isPraise ? '칭찬 정산' : isPos ? '수동 추가' : '수동 차감',
+        tone: isCarry ? 'accent' : isPos ? 'ok' : isPraise ? 'danger' : 'warn',
         deletable: !isPrevious && a.kind === 'manual',
       });
     }
     allItems.sort((a, b) => b.ts - a.ts);
     return allItems;
+  }
+
+  function buildRecCalendarKpiHtml(selDate = recCalCtrl.getSelectedDate()) {
+    const selObj = parseYmdUtc(selDate);
+    const expanded = recCalCtrl.isExpanded();
+    const { weekStart, weekEnd } = recCalCtrl.getSelectedWeekRange();
+    const monthPrefix = String(selDate || '').slice(0, 7);
+    const allItems = buildTimelineItemsFromRows(ui.recCalData || {}, true);
+    const scopedItems = expanded
+      ? allItems.filter((it) => String(it.dayKey || '').startsWith(monthPrefix))
+      : allItems.filter((it) => it.dayKey >= weekStart && it.dayKey <= weekEnd);
+    const sessionCount = scopedItems.filter((i) => i.kind === 'session').length;
+    const totalUsedSec = scopedItems.reduce((acc, i) => acc + i.usedSeconds, 0);
+    const totalAdjMin = scopedItems.reduce((acc, i) => acc + i.adjustMinutes, 0);
+    const scopeLabel = expanded
+      ? `${selObj.getUTCMonth() + 1}월 전체`
+      : `선택 주간 (${formatRotatedWeekRangeKo(weekStart, 1)})`;
+
+    return `
+      <div class="records-kpi-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 0;">
+        <div class="records-kpi-card">
+          <div class="records-kpi-label">${escapeHtml(scopeLabel)} 총 사용</div>
+          <div class="records-kpi-val tabular">${sessionCount}회 · ${formatSecondsSummary(totalUsedSec)}</div>
+        </div>
+        <div class="records-kpi-card">
+          <div class="records-kpi-label">${expanded ? `${selObj.getUTCMonth() + 1}월` : '선택 주간'} 가감 · 공휴일</div>
+          <div class="records-kpi-val tabular">${totalAdjMin > 0 ? '+' : ''}${totalAdjMin}분</div>
+        </div>
+      </div>
+    `;
+  }
+
+  function patchRecCalendarSummaryDom(nextDate = recCalCtrl.getSelectedDate()) {
+    const kpiWrap = root.querySelector('#rec-wcal-kpi-wrap');
+    if (kpiWrap) {
+      kpiWrap.innerHTML = buildRecCalendarKpiHtml(nextDate);
+    }
+    const dayHeadTitle = root.querySelector('#rec-wcal-day-head-title');
+    if (dayHeadTitle) {
+      const selObj = parseYmdUtc(nextDate);
+      dayHeadTitle.textContent = `${selObj.getUTCMonth() + 1}월 ${selObj.getUTCDate()}일 사용 · 가감 · 공휴일 기록`;
+    }
   }
 
   function buildRecCalendarDayListHtml(selDate) {
@@ -1304,10 +1382,11 @@ export function mountParentView(root) {
         <div class="${ui.animateSection ? 'rb-panel-enter' : ''}">
           ${filterBarHtml}
           <div class="praise-stack">
+            <div id="rec-wcal-kpi-wrap">${buildRecCalendarKpiHtml(selDate)}</div>
             ${recCalCtrl.render()}
             <section class="card records-card">
               <div class="records-card-head">
-                <strong style="font-size:14.5px;">${selObj.getUTCMonth() + 1}월 ${selObj.getUTCDate()}일 사용 · 가감 · 공휴일 기록</strong>
+                <strong id="rec-wcal-day-head-title" style="font-size:14.5px;">${selObj.getUTCMonth() + 1}월 ${selObj.getUTCDate()}일 사용 · 가감 · 공휴일 기록</strong>
                 <span class="helper-text" style="margin:0;">날짜 클릭 시 즉시 전환</span>
               </div>
               <div id="rec-wcal-day-list" class="rb-panel-enter">
@@ -1411,49 +1490,35 @@ export function mountParentView(root) {
           </div>
 
           <div class="records-table-mobile">
-            <table class="rec-table mobile">
-              <thead>
-                <tr>
-                  <th style="width:30%;">자녀 · 일시</th>
-                  <th style="width:46%;">구분 · 내용</th>
-                  <th style="width:24%; text-align:right;">변동</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${timeline
-                  .map(
-                    (it) => `
-                  <tr>
-                    <td>
-                      <div style="font-weight:800;">${escapeHtml(it.childName)}</div>
-                      <div class="tabular" style="font-size:11px; color:var(--ink-muted); margin-top:2px; line-height:1.35;">
-                        ${escapeHtml(it.dayLabel)}<br />${escapeHtml(it.timeStr)}
-                      </div>
-                    </td>
-                    <td>
-                      <div style="display:flex; flex-wrap:wrap; gap:4px; margin-bottom:4px;">
-                        <span class="badge ${badgeClsForTone(it.tone)}" style="padding:2px 7px; font-size:11px;">${it.icon}<span>${escapeHtml(it.catLabel)}</span></span>
-                        <span class="badge ${badgeClsForTone(it.tone)}" style="padding:2px 7px; font-size:11px;">${escapeHtml(it.statusText)}</span>
-                      </div>
-                      <div style="font-weight:600; line-height:1.35;">${escapeHtml(it.detail)}</div>
-                      <div style="font-size:11px; color:var(--ink-muted); margin-top:2px;">${escapeHtml(it.subMeta)}</div>
-                    </td>
-                    <td style="text-align:right;">
-                      <div class="tabular" style="font-weight:850; white-space:nowrap; color:${it.deltaPositive ? 'var(--ok)' : 'var(--ink)'};">
-                        ${escapeHtml(it.deltaText)}
-                      </div>
-                      ${
-                        it.deletable
-                          ? `<button type="button" class="btn btn-xs btn-ghost" style="margin-top:6px;" data-action="delete-${it.type}" data-id="${it.id}">삭제</button>`
-                          : ''
-                      }
-                    </td>
-                  </tr>
-                `
-                  )
-                  .join('')}
-              </tbody>
-            </table>
+            <div class="rec-mobile-card-list">
+              ${timeline
+                .map(
+                  (it) => `
+                <article class="rec-mobile-card">
+                  <div class="rec-mobile-card-top">
+                    <div class="rec-mobile-card-who">
+                      <strong style="font-size:13.5px;">${escapeHtml(it.childName)}</strong>
+                      <span class="badge ${badgeClsForTone(it.tone)}" style="padding:2px 7px; font-size:11px;">${it.icon}<span>${escapeHtml(it.catLabel)}</span></span>
+                      <span class="badge ${badgeClsForTone(it.tone)}" style="padding:2px 7px; font-size:11px;">${escapeHtml(it.statusText)}</span>
+                    </div>
+                    <div class="rec-mobile-card-delta tabular" style="color:${it.deltaPositive ? 'var(--ok)' : 'var(--ink)'};">
+                      ${escapeHtml(it.deltaText)}
+                    </div>
+                  </div>
+                  <div class="rec-mobile-card-body">${escapeHtml(it.detail)}</div>
+                  <div class="rec-mobile-card-foot">
+                    <span class="tabular">${escapeHtml(it.dayLabel)} ${escapeHtml(it.timeStr)} · ${escapeHtml(it.subMeta)}</span>
+                    ${
+                      it.deletable
+                        ? `<button type="button" class="btn btn-xs btn-outline" data-action="delete-${it.type}" data-id="${it.id}">삭제</button>`
+                        : ''
+                    }
+                  </div>
+                </article>
+              `
+                )
+                .join('')}
+            </div>
           </div>
         </section>
       `;
@@ -2226,7 +2291,7 @@ export function mountParentView(root) {
             선택한 스타일, 글꼴, 밝기, 색상은 <strong>현재 기기</strong>에만 저장되며 다른 가족 기기에는 영향을 주지 않습니다.
           </p>
           <div class="form-group">
-            <label class="form-label">디자인 스타일 (5가지 중 선택 · A~E안)</label>
+            <label class="form-label">디자인 스타일 (6가지 중 선택 · A~F안)</label>
             ${renderDesignStylePicker(curStyle)}
           </div>
           <div class="form-group">

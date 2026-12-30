@@ -114,6 +114,7 @@ export function mountChildView(root, token) {
   let tickTimer = null;
   let fallbackPollTimer = null;
   let lastAlertPhase = null;
+  let lastWeeklyExhausted = null;
   let activePushDiagCleanup = null;
 
   function nowServerMs() {
@@ -261,6 +262,7 @@ export function mountChildView(root, token) {
     const totalAllowedSec = st.week.total_allowed_minutes * 60;
     const totalUsedSec = st.week.completed_used_seconds + activeElapsed;
     const remainingWeeklySec = totalAllowedSec - totalUsedSec;
+    const weeklyExhausted = Boolean(s && remainingWeeklySec <= 0);
 
     return {
       activeElapsed,
@@ -273,6 +275,7 @@ export function mountChildView(root, token) {
       totalAllowedSec,
       totalUsedSec,
       remainingWeeklySec,
+      weeklyExhausted,
     };
   }
 
@@ -291,9 +294,12 @@ export function mountChildView(root, token) {
     const m = computeLiveMetrics();
     if (!m) return;
 
-    // If phase transitioned across 10m / 5m / grace / overtime boundary, re-render structural UI cleanly
-    if (lastAlertPhase !== null && lastAlertPhase !== m.alertPhase) {
+    // If phase transitioned across 10m / 5m / grace / overtime boundary or weekly budget exhausted mid-session, re-render structural UI cleanly
+    const phaseChanged = lastAlertPhase !== null && lastAlertPhase !== m.alertPhase;
+    const exhaustedChanged = lastWeeklyExhausted !== null && lastWeeklyExhausted !== m.weeklyExhausted;
+    if (phaseChanged || exhaustedChanged) {
       lastAlertPhase = m.alertPhase;
+      lastWeeklyExhausted = m.weeklyExhausted;
       updateBodyTheme(m.alertPhase);
       if (!ui.modal) {
         render();
@@ -301,6 +307,7 @@ export function mountChildView(root, token) {
       }
     }
     lastAlertPhase = m.alertPhase;
+    lastWeeklyExhausted = m.weeklyExhausted;
     updateBodyTheme(m.alertPhase);
 
     if (isBrothStyleActive() && ui.state?.active_session && m.alertPhase !== 'overtime') {
@@ -327,6 +334,7 @@ export function mountChildView(root, token) {
     };
 
     setEl('[data-live="weekly-remaining"]', formatSecondsSummary(m.remainingWeeklySec));
+    setEl('[data-live="weekly-exhausted-rem"]', formatSecondsSummary(m.remainingWeeklySec));
     setEl('[data-live="weekly-remaining-clock"]', formatClock(m.remainingWeeklySec));
     setEl('[data-live="weekly-used"]', formatSecondsSummary(m.totalUsedSec));
     setEl('[data-live="session-elapsed"]', formatClock(m.activeElapsed));
@@ -564,7 +572,7 @@ export function mountChildView(root, token) {
           </p>
 
           <div class="form-group">
-            <label class="form-label">디자인 스타일 (5가지 중 선택)</label>
+            <label class="form-label">디자인 스타일 (6가지 중 선택 · A~F안)</label>
             ${renderDesignStylePicker(curStyle)}
           </div>
 
@@ -661,6 +669,7 @@ export function mountChildView(root, token) {
 
     const m = computeLiveMetrics();
     lastAlertPhase = m.alertPhase;
+    lastWeeklyExhausted = m.weeklyExhausted;
     updateBodyTheme(m.alertPhase);
 
     const { child, week, availability, active_session: s, holidays, adjustments, sessions } = st;
@@ -674,6 +683,9 @@ export function mountChildView(root, token) {
     const pct = m.totalAllowedSec > 0 ? Math.min(100, Math.max(0, (m.totalUsedSec / m.totalAllowedSec) * 100)) : 100;
     const barClass = m.remainingWeeklySec <= 0 || isOvertime ? 'danger' : pct >= 80 ? 'warn' : '';
 
+    const manualOnlyMin =
+      week.manual_only_minutes !== undefined ? week.manual_only_minutes : week.manual_adjustment_minutes;
+    const praiseAdjMin = Number(week.praise_adjustment_minutes || 0);
     const breakdownParts = [`기본 ${formatMinutesLabel(week.base_minutes)}`];
     if (week.carryover_minutes !== 0) {
       breakdownParts.push(`이월 ${week.carryover_minutes > 0 ? '+' : ''}${week.carryover_minutes}분`);
@@ -681,8 +693,11 @@ export function mountChildView(root, token) {
     if (week.holiday_bonus_minutes > 0) {
       breakdownParts.push(`공휴일 +${week.holiday_bonus_minutes}분`);
     }
-    if (week.manual_adjustment_minutes !== 0) {
-      breakdownParts.push(`가감 ${week.manual_adjustment_minutes > 0 ? '+' : ''}${week.manual_adjustment_minutes}분`);
+    if (praiseAdjMin !== 0) {
+      breakdownParts.push(`칭찬 ${praiseAdjMin > 0 ? '+' : ''}${praiseAdjMin}분`);
+    }
+    if (manualOnlyMin !== 0) {
+      breakdownParts.push(`가감 ${manualOnlyMin > 0 ? '+' : ''}${manualOnlyMin}분`);
     }
 
     let activeBlockHtml = '';
@@ -719,13 +734,17 @@ export function mountChildView(root, token) {
           </div>
         `;
       } else {
-        const noticeBanner = isGrace
+        const weeklyExhaustedBanner = m.weeklyExhausted
+          ? `<div class="banner banner-danger" style="margin-bottom:10px;"><div><strong style="display:inline-flex; align-items:center; gap:5px;">${ICONS.alert}<span>이번 주 남은 시간이 모두 소진되었어요!</span></strong> (주간 잔여 <strong class="tabular" data-live="weekly-exhausted-rem">${formatSecondsSummary(m.remainingWeeklySec)}</strong>) 지금 마무리해 주세요.</div></div>`
+          : '';
+        const phaseBanner = isGrace
           ? `<div class="banner banner-warn" style="margin-bottom:10px;"><strong style="display:inline-flex; align-items:center; gap:5px;">${ICONS.clock}<span>종료 시간!</span></strong> 예정 시간 종료 후 1분 이내에 종료하면 <strong>정상 종료</strong>로 처리돼요.</div>`
           : isCaution5
             ? `<div class="banner banner-warn" style="margin-bottom:10px;"><strong style="display:inline-flex; align-items:center; gap:5px;">${ICONS.clock}<span>5분 전!</span></strong> 곧 끝날 시간이에요. 마무리해 주세요.</div>`
             : isCaution10
               ? `<div class="banner banner-info" style="margin-bottom:10px;"><strong style="display:inline-flex; align-items:center; gap:5px;">${ICONS.bell}<span>10분 전</span></strong> 예정 종료 10분 전입니다.</div>`
               : '';
+        const noticeBanner = `${weeklyExhaustedBanner}${phaseBanner}`;
 
         if (brothOn) {
           activeBlockHtml = ui.brothFolded
@@ -748,9 +767,15 @@ export function mountChildView(root, token) {
                   <strong style="font-size:14.5px;">${escapeHtml(s.planned_detail)}</strong>
                   ${deviceBadge}
                 </div>
-                ${isGrace ? '<span class="badge badge-warn">종료 대기</span>' : '<span class="badge badge-ok">사용 중</span>'}
+                ${
+                  m.weeklyExhausted
+                    ? '<span class="badge badge-danger">주간 시간 소진</span>'
+                    : isGrace
+                      ? '<span class="badge badge-warn">종료 대기</span>'
+                      : '<span class="badge badge-ok">사용 중</span>'
+                }
               </div>
-              <div class="running-panel ${isCaution5 || isGrace ? 'is-caution' : ''}">
+              <div class="running-panel ${isCaution5 || isGrace || m.weeklyExhausted ? 'is-caution' : ''}">
                 <div class="flex-between">
                   <span class="helper-text" style="margin:0;">종료 예정 ${formatKstTime(s.planned_end_at)} (목표 ${s.planned_minutes}분)</span>
                   <span class="helper-text" style="margin:0;">경과 <strong class="tabular" data-live="session-elapsed">${formatClock(m.activeElapsed)}</strong></span>
@@ -840,8 +865,17 @@ export function mountChildView(root, token) {
       ...adjustments.map((a) => ({
         ts: a.created_at,
         kind: a.kind,
-        icon: a.kind === 'carryover' ? ICONS.calendar : ICONS.sliders,
-        title: a.kind === 'carryover' ? '지난주 이월 반영' : a.delta_minutes > 0 ? '시간 추가' : '시간 차감',
+        icon: a.kind === 'carryover' ? ICONS.calendar : a.kind === 'praise' ? ICONS.star : ICONS.sliders,
+        title:
+          a.kind === 'carryover'
+            ? '지난주 이월 반영'
+            : a.kind === 'praise'
+              ? a.delta_minutes > 0
+                ? '칭찬 보상 시간 반영'
+                : '벌칙 시간 차감 반영'
+              : a.delta_minutes > 0
+                ? '시간 추가'
+                : '시간 차감',
         delta: a.delta_minutes,
         by: a.created_by,
         desc: a.reason,

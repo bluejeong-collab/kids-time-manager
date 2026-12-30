@@ -2343,7 +2343,7 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     const assetVer = Number(versionJson.asset_version);
     assert.ok(releaseParts.length >= 1 && releaseParts.every((p) => /^\d+$/.test(p)));
     assert.ok(Number.isInteger(assetVer) && assetVer >= 39);
-    assert.equal(versionJson.version, 'v1.9.3');
+    assert.equal(versionJson.version, 'v1.9.4');
     const expectedPkg = [releaseParts[0], releaseParts[1] || '0', releaseParts[2] || '0'].join('.');
     assert.equal(pkgJson.version, expectedPkg);
     assert.ok(appCss.includes('color-scheme: dark;'));
@@ -2354,6 +2354,7 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     const swCode = fs.readFileSync(path.join(process.cwd(), 'public', 'sw.js'), 'utf8');
     assert.ok(indexHtml.includes(`/src/styles/app.css?v=${assetVer}`));
     assert.ok(indexHtml.includes(`/src/main.js?v=${assetVer}`));
+    assert.ok(indexHtml.includes("st !== 'clay'"));
     assert.ok(swCode.includes(`ktm-assets-v${assetVer}`));
     assert.ok(parentViewJs.includes('renderVersionPill'));
     assert.ok(parentViewJs.includes('check-app-version'));
@@ -2365,6 +2366,12 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     const praiseUtilsJs = fs.readFileSync(path.join(process.cwd(), 'src', 'views', 'praiseUtils.js'), 'utf8');
     assert.ok(childViewJs.includes('renderVersionPill'));
     assert.ok(tabletViewJs.includes('renderVersionPill'));
+    assert.ok(parentViewJs.includes('rec-wcal-kpi-wrap'));
+    assert.ok(parentViewJs.includes('rec-mobile-card-list'));
+    assert.ok(appCss.includes('.rec-mobile-card-list'));
+    assert.ok(parentViewJs.includes('6가지 중 선택'));
+    assert.ok(childViewJs.includes('6가지 중 선택'));
+    assert.ok(tabletViewJs.includes('6가지 중 선택'));
     assert.ok(parentPraiseJs.includes('praise-hist-row'));
     assert.ok(appCss.includes('.praise-parent-day-row.praise-hist-row'));
     assert.ok(parentPraiseJs.includes('praise-sum-mode-bar'));
@@ -2423,3 +2430,189 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
   });
 });
 
+describe('Time Management audit regressions (holiday_date, praise breakdown, sub-minute guard, actor exclusion)', () => {
+  test('calendar records bucket future holidays by holiday_date instead of created_at and protect praise adjustments', async () => {
+    const loginRes = await api('/api/parent/auth/login-pin', {
+      method: 'POST',
+      body: { pin: '1234', actor_name: '아빠' },
+    });
+    assert.equal(loginRes.status, 200);
+    const rawCookie = loginRes.headers.get('set-cookie');
+    const cookie = rawCookie.split(';')[0];
+
+    const children = dbMod.getAllChildren();
+    const child = children[0];
+
+    // Insert a holiday whose created_at is in 2026-12 while holiday_date is 2027-03-01
+    const decCreatedAt = Date.parse('2026-12-30T15:00:00+09:00');
+    const futureHolidayDate = '2027-03-01';
+    const holInfo = dbMod.db
+      .prepare(
+        `INSERT INTO holidays (child_id, week_start, holiday_date, title, bonus_minutes, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, '아빠', ?)`
+      )
+      .run(child.id, timeMod.getWeekStart(futureHolidayDate), futureHolidayDate, '삼일절', 60, decCreatedAt);
+
+    try {
+      const calRes = await api(`/api/parent/records/calendar?from=2027-03-01&to=2027-03-07&child_id=${child.id}`, {
+        cookie,
+      });
+      assert.equal(calRes.status, 200);
+      assert.equal(calRes.json.holidays.length, 1);
+      assert.equal(calRes.json.holidays[0].holiday_date, futureHolidayDate);
+      const dayBucket = calRes.json.days.find((d) => d.check_date === futureHolidayDate);
+      assert.ok(dayBucket, 'Holiday should be bucketed on holiday_date 2027-03-01');
+      assert.equal(dayBucket.adjust_count, 1);
+    } finally {
+      dbMod.db.prepare('DELETE FROM holidays WHERE id = ?').run(holInfo.lastInsertRowid);
+    }
+
+    // Praise vs manual adjustment breakdown & deletion protection
+    const nowWeek = timeMod.getWeekStart(Date.now());
+    dbMod.ensureWeekLedger(child.id, nowWeek, Date.now());
+    const praiseAdjInfo = dbMod.db
+      .prepare(
+        `INSERT INTO adjustments (child_id, week_start, delta_minutes, reason, kind, created_by, created_at)
+         VALUES (?, ?, 15, '칭찬 정산 테스트', 'praise', '엄마', ?)`
+      )
+      .run(child.id, nowWeek, Date.now());
+    const manualAdjInfo = dbMod.db
+      .prepare(
+        `INSERT INTO adjustments (child_id, week_start, delta_minutes, reason, kind, created_by, created_at)
+         VALUES (?, ?, -10, '수동 차감 테스트', 'manual', '아빠', ?)`
+      )
+      .run(child.id, nowWeek, Date.now());
+
+    try {
+      const snap = dbMod.computeChildSnapshot(child.id, Date.now());
+      assert.ok(typeof snap.week.praise_adjustment_minutes === 'number');
+      assert.ok(typeof snap.week.manual_only_minutes === 'number');
+      assert.equal(
+        snap.week.manual_only_minutes + snap.week.praise_adjustment_minutes,
+        snap.week.manual_adjustment_minutes
+      );
+
+      // Deleting praise adjustment via API must be blocked with 400
+      const delPraiseRes = await api(`/api/parent/adjustments/${praiseAdjInfo.lastInsertRowid}`, {
+        method: 'DELETE',
+        cookie,
+      });
+      assert.equal(delPraiseRes.status, 400);
+
+      // Deleting manual adjustment via API succeeds
+      const delManualRes = await api(`/api/parent/adjustments/${manualAdjInfo.lastInsertRowid}`, {
+        method: 'DELETE',
+        cookie,
+      });
+      assert.equal(delManualRes.status, 200);
+    } finally {
+      dbMod.db.prepare('DELETE FROM adjustments WHERE id IN (?, ?)').run(
+        praiseAdjInfo.lastInsertRowid,
+        manualAdjInfo.lastInsertRowid
+      );
+    }
+  });
+
+  test('blocks starting a 1-minute session when remaining weekly time is between 1 and 59 seconds', async () => {
+    const child = dbMod.getAllChildren()[1];
+    const origWeekday = child.weekday_allowed;
+    const now = Date.now();
+    const weekStart = timeMod.getWeekStart(now);
+    const ledger = dbMod.ensureWeekLedger(child.id, weekStart, now);
+    const beforeSnap = dbMod.computeChildSnapshot(child.id, now);
+    // Leave exactly 30 seconds remaining by inserting a completed dummy session
+    const consumeSec = beforeSnap.week.remaining_seconds - 30;
+    let dummySessionId = null;
+
+    try {
+      dbMod.db.prepare('UPDATE children SET weekday_allowed = 1 WHERE id = ?').run(child.id);
+      if (consumeSec > 0) {
+        const ins = dbMod.db
+          .prepare(
+            `INSERT INTO sessions (child_id, week_start, category, planned_minutes, planned_detail, started_at, planned_end_at, ended_at, duration_seconds, status)
+             VALUES (?, ?, 'game', 1, '잔여 30초 테스트', ?, ?, ?, ?, 'completed')`
+          )
+          .run(child.id, weekStart, now - 120000, now - 60000, now - 60000, consumeSec);
+        dummySessionId = ins.lastInsertRowid;
+      }
+
+      const subMinSnap = dbMod.computeChildSnapshot(child.id, now);
+      assert.equal(subMinSnap.week.remaining_seconds, 30);
+      assert.equal(subMinSnap.availability.can_start, false);
+      assert.ok(String(subMinSnap.availability.block_reason || '').includes('1분 미만'));
+
+      const freshChild = dbMod.getChildById(child.id);
+      const startRes = await api(`/api/child/${freshChild.access_token}/sessions/start`, {
+        method: 'POST',
+        body: { category: 'game', planned_minutes: 1, planned_detail: '1분 시작 시도' },
+      });
+      assert.equal(startRes.status, 403);
+    } finally {
+      if (dummySessionId) {
+        dbMod.db.prepare('DELETE FROM sessions WHERE id = ?').run(dummySessionId);
+      }
+      dbMod.db.prepare('UPDATE children SET weekday_allowed = ? WHERE id = ?').run(origWeekday, child.id);
+      void ledger;
+    }
+  });
+
+  test('parent manual adjustment alert excludes acting parent subscription while notifying other parent', async () => {
+    const deliveredActors = [];
+    const mockPushServer = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        deliveredActors.push(req.url);
+        res.writeHead(201);
+        res.end();
+      });
+    });
+    await new Promise((resolve) => mockPushServer.listen(0, '127.0.0.1', resolve));
+    const port = mockPushServer.address().port;
+
+    const makeSub = (actorName, pathUrl) => {
+      const ua = crypto.createECDH('prime256v1');
+      ua.generateKeys();
+      return dbMod.db
+        .prepare(
+          `INSERT INTO push_subscriptions (role, child_id, actor_name, actor_label, endpoint, p256dh, auth, user_agent, created_at, last_used_at)
+           VALUES ('parent', NULL, ?, ?, ?, ?, ?, 'test', ?, ?)`
+        )
+        .run(
+          actorName,
+          `${actorName} 폰`,
+          `http://127.0.0.1:${port}${pathUrl}`,
+          ua.getPublicKey().toString('base64url'),
+          crypto.randomBytes(16).toString('base64url'),
+          Date.now(),
+          Date.now()
+        ).lastInsertRowid;
+    };
+
+    const dadSubId = makeSub('아빠', '/dad-push');
+    const momSubId = makeSub('엄마', '/mom-push');
+
+    try {
+      const loginRes = await api('/api/parent/auth/login-pin', {
+        method: 'POST',
+        body: { pin: '1234', actor_name: '아빠' },
+      });
+      const cookie = loginRes.headers.get('set-cookie').split(';')[0];
+      const child = dbMod.getAllChildren()[0];
+
+      const adjRes = await api('/api/parent/adjustments', {
+        method: 'POST',
+        cookie,
+        body: { child_id: child.id, delta_minutes: 10, reason: '본인 알림 제외 검증' },
+      });
+      assert.equal(adjRes.status, 201);
+      assert.ok(!deliveredActors.includes('/dad-push'), 'Acting parent (아빠) should not receive self-push');
+      assert.ok(deliveredActors.includes('/mom-push'), 'Other parent (엄마) should receive push');
+
+      // Clean up the inserted manual adjustment
+      dbMod.db.prepare("DELETE FROM adjustments WHERE child_id = ? AND reason = '본인 알림 제외 검증'").run(child.id);
+    } finally {
+      dbMod.db.prepare('DELETE FROM push_subscriptions WHERE id IN (?, ?)').run(dadSubId, momSubId);
+      await new Promise((resolve) => mockPushServer.close(resolve));
+    }
+  });
+});

@@ -19,14 +19,14 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/wanteddev/wanted-sans@v1.0.3/packages/wanted-sans/fonts/webfonts/variable/split/WantedSansVariable.min.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/sun-typeface/SUITE@2/fonts/variable/woff2/SUITE-Variable.css" />
   <link rel="stylesheet" href="https://hangeul.pstatic.net/hangeul_static/css/nanum-square-neo.css" />
-  <link rel="stylesheet" href="/src/styles/app.css?v=44" />
+  <link rel="stylesheet" href="/src/styles/app.css?v=45" />
   <script>
     (function(){
       try {
         var raw = localStorage.getItem('ktm_design_style') || 'liquid';
         var legacy = { linear: 'puck', fintech: 'pop' };
         var st = legacy[raw] || raw;
-        if (st !== 'liquid' && st !== 'puck' && st !== 'pop' && st !== 'dot' && st !== 'broth') st = 'liquid';
+        if (st !== 'liquid' && st !== 'puck' && st !== 'pop' && st !== 'dot' && st !== 'broth' && st !== 'clay') st = 'liquid';
         document.documentElement.dataset.style = st;
         var m = localStorage.getItem('ktm_color_mode') || 'system';
         var dark = m === 'dark' || (m !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
@@ -66,7 +66,8 @@
             puck: dark ? '#1c1f26' : '#e4e7ec',
             pop: dark ? '#151821' : '#fffbeb',
             dot: dark ? '#171412' : '#faf2e0',
-            broth: dark ? '#120f0d' : '#ede5da'
+            broth: dark ? '#120f0d' : '#ede5da',
+            clay: dark ? '#1e1f1e' : '#dedede'
           };
           mt.setAttribute('content', bgMap[st]);
         }
@@ -82,6 +83,6 @@
       <p>불러오는 중...</p>
     </div>
   </div>
-  <script type="module" src="/src/main.js?v=44"></script>
+  <script type="module" src="/src/main.js?v=45"></script>
 </body>
 </html>

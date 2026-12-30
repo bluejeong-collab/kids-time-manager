@@ -678,12 +678,21 @@ export function computeWeekBalance(childId, weekStart, nowMs = Date.now()) {
       .prepare('SELECT COALESCE(SUM(bonus_minutes), 0) AS total FROM holidays WHERE child_id = ? AND week_start = ?')
       .get(childId, weekStart).total || 0;
 
-  const manualAdjSum =
+  const manualOnlySum =
     db
       .prepare(
-        "SELECT COALESCE(SUM(delta_minutes), 0) AS total FROM adjustments WHERE child_id = ? AND week_start = ? AND kind IN ('manual', 'praise')"
+        "SELECT COALESCE(SUM(delta_minutes), 0) AS total FROM adjustments WHERE child_id = ? AND week_start = ? AND kind = 'manual'"
       )
       .get(childId, weekStart).total || 0;
+
+  const praiseAdjSum =
+    db
+      .prepare(
+        "SELECT COALESCE(SUM(delta_minutes), 0) AS total FROM adjustments WHERE child_id = ? AND week_start = ? AND kind = 'praise'"
+      )
+      .get(childId, weekStart).total || 0;
+
+  const manualAdjSum = manualOnlySum + praiseAdjSum;
 
   const completedUsedSeconds =
     db
@@ -710,6 +719,8 @@ export function computeWeekBalance(childId, weekStart, nowMs = Date.now()) {
     ledger,
     holidaySum,
     manualAdjSum,
+    manualOnlySum,
+    praiseAdjSum,
     totalAllowedMinutes,
     totalAllowedSeconds,
     completedUsedSeconds,
@@ -748,13 +759,15 @@ export function computeChildSnapshot(childId, nowMs = Date.now()) {
   const isHolidayToday = todayHolidays.length > 0;
   const hasWeekdayOverride = Boolean(child.weekday_allowed);
   const dayEligible = isWeekend || isHolidayToday || hasWeekdayOverride;
-  const hasRemainingTime = balance.remainingSeconds > 0;
+  const hasRemainingTime = balance.remainingSeconds >= 60;
 
   let blockReason = null;
   if (!dayEligible) {
     blockReason = '평일에는 사용할 수 없어요 (주말 · 공휴일에만 시작 가능)';
-  } else if (!hasRemainingTime && !balance.activeSession) {
+  } else if (balance.remainingSeconds <= 0 && !balance.activeSession) {
     blockReason = '이번 주 남은 사용 시간이 없어요';
+  } else if (balance.remainingSeconds < 60 && !balance.activeSession) {
+    blockReason = `남은 시간이 1분 미만(${balance.remainingSeconds}초)이라 새 타이머를 시작할 수 없어요`;
   }
 
   let activeSessionDto = null;
@@ -849,6 +862,8 @@ export function computeChildSnapshot(childId, nowMs = Date.now()) {
       carryover_decided_by: balance.ledger.carryover_decided_by,
       holiday_bonus_minutes: balance.holidaySum,
       manual_adjustment_minutes: balance.manualAdjSum,
+      manual_only_minutes: balance.manualOnlySum,
+      praise_adjustment_minutes: balance.praiseAdjSum,
       total_allowed_minutes: balance.totalAllowedMinutes,
       completed_used_seconds: balance.completedUsedSeconds,
       active_elapsed_seconds: balance.activeElapsedSeconds,

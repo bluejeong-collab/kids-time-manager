@@ -9424,5 +9424,81 @@ br.praise-mobile-only {
   box-shadow: var(--shadow-card);
 }
 
+/* Mobile card list for Time Management > Records > Table View */
+.rec-mobile-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+}
 
+.rec-mobile-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 12px;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
 
+.rec-mobile-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rec-mobile-card-who {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.rec-mobile-card-delta {
+  font-size: 14.5px;
+  font-weight: 850;
+  white-space: nowrap;
+}
+
+.rec-mobile-card-body {
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--ink);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.rec-mobile-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+:root[data-style='dot'] .rec-mobile-card {
+  border-style: dotted;
+}
+
+:root[data-style='pop'] .rec-mobile-card {
+  border-width: 2px;
+  border-color: var(--ink);
+  box-shadow: 2px 2px 0 var(--ink);
+  background: var(--surface-solid);
+}
+:root[data-style='pop'][data-theme='dark'] .rec-mobile-card {
+  border-color: #cbd5e1;
+  box-shadow: 2px 2px 0 #07080c;
+}
+
+:root[data-style='clay'] .rec-mobile-card {
+  border-color: var(--clay-groove);
+  box-shadow: var(--shadow-card);
+}

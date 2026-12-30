@@ -624,10 +624,18 @@ const server = http.createServer(async (req, res) => {
         return { error: { status: 403, message: snap.availability.block_reason || '현재 사용할 수 없는 시간입니다.' } };
       }
 
-      const maxAllowedMinutes = Math.max(1, Math.floor(snap.week.remaining_seconds / 60));
       if (snap.week.remaining_seconds <= 0) {
         return { error: { status: 403, message: '남은 사용 시간이 없습니다.' } };
       }
+      if (snap.week.remaining_seconds < 60) {
+        return {
+          error: {
+            status: 403,
+            message: `남은 시간이 1분 미만(${snap.week.remaining_seconds}초)이라 새 타이머를 시작할 수 없습니다.`,
+          },
+        };
+      }
+      const maxAllowedMinutes = Math.floor(snap.week.remaining_seconds / 60);
       if (plannedMinutes > maxAllowedMinutes) {
         return {
           error: {
@@ -1221,9 +1229,13 @@ const server = http.createServer(async (req, res) => {
           .prepare('SELECT * FROM sessions WHERE child_id = ? AND week_start = ? ORDER BY started_at DESC, id DESC')
           .all(childId, weekStart);
         const holidayBonus = holidays.reduce((sum, h) => sum + h.bonus_minutes, 0);
-        const manualAdj = adjustments
-          .filter((a) => a.kind === 'manual' || a.kind === 'praise')
+        const manualOnlyAdj = adjustments
+          .filter((a) => a.kind === 'manual')
           .reduce((sum, a) => sum + a.delta_minutes, 0);
+        const praiseAdj = adjustments
+          .filter((a) => a.kind === 'praise')
+          .reduce((sum, a) => sum + a.delta_minutes, 0);
+        const manualAdj = manualOnlyAdj + praiseAdj;
         const usedSeconds = sessions
           .filter((s) => s.status !== 'running')
           .reduce((sum, s) => sum + s.duration_seconds, 0);
@@ -1236,6 +1248,8 @@ const server = http.createServer(async (req, res) => {
           total_allowed_minutes: totalAllowedMinutes,
           holiday_bonus_minutes: holidayBonus,
           manual_adjustment_minutes: manualAdj,
+          manual_only_minutes: manualOnlyAdj,
+          praise_adjustment_minutes: praiseAdj,
           used_seconds: usedSeconds,
           remaining_seconds: totalAllowedMinutes * 60 - usedSeconds,
           holidays,
@@ -1282,19 +1296,19 @@ const server = http.createServer(async (req, res) => {
                 `SELECT h.*, c.name AS child_name
                  FROM holidays h
                  JOIN children c ON c.id = h.child_id
-                 WHERE h.child_id = ? AND h.created_at >= ? AND h.created_at < ?
-                 ORDER BY h.created_at DESC, h.id DESC`
+                 WHERE h.child_id = ? AND h.holiday_date >= ? AND h.holiday_date <= ?
+                 ORDER BY h.holiday_date DESC, h.id DESC`
               )
-              .all(childIdNum, fromMs, toEndMs)
+              .all(childIdNum, fromStr, toStr)
           : db
               .prepare(
                 `SELECT h.*, c.name AS child_name
                  FROM holidays h
                  JOIN children c ON c.id = h.child_id
-                 WHERE h.created_at >= ? AND h.created_at < ?
-                 ORDER BY h.created_at DESC, h.id DESC`
+                 WHERE h.holiday_date >= ? AND h.holiday_date <= ?
+                 ORDER BY h.holiday_date DESC, h.id DESC`
               )
-              .all(fromMs, toEndMs);
+              .all(fromStr, toStr);
 
         const adjustments = hasChild
           ? db
@@ -1345,7 +1359,9 @@ const server = http.createServer(async (req, res) => {
           else entry.normal_count += 1;
         }
         for (const h of holidays) {
-          const dk = getKstParts(h.created_at).dateStr;
+          const dk = /^\d{4}-\d{2}-\d{2}$/.test(String(h.holiday_date || ''))
+            ? h.holiday_date
+            : getKstParts(h.created_at).dateStr;
           ensureDay(dk).adjust_count += 1;
         }
         for (const a of adjustments) {
@@ -1473,6 +1489,7 @@ const server = http.createServer(async (req, res) => {
             title: `⚙️ ${name} 주말 기본 시간 변경 (${session.actor})`,
             body: `${formatMinutesKo(child.default_weekly_minutes)} → ${formatMinutesKo(defaultMinutes)}`,
             targetParents: true,
+            excludeParentActor: session.actor,
             targetChild: true,
             tag: `base-update-${childId}`,
             parentUrl: '/parent?mode=timer&tab=overview',
@@ -1487,6 +1504,7 @@ const server = http.createServer(async (req, res) => {
             title: `🔓 ${name} 평일 사용 ${weekdayAllowed ? '허용' : '잠금'} (${session.actor})`,
             body: weekdayAllowed ? '평일에도 시작 버튼을 누를 수 있어요.' : '주말과 공휴일에만 시작할 수 있어요.',
             targetParents: true,
+            excludeParentActor: session.actor,
             targetChild: true,
             tag: `weekday-override-${childId}`,
             parentUrl: '/parent?mode=timer&tab=overview',
@@ -1670,6 +1688,7 @@ const server = http.createServer(async (req, res) => {
           title: `🛑 ${child.name} 사용 원격 종료 (${session.actor})`,
           body: `${formatDurationKo(durationSeconds)} 사용 처리됨 · 남은 시간 ${formatDurationKo(updatedSnap.week.remaining_seconds)}`,
           targetParents: true,
+          excludeParentActor: session.actor,
           targetChild: true,
           tag: `session-end-${s.id}`,
           parentUrl: '/parent?mode=timer&tab=overview',
@@ -1722,6 +1741,7 @@ const server = http.createServer(async (req, res) => {
             title: `🎉 ${child.name} 공휴일 추가 +${bonusMinutes}분 (${session.actor})`,
             body: `${holidayDate} ${title} · 사용 가능 시간이 ${formatMinutesKo(bonusMinutes)} 늘었어요!`,
             targetParents: true,
+            excludeParentActor: session.actor,
             targetChild: true,
             tag: `holiday-${cid}-${holidayDate}`,
             parentUrl: '/parent?mode=timer&tab=records',
@@ -1775,6 +1795,7 @@ const server = http.createServer(async (req, res) => {
           title: `${deltaMinutes > 0 ? '➕' : '➖'} ${child.name} 시간 ${signStr} (${session.actor})`,
           body: `사유: ${reason}`,
           targetParents: true,
+          excludeParentActor: session.actor,
           targetChild: true,
           tag: `adj-${childId}-${now}`,
           parentUrl: '/parent?mode=timer&tab=records',
@@ -1792,6 +1813,9 @@ const server = http.createServer(async (req, res) => {
         if (!row) return sendError(res, 404, '가감 내역을 찾을 수 없습니다.');
         if (row.kind === 'carryover') {
           return sendError(res, 400, '자동 이월 기록은 삭제할 수 없습니다. 수시 가감으로 조정해 주세요.');
+        }
+        if (row.kind === 'praise' || row.kind !== 'manual') {
+          return sendError(res, 400, '칭찬·벌칙 정산으로 반영된 시간 기록은 삭제할 수 없습니다. 수시 가감으로 조정해 주세요.');
         }
         db.prepare('DELETE FROM adjustments WHERE id = ?').run(id);
         broadcastUpdate(row.child_id);

@@ -64,6 +64,20 @@ export function formatKstDayLabel(epochMs) {
   return `${mo}/${d}(${weekdays[kst.getUTCDay()]})`;
 }
 
+export function formatYmdDayLabel(ymd) {
+  const m = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return String(ymd || '');
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  const weekdays = ['일', '월', '화', '수', '목', '금', '토'];
+  return `${dt.getUTCMonth() + 1}/${dt.getUTCDate()}(${weekdays[dt.getUTCDay()]})`;
+}
+
+export function parseYmdKstMidnightMs(ymd) {
+  const m = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return 0;
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0) - 9 * 3600 * 1000;
+}
+
 export function getTodayKstDateStr() {
   const kst = new Date(Date.now() + 9 * 3600 * 1000);
   const y = kst.getUTCFullYear();

@@ -38,15 +38,22 @@ export function addDaysToDateStr(dateStr, days) {
   return getKstParts(ms).dateStr;
 }
 
-export function getWeekStart(input = Date.now()) {
+export const WEEKDAY_SHORT_KO = ['일', '월', '화', '수', '목', '금', '토'];
+
+export function getWeekStartForDay(input = Date.now(), weekStartDay = 1) {
   let parts;
   if (typeof input === 'string') {
     parts = getKstParts(parseDateStrUtcMidnightKst(input));
   } else {
     parts = getKstParts(input);
   }
-  const diff = parts.dayOfWeek === 0 ? -6 : 1 - parts.dayOfWeek;
+  const startDow = ((Number(weekStartDay) % 7) + 7) % 7;
+  const diff = -((parts.dayOfWeek - startDow + 7) % 7);
   return addDaysToDateStr(parts.dateStr, diff);
+}
+
+export function getWeekStart(input = Date.now()) {
+  return getWeekStartForDay(input, 1);
 }
 
 export function getPrevWeekStart(weekStartStr) {
@@ -72,9 +79,18 @@ export function formatShortDate(dateStr) {
   return `${m}/${d}`;
 }
 
-export function formatWeekRangeKo(weekStartStr) {
+export function formatWeekRangeForDayKo(weekStartStr, weekStartDay = null) {
   const endStr = getWeekEndDateStr(weekStartStr);
-  return `${formatShortDate(weekStartStr)}(월)~${formatShortDate(endStr)}(일)`;
+  const startDow =
+    weekStartDay != null
+      ? ((Number(weekStartDay) % 7) + 7) % 7
+      : getKstParts(parseDateStrUtcMidnightKst(weekStartStr)).dayOfWeek;
+  const endDow = (startDow + 6) % 7;
+  return `${formatShortDate(weekStartStr)}(${WEEKDAY_SHORT_KO[startDow]})~${formatShortDate(endStr)}(${WEEKDAY_SHORT_KO[endDow]})`;
+}
+
+export function formatWeekRangeKo(weekStartStr) {
+  return formatWeekRangeForDayKo(weekStartStr, 1);
 }
 
 export function isWeekendKst(utcMs = Date.now()) {

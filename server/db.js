@@ -5,9 +5,11 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   getKstParts,
   getWeekStart,
+  getWeekStartForDay,
   getWeekEndDateStr,
   getPrevWeekStart,
   formatWeekRangeKo,
+  formatWeekRangeForDayKo,
   isWeekendKst,
   isSundayAfter20Kst,
   OVERTIME_GRACE_SECONDS,
@@ -219,7 +221,7 @@ export function initSchema() {
       target_count INTEGER NOT NULL DEFAULT 1 CHECK (target_count >= 1),
       start_date TEXT NOT NULL,
       end_date TEXT,
-      requires_parent_confirm INTEGER NOT NULL DEFAULT 0,
+      requires_parent_confirm INTEGER NOT NULL DEFAULT 1,
       is_active INTEGER NOT NULL DEFAULT 1,
       sort_order INTEGER NOT NULL DEFAULT 0,
       created_by TEXT NOT NULL DEFAULT '',
@@ -447,6 +449,19 @@ export function initSchema() {
   }
   if (!settingCols.some((c) => c.name === 'praise_auto_settle_last_week')) {
     db.exec("ALTER TABLE settings ADD COLUMN praise_auto_settle_last_week TEXT NOT NULL DEFAULT ''");
+  }
+  if (!settingCols.some((c) => c.name === 'praise_cycle_end_day')) {
+    db.exec('ALTER TABLE settings ADD COLUMN praise_cycle_end_day INTEGER NOT NULL DEFAULT 0');
+    db.exec('UPDATE settings SET praise_cycle_end_day = COALESCE(praise_auto_settle_day, 0)');
+  }
+  if (!settingCols.some((c) => c.name === 'praise_settle_open_day')) {
+    db.exec('ALTER TABLE settings ADD COLUMN praise_settle_open_day INTEGER NOT NULL DEFAULT 5');
+  }
+  if (!settingCols.some((c) => c.name === 'praise_settle_open_time_hhmm')) {
+    db.exec("ALTER TABLE settings ADD COLUMN praise_settle_open_time_hhmm TEXT NOT NULL DEFAULT '17:00'");
+  }
+  if (!settingCols.some((c) => c.name === 'praise_settle_holiday_early_open')) {
+    db.exec('ALTER TABLE settings ADD COLUMN praise_settle_holiday_early_open INTEGER NOT NULL DEFAULT 1');
   }
 
   const adjCols = db.prepare('PRAGMA table_info(adjustments)').all();
@@ -788,6 +803,17 @@ export function computeChildSnapshot(childId, nowMs = Date.now()) {
   const projectedCarryoverMinutes = Math.round(balance.remainingSeconds / 60);
   const sundayCarryoverEligible = isSundayAfter20Kst(nowMs) && projectedCarryoverMinutes !== 0;
 
+  const rawCycleEnd = Number.isInteger(Number(settings.praise_cycle_end_day))
+    ? Number(settings.praise_cycle_end_day)
+    : Number.isInteger(Number(settings.praise_auto_settle_day))
+      ? Number(settings.praise_auto_settle_day)
+      : 0;
+  const praiseCycleEndDay = ((rawCycleEnd % 7) + 7) % 7;
+  const praiseWeekStartDay = (praiseCycleEndDay + 1) % 7;
+  const praiseWeekStart = getWeekStartForDay(nowMs, praiseWeekStartDay);
+  const praiseWeekEnd = getWeekEndDateStr(praiseWeekStart);
+  const praiseWeekLabel = formatWeekRangeForDayKo(praiseWeekStart, praiseWeekStartDay);
+
   return {
     server_now_ms: nowMs,
     child: {
@@ -801,11 +827,18 @@ export function computeChildSnapshot(childId, nowMs = Date.now()) {
     settings: {
       overtime_interval_minutes: settings.overtime_interval_minutes,
       button_theme: settings.button_theme || 'cobalt',
+      praise_cycle_end_day: praiseCycleEndDay,
+      praise_week_start_day: praiseWeekStartDay,
     },
     week: {
       week_start: weekStart,
       week_end: weekEnd,
       week_label: formatWeekRangeKo(weekStart),
+      praise_week_start: praiseWeekStart,
+      praise_week_end: praiseWeekEnd,
+      praise_week_label: praiseWeekLabel,
+      praise_week_start_day: praiseWeekStartDay,
+      praise_cycle_end_day: praiseCycleEndDay,
       base_minutes: balance.ledger.base_minutes,
       carryover_minutes: balance.ledger.carryover_minutes,
       carryover_source_week: balance.ledger.carryover_source_week,

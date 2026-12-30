@@ -12,7 +12,7 @@ import {
   maskAccountTail,
   isMobileDevice,
 } from '../utils/tossTransfer.js';
-import { createWeeklyCalendarController, parseYmdUtc } from './weeklyCalendar.js';
+import { createWeeklyCalendarController, parseYmdUtc, getWeekStartYmd, getRotatedDowShort } from './weeklyCalendar.js';
 import {
   CYCLE_LABELS,
   formatCycleLabel,
@@ -34,7 +34,7 @@ import {
   renderDiffSummary,
 } from './praiseUtils.js';
 
-export function createParentPraiseController({ getChildren, getRender, onReloadOverview }) {
+export function createParentPraiseController({ getChildren, getRender, onReloadOverview, getOverviewSettings = null }) {
   const today = getTodayKstDateStr();
   const readNavPref = (key, valid, fallback) => {
     try {
@@ -121,16 +121,41 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     return ['requested', 'settled'].includes(ck.money_status) || ['requested', 'applied'].includes(ck.time_status);
   }
 
-  function getMondayStr(dateStr) {
-    const dt = parseYmdUtc(dateStr);
-    const day = dt.getUTCDay();
-    const diff = day === 0 ? -6 : 1 - day;
-    dt.setUTCDate(dt.getUTCDate() + diff);
-    return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+  function getConfiguredCycleSettings() {
+    const ov = typeof getOverviewSettings === 'function' ? getOverviewSettings() : null;
+    const raw = state.autoSettleSettings || state.inbox?.auto_settle_settings || ov || {};
+    const rawEnd = Number.isInteger(Number(raw.praise_cycle_end_day))
+      ? Number(raw.praise_cycle_end_day)
+      : Number.isInteger(Number(raw.praise_auto_settle_day))
+        ? Number(raw.praise_auto_settle_day)
+        : 0;
+    const endDay = ((rawEnd % 7) + 7) % 7;
+    const weekStartDay = (endDay + 1) % 7;
+    const rawOpen = Number.isInteger(Number(raw.praise_settle_open_day))
+      ? Number(raw.praise_settle_open_day)
+      : (endDay + 5) % 7;
+    return {
+      praise_cycle_end_day: endDay,
+      praise_week_start_day: weekStartDay,
+      praise_settle_open_day: ((rawOpen % 7) + 7) % 7,
+      praise_settle_open_time_hhmm: raw.praise_settle_open_time_hhmm || '17:00',
+      praise_settle_holiday_early_open: raw.praise_settle_holiday_early_open !== false,
+      praise_auto_settle_enabled: raw.praise_auto_settle_enabled !== false,
+      praise_auto_settle_day: endDay,
+      praise_auto_settle_time_hhmm: raw.praise_auto_settle_time_hhmm || '17:00',
+    };
+  }
+
+  function getConfiguredPraiseWeekStartDay() {
+    return getConfiguredCycleSettings().praise_week_start_day;
+  }
+
+  function getPraiseWeekStartStr(dateStr) {
+    return getWeekStartYmd(dateStr, getConfiguredPraiseWeekStartDay());
   }
 
   function getEnclosingWeekMonthRange(dateStr) {
-    const wkStart = getMondayStr(dateStr);
+    const wkStart = getPraiseWeekStartStr(dateStr);
     const wkEndDt = parseYmdUtc(wkStart);
     wkEndDt.setUTCDate(wkEndDt.getUTCDate() + 6);
     const wkEnd = `${wkEndDt.getUTCFullYear()}-${String(wkEndDt.getUTCMonth() + 1).padStart(2, '0')}-${String(wkEndDt.getUTCDate()).padStart(2, '0')}`;
@@ -160,7 +185,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       if (r.result !== 'achieved' || r.confirm_status === 'rejected') continue;
       const inPeriod =
         item.cycle === 'weekly'
-          ? getMondayStr(r.check_date) === wkStart
+          ? getPraiseWeekStartStr(r.check_date) === wkStart
           : String(r.check_date || '').startsWith(monthKey);
       if (!inPeriod) continue;
       count++;
@@ -379,6 +404,8 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     idPrefix: 'pp-wcal',
     initialDate: today,
     getTodayStr: getTodayKstDateStr,
+    getWeekStartDay: getConfiguredPraiseWeekStartDay,
+    onToggleExpand: () => getRender()(),
     onSelectDate: async (nextDate, { monthChanged, patchedInPlace }) => {
       if (monthChanged) {
         await loadTabData('history');
@@ -391,6 +418,15 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           listEl.classList.remove('rb-panel-enter');
           void listEl.offsetWidth;
           listEl.classList.add('rb-panel-enter');
+        }
+        if (!calCtrl.isExpanded()) {
+          const sumWrap = mountedRootEl.querySelector('#pp-cal-summary-wrap');
+          if (sumWrap) {
+            const wk = calCtrl.getSelectedWeekRange(nextDate);
+            const allRows = state.calendarAllSummaryRows?.length ? state.calendarAllSummaryRows : state.calendarCheckRows || [];
+            const wkRows = allRows.filter((r) => r.check_date >= wk.weekStart && r.check_date <= wk.weekEnd);
+            sumWrap.innerHTML = buildCalSummarySectionHtml(wkRows, `${wk.label} 주간 합계`);
+          }
         }
       } else {
         getRender()();
@@ -432,7 +468,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         target_count: Math.max(1, Number(reqOverride.proposed_target_count || 1)),
         start_date: reqOverride.proposed_start_date || getTodayKstDateStr(),
         end_date: reqOverride.proposed_end_date || '',
-        requires_parent_confirm: false,
+        requires_parent_confirm: true,
       };
     }
     // User-requested defaults: bonus 500 won / 0 min, penalty 0 won / 0 min
@@ -450,7 +486,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       target_count: 1,
       start_date: getTodayKstDateStr(),
       end_date: '',
-      requires_parent_confirm: false,
+      requires_parent_confirm: true,
     };
   }
 
@@ -745,9 +781,13 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
             <div class="praise-pill-row">${renderRewardPills(r.proposed_bonus_amount, r.proposed_bonus_minutes, r.proposed_penalty_amount, r.proposed_penalty_minutes)}</div>
             <p class="helper-text">주기: ${escapeHtml(formatCycleLabel(r.proposed_cycle, r.proposed_target_count))} ${r.child_note ? `· 메모: "${escapeHtml(r.child_note)}"` : ''}</p>
             <div class="praise-inbox-actions">
-              <button type="button" class="btn praise-ico-btn is-solid is-round" data-action="pp-approve-item-req" data-id="${r.id}" title="승인" aria-label="승인"><span class="praise-ico-cap">${STATUS_ICONS.approved}</span></button>
-              <button type="button" class="btn btn-sm" data-action="pp-edit-approve-req" data-id="${r.id}">조건 수정 후 승인</button>
-              <button type="button" class="btn praise-ico-btn is-solid is-round" data-action="pp-open-reject" data-kind="item_request" data-id="${r.id}" title="반려" aria-label="반려"><span class="praise-ico-cap">${STATUS_ICONS.rejected}</span></button>
+              <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-approve-item-req" data-id="${r.id}">
+                <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span><span>승인</span>
+              </button>
+              <button type="button" class="btn btn-sm" data-action="pp-edit-approve-req" data-id="${r.id}">수정 후 승인</button>
+              <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="item_request" data-id="${r.id}">
+                <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.rejected}</span><span>반려</span>
+              </button>
             </div>
           </article>
         `);
@@ -759,7 +799,9 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       (e) => !settledChildIds.has(e.child_id)
     );
 
-    if (f === 'all' || f === 'money_settlement') {
+    // Show standalone settlement/time cards when explicitly filtered (or deep-linked via focusCardId), keeping '전체' focused on check & item approvals since the unified Settlement Hub sits right above
+    const hasSettleFocus = Boolean(state.focusCardId && (state.focusCardId.startsWith('settle-') || state.focusCardId.startsWith('reg-')));
+    if (f === 'money_settlement' || hasSettleFocus) {
       for (const s of inbox.money_settlements || []) {
         const isNeg = s.net_amount < 0;
         const pendingReg = Number(s.pending_regular_amount || 0);
@@ -769,7 +811,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         const hasChildTime =
           Number(s.unapplied_time_count || 0) > 0 || Number(s.requested_time_count || 0) > 0;
         const fid = `settle-${s.id}`;
-        const srcBadge = s.source_device === 'scheduler' ? '자동 정산 요청' : '금액 정산 요청';
+        const srcBadge = s.source_device === 'scheduler' ? '자동 정산 요청' : '정산 요청 도착';
         cards.push(`
           <article class="card praise-inbox-card ${state.focusCardId === fid ? 'focus-ring' : ''}" data-focus-id="${fid}">
             <div class="praise-req-top">
@@ -799,7 +841,9 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                 <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span>
                 <span>${totalPayout > 0 ? '토스 송금 · 정산하기' : '정산 완료하기'}</span>
               </button>
-              <button type="button" class="btn praise-ico-btn is-solid is-round" data-action="pp-open-reject" data-kind="settlement" data-id="${s.id}" title="반려" aria-label="반려"><span class="praise-ico-cap">${STATUS_ICONS.rejected}</span></button>
+              <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="settlement" data-id="${s.id}">
+                <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.rejected}</span><span>반려</span>
+              </button>
             </div>
           </article>
         `);
@@ -823,7 +867,8 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       }
     }
 
-    if (f === 'all' || f === 'time_request') {
+    const hasTimeFocus = Boolean(state.focusCardId && state.focusCardId.startsWith('time-'));
+    if (f === 'time_request' || hasTimeFocus) {
       for (const t of inbox.time_requests || []) {
         const fid = `time-${t.id}`;
         cards.push(`
@@ -836,15 +881,53 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
             <p class="helper-text tabular">적용 주차: <strong>${escapeHtml(t.target_week_start)}</strong> (+${t.total_bonus_minutes}분 / −${t.total_penalty_minutes}분)</p>
             <div class="praise-inbox-actions">
               <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-review-time" data-id="${t.id}" data-decision="approve" title="승인 · 시간 반영"><span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span><span>시간 반영</span></button>
-              <button type="button" class="btn praise-ico-btn is-solid is-round" data-action="pp-open-reject" data-kind="time_request" data-id="${t.id}" title="반려" aria-label="반려"><span class="praise-ico-cap">${STATUS_ICONS.rejected}</span></button>
+              <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="time_request" data-id="${t.id}">
+                <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.rejected}</span><span>반려</span>
+              </button>
             </div>
           </article>
         `);
       }
     }
 
-    if (f === 'all' || f === 'check_confirm') {
-      for (const ck of inbox.check_confirms || []) {
+    const checkConfirms = inbox.check_confirms || [];
+    let batchApproveBarHtml = '';
+    if ((f === 'all' || f === 'check_confirm') && checkConfirms.length > 0) {
+      const byChild = new Map();
+      for (const ck of checkConfirms) {
+        const cur = byChild.get(ck.child_id) || { id: ck.child_id, name: ck.child_name, count: 0 };
+        cur.count += 1;
+        byChild.set(ck.child_id, cur);
+      }
+      const childBatchBtns =
+        byChild.size > 1
+          ? Array.from(byChild.values())
+              .map(
+                (g) => `
+                  <button type="button" class="btn btn-xs praise-ok-btn" data-action="pp-batch-approve-checks" data-child-id="${g.id}" ${state.busy ? 'disabled' : ''}>
+                    ${escapeHtml(g.name)} ${g.count}건 승인
+                  </button>
+                `
+              )
+              .join('')
+          : '';
+      batchApproveBarHtml = `
+        <div class="card praise-batch-approve-bar">
+          <div class="praise-batch-approve-meta">
+            <strong>달성 · 벌금 확인 대기 <span class="tabular">${checkConfirms.length}건</span></strong>
+            <span class="helper-text" style="margin:0;">승인하면 아이의 미정산 금액·시간에 즉시 반영됩니다</span>
+          </div>
+          <div class="praise-batch-approve-btns">
+            ${childBatchBtns}
+            <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-batch-approve-checks" data-child-id="all" ${state.busy ? 'disabled' : ''}>
+              <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span>
+              <span>전체 ${checkConfirms.length}건 한 번에 승인</span>
+            </button>
+          </div>
+        </div>
+      `;
+
+      for (const ck of checkConfirms) {
         const fid = `check-${ck.id}`;
         cards.push(`
           <article class="card praise-inbox-card ${state.focusCardId === fid ? 'focus-ring' : ''}" data-focus-id="${fid}">
@@ -856,8 +939,12 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
             ${ck.item_description ? `<p class="helper-text" style="margin-top:-2px;">${escapeHtml(ck.item_description)}</p>` : ''}
             <div class="praise-pill-row">${renderRewardPills(ck.result === 'achieved' ? ck.snapshot_bonus_amount : 0, ck.result === 'achieved' ? ck.snapshot_bonus_minutes : 0, ck.result === 'missed' ? ck.snapshot_penalty_amount : 0, ck.result === 'missed' ? ck.snapshot_penalty_minutes : 0)}</div>
             <div class="praise-inbox-actions">
-              <button type="button" class="btn praise-ico-btn is-solid is-round" data-action="pp-review-check" data-id="${ck.id}" data-decision="approve" title="확인 승인" aria-label="확인 승인"><span class="praise-ico-cap">${STATUS_ICONS.approved}</span></button>
-              <button type="button" class="btn praise-ico-btn is-solid is-round" data-action="pp-open-reject" data-kind="check" data-id="${ck.id}" title="반려" aria-label="반려"><span class="praise-ico-cap">${STATUS_ICONS.rejected}</span></button>
+              <button type="button" class="btn btn-sm praise-ok-btn" data-action="pp-review-check" data-id="${ck.id}" data-decision="approve">
+                <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span><span>승인</span>
+              </button>
+              <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-reject" data-kind="check" data-id="${ck.id}">
+                <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.rejected}</span><span>반려</span>
+              </button>
             </div>
           </article>
         `);
@@ -865,35 +952,43 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     }
 
     const settleTotalCount = (inbox.money_settlements || []).length + uncoveredRegularEntries.length;
-    const totalCardCount =
-      (sum.item_requests || 0) + settleTotalCount + (sum.time_requests || 0) + (sum.check_confirms || 0);
+    const reviewItemCount = (sum.check_confirms || 0) + (sum.item_requests || 0);
     const filterChips = [
-      ['all', `전체 (${totalCardCount})`],
-      ['item_request', `항목 요청 (${sum.item_requests || 0})`],
-      ['money_settlement', `금액·용돈 정산 (${settleTotalCount})`],
-      ['time_request', `시간 적용 (${sum.time_requests || 0})`],
+      ['all', `확인·승인 (${reviewItemCount})`],
       ['check_confirm', `달성/벌금 확인 (${sum.check_confirms || 0})`],
+      ['item_request', `항목 요청 (${sum.item_requests || 0})`],
+      ['money_settlement', `정산 요청서 (${settleTotalCount})`],
+      ['time_request', `시간 요청서 (${sum.time_requests || 0})`],
     ];
 
-    const autoCfg = state.autoSettleSettings || inbox.auto_settle_settings || {
-      praise_auto_settle_enabled: true,
-      praise_auto_settle_day: 0,
-      praise_auto_settle_time_hhmm: '17:00',
-    };
-    const autoDayKo = WEEKDAY_KO[Number(autoCfg.praise_auto_settle_day ?? 0)] || '일';
+    const autoCfg = getConfiguredCycleSettings();
+    const startDayKo = WEEKDAY_KO[autoCfg.praise_week_start_day] || '월';
+    const endDayKo = WEEKDAY_KO[autoCfg.praise_cycle_end_day] || '일';
+    const openDayKo = WEEKDAY_KO[autoCfg.praise_settle_open_day] || '금';
+    const openTimeStr = autoCfg.praise_settle_open_time_hhmm || '17:00';
+    const autoTimeStr = autoCfg.praise_auto_settle_time_hhmm || '17:00';
     const autoScheduleLabel = autoCfg.praise_auto_settle_enabled
-      ? `자동 요청: 매주 ${autoDayKo} ${autoCfg.praise_auto_settle_time_hhmm || '17:00'}`
-      : '자동 요청: 꺼짐';
+      ? `${startDayKo}~${endDayKo} · 오픈 ${openDayKo} ${openTimeStr} · 자동 ${endDayKo} ${autoTimeStr}`
+      : `${startDayKo}~${endDayKo} · 오픈 ${openDayKo} ${openTimeStr} · 자동 꺼짐`;
+
+    const openSettleByChild = new Map();
+    for (const s of inbox.money_settlements || []) {
+      if (!openSettleByChild.has(s.child_id)) openSettleByChild.set(s.child_id, s);
+    }
+    const openTimeByChild = new Map();
+    for (const t of inbox.time_requests || []) {
+      if (!openTimeByChild.has(t.child_id)) openTimeByChild.set(t.child_id, t);
+    }
 
     const candidates = inbox.manual_settle_candidates || [];
     const manualSettleHtml = `
       <div class="card praise-manual-settle-card">
-        <div class="praise-req-top" style="margin-bottom:${candidates.length > 0 ? '8px' : '0'}; flex-wrap:wrap; gap:6px;">
+        <div class="praise-req-top" style="margin-bottom:${candidates.length > 0 ? '10px' : '0'}; flex-wrap:wrap; gap:6px;">
           <div style="display:flex; flex-direction:column; gap:2px;">
-            <strong style="font-size:13.5px;">정산하기 (용돈 · 칭찬/벌칙 시간 통합)</strong>
-            <span class="helper-text" style="margin:0;">토스 송금(유스카드·아이통장)과 미디어 시간 가감을 한 번에 처리</span>
+            <strong style="font-size:14px;">통합 정산 허브 (토스 용돈 · 미디어 시간)</strong>
+            <span class="helper-text" style="margin:0;">자녀 요청이나 수시 미정산 항목을 선택해 토스 송금과 시간 가감을 한 번에 처리</span>
           </div>
-          <button type="button" class="btn btn-xs btn-ghost praise-auto-pill-btn" data-action="pp-open-auto-settle" title="주간 자동 정산 요청 시각 설정">
+          <button type="button" class="btn btn-xs btn-ghost praise-auto-pill-btn" data-action="pp-open-auto-settle" title="주간 정산 주기 및 오픈·자동요청 시각 설정">
             ${ICONS.clock}<span>${escapeHtml(autoScheduleLabel)}</span>
           </button>
         </div>
@@ -902,8 +997,13 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
             ? `<div class="praise-stack" style="gap:8px;">
                 ${candidates
                   .map((c) => {
+                    const openS = openSettleByChild.get(c.child_id) || null;
+                    const openT = openTimeByChild.get(c.child_id) || null;
+                    const hasReqArrived = Boolean(
+                      c.requested_settlement_count > 0 || c.requested_time_count > 0 || openS || openT
+                    );
                     const parts = [];
-                    if (c.pending_check_count > 0) parts.push(`승인대기 ${c.pending_check_count}건`);
+                    if (c.pending_check_count > 0) parts.push(`미확인 ${c.pending_check_count}건`);
                     const praiseAmtTotal =
                       Number(c.unsettled_net_amount || 0) +
                       Number(c.requested_settlement_net || 0) +
@@ -934,17 +1034,25 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                         ? `총 ${totalAmt.toLocaleString('ko-KR')}원`
                         : `총 ${formatWonSigned(totalAmt)}`;
                     return `
-                      <div class="praise-manual-settle-row">
+                      <div class="praise-manual-settle-row ${hasReqArrived ? 'has-request' : ''}">
                         <div class="praise-manual-settle-meta">
-                          <strong style="font-size:13px;">${escapeHtml(c.child_name)}</strong>
+                          <strong style="font-size:13.5px;">${escapeHtml(c.child_name)}</strong>
+                          ${hasReqArrived ? `<span class="praise-pill is-req-arrived">요청 도착</span>` : ''}
                           ${parts.length > 0 ? `<span class="helper-text tabular" style="margin:0;">${escapeHtml(parts.join(' · '))}</span>` : ''}
                           ${hasMoney ? `<span class="praise-pill ${totalAmt < 0 ? 'is-danger' : 'is-ok'} tabular">${escapeHtml(totalLabel)}</span>` : ''}
                           ${hasTime ? `<span class="praise-pill ${totalTimeMin < 0 ? 'is-danger' : 'is-accent'} tabular">시간 ${escapeHtml(formatMinSigned(totalTimeMin))}</span>` : ''}
                         </div>
                         <div class="praise-settle-group" role="group" aria-label="${escapeHtml(c.child_name)} 정산">
+                          ${
+                            openS
+                              ? `<button type="button" class="btn btn-xs praise-danger-btn" data-action="pp-open-reject" data-kind="settlement" data-id="${openS.id}" title="정산 요청 반려">반려</button>`
+                              : openT
+                                ? `<button type="button" class="btn btn-xs praise-danger-btn" data-action="pp-open-reject" data-kind="time_request" data-id="${openT.id}" title="시간 요청 반려">반려</button>`
+                                : ''
+                          }
                           <button type="button" class="btn btn-sm praise-settle-seg is-complete" data-action="pp-open-settle-modal" data-mode="manual" data-child-id="${c.child_id}" title="토스 송금 및 용돈·시간 통합 정산 팝업을 엽니다" ${state.busy ? 'disabled' : ''}>
                             <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span>
-                            <span>정산하기</span>
+                            <span>${totalAmt > 0 ? '토스 송금 · 정산하기' : '정산하기'}</span>
                           </button>
                         </div>
                       </div>
@@ -952,7 +1060,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                   })
                   .join('')}
               </div>`
-            : `<p class="helper-text" style="margin:6px 0 0;">현재 미정산 금액·시간이 없습니다. 미정산 항목이 남으면 매주 ${autoDayKo}요일 ${escapeHtml(autoCfg.praise_auto_settle_time_hhmm || '17:00')}에 자동으로 정산 요청됩니다.</p>`
+            : `<p class="helper-text" style="margin:6px 0 0;">현재 미정산 금액·시간이 없습니다. 승인된 미정산 항목이 남으면 매주 ${endDayKo}요일 ${escapeHtml(autoTimeStr)}에 자동으로 정산 요청됩니다.</p>`
         }
       </div>
     `;
@@ -1031,12 +1139,6 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       <div class="praise-stack">
         ${topTabsHtml}
         ${manualSettleHtml}
-        <div class="records-kpi-grid praise-kpi-4">
-          <div class="records-kpi-card"><div class="records-kpi-label">전체 대기</div><div class="records-kpi-val tabular">${totalCardCount}건</div></div>
-          <div class="records-kpi-card"><div class="records-kpi-label">항목 요청</div><div class="records-kpi-val tabular">${sum.item_requests || 0}건</div></div>
-          <div class="records-kpi-card"><div class="records-kpi-label">정산 · 시간</div><div class="records-kpi-val tabular">${settleTotalCount + (sum.time_requests || 0)}건</div></div>
-          <div class="records-kpi-card"><div class="records-kpi-label">달성/벌금 확인</div><div class="records-kpi-val tabular">${sum.check_confirms || 0}건</div></div>
-        </div>
         <div class="praise-chip-scroll">
           ${filterChips
             .map(
@@ -1045,9 +1147,10 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
             )
             .join('')}
         </div>
+        ${batchApproveBarHtml}
         ${
           cards.length === 0
-            ? `<div class="card" style="text-align:center; padding:26px;"><p class="helper-text">${f === 'all' ? '현재 승인 대기 중인 요청이 없습니다.' : '선택한 분류에 해당하는 대기 요청이 없습니다.'}</p></div>`
+            ? `<div class="card" style="text-align:center; padding:22px;"><p class="helper-text">${f === 'all' ? '현재 확인 대기 중인 달성 체크나 항목 요청이 없습니다.' : '선택한 분류에 해당하는 대기 요청이 없습니다.'}</p></div>`
             : `<div class="praise-inbox-grid">${cards.join('')}</div>`
         }
         ${recentSettledHtml}
@@ -1121,7 +1224,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                               <td><div class="praise-pill-row" style="margin:0;">${renderRewardPills(it.bonus_amount, it.bonus_minutes, it.penalty_amount, it.penalty_minutes)}</div></td>
                               <td class="nowrap">${escapeHtml(formatCycleLabel(it.cycle, it.target_count))}</td>
                               <td class="tabular muted nowrap">${escapeHtml(it.start_date)} ~ ${escapeHtml(it.end_date || '상시')}</td>
-                              <td class="nowrap muted">${it.requires_parent_confirm ? '개별 승인' : '정산 시 묶음'}</td>
+                              <td class="nowrap muted">부모 승인 필요</td>
                               <td class="nowrap" style="text-align:right;">
                                 <button type="button" class="btn btn-sm" data-action="pp-edit-item" data-id="${it.id}">수정</button>
                                 ${
@@ -1266,9 +1369,8 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
     `;
   }
 
-  function renderHistory() {
-    const children = getChildren();
-    const modeTabsHtml = `
+  function buildCalModeTabsHtml() {
+    return `
       <div class="praise-sum-mode-bar">
         <div class="seg-switch" role="group" aria-label="조회·이력 보기 방식">
           <button type="button" class="seg-switch-btn ${state.historyViewMode === 'calendar' ? 'active' : ''}" data-action="pp-hist-mode" data-val="calendar">${ICONS.calendar}<span>주간·월간 달력</span></button>
@@ -1277,7 +1379,11 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         </div>
       </div>
     `;
-    const calChildSelectHtml = `
+  }
+
+  function buildCalChildSelectHtml() {
+    const children = getChildren();
+    return `
       <select class="input praise-compact-select" data-pp-hist="child" aria-label="자녀 필터">
         <option value="all" ${state.historyChildFilter === 'all' ? 'selected' : ''}>전체 자녀</option>
         ${children
@@ -1288,6 +1394,18 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           .join('')}
       </select>
     `;
+  }
+
+  function buildCalSummarySectionHtml(rows, periodLabel) {
+    return renderHistoryChildSummary(rows, periodLabel, {
+      headerRightHtml: buildCalChildSelectHtml(),
+      footerHtml: buildCalModeTabsHtml(),
+    });
+  }
+
+  function renderHistory() {
+    const children = getChildren();
+    const modeTabsHtml = buildCalModeTabsHtml();
 
     if (state.historyViewMode === 'audit') {
       const selDate = calCtrl.getSelectedDate();
@@ -1306,12 +1424,24 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
 
     if (state.historyViewMode === 'calendar') {
       const selDate = calCtrl.getSelectedDate();
-      const monthKey = selDate.slice(0, 7);
-      const [mY, mM] = monthKey.split('-');
-      const monthRows = (state.calendarAllSummaryRows?.length ? state.calendarAllSummaryRows : state.calendarCheckRows || []).filter((r) => String(r.check_date || '').startsWith(monthKey));
+      const allRows = state.calendarAllSummaryRows?.length ? state.calendarAllSummaryRows : state.calendarCheckRows || [];
+      let summaryRows;
+      let summaryLabel;
+      if (calCtrl.isExpanded()) {
+        const monthKey = selDate.slice(0, 7);
+        const [mY, mM] = monthKey.split('-');
+        summaryRows = allRows.filter((r) => String(r.check_date || '').startsWith(monthKey));
+        summaryLabel = `${mY}년 ${Number(mM)}월 전체`;
+      } else {
+        const wk = calCtrl.getSelectedWeekRange(selDate);
+        summaryRows = allRows.filter((r) => r.check_date >= wk.weekStart && r.check_date <= wk.weekEnd);
+        summaryLabel = `${wk.label} 주간 합계`;
+      }
       return `
         <div class="praise-stack">
-          ${renderHistoryChildSummary(monthRows, `${mY}년 ${Number(mM)}월 전체`, { headerRightHtml: calChildSelectHtml, footerHtml: modeTabsHtml })}
+          <div id="pp-cal-summary-wrap">
+            ${buildCalSummarySectionHtml(summaryRows, summaryLabel)}
+          </div>
           ${calCtrl.render()}
           <section class="card records-card">
             <div class="records-card-head">
@@ -1478,7 +1608,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           </div>
           ${
             rules.length === 0
-              ? `<p class="helper-text">설정된 정기 용돈 규칙이 없습니다. 규칙을 추가하면 지정 요일·시각에 미승인 기록 자동 승인 및 정산 요청까지 자동 생성되어 부모가 송금 후 정산 처리할 수 있습니다.</p>`
+              ? `<p class="helper-text">설정된 정기 용돈 규칙이 없습니다. 규칙을 추가하면 지정 요일·시각에 미지급 정기 용돈 원장이 자동 생성되어 주간 정산 시 칭찬 용돈과 함께 송금·정산할 수 있습니다.</p>`
               : `<div class="praise-rule-grid">
                   ${rules
                     .map(
@@ -1560,54 +1690,85 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
               <button type="button" class="btn btn-sm praise-danger-btn" data-action="pp-open-entry" data-type="expense">${ICONS.minus}<span>지출 기록</span></button>
             </div>
           </div>
-          <div class="praise-table-scroll">
-            <table class="data-table praise-ledger-table">
-              <thead>
-                <tr>
-                  <th class="nowrap">일자</th>
-                  <th class="nowrap">자녀</th>
-                  <th class="nowrap">정산</th>
-                  <th class="nowrap" style="text-align:right;">금액</th>
-                  <th class="nowrap">내용</th>
-                  <th class="nowrap">구분 / 출처</th>
-                </tr>
-              </thead>
-              <tbody>
+          ${(() => {
+            const renderEntryStatus = (e) =>
+              e.settlement_status === 'settled'
+                ? e.linked_settlement_id
+                  ? `<span class="praise-ledger-status-cell"><span class="praise-pill is-ok">완료</span><button type="button" class="praise-inline-del" data-action="pp-undo-settle" data-id="${e.linked_settlement_id}" ${state.busy ? 'disabled' : ''}>취소</button></span>`
+                  : e.entry_type === 'regular'
+                    ? `<span class="praise-ledger-status-cell"><span class="praise-pill is-ok">완료</span><button type="button" class="praise-inline-del" data-action="pp-unsettle-entry" data-id="${e.id}" ${state.busy ? 'disabled' : ''}>취소</button></span>`
+                    : `<span class="praise-pill is-ok">완료</span>`
+                : `<button type="button" class="btn btn-sm praise-warn-btn" data-action="pp-open-settle-modal" data-mode="regular_entry" data-id="${e.id}">미지급 · 송금</button>`;
+            return `
+              <div class="records-table-desktop praise-table-scroll">
+                <table class="data-table praise-ledger-table">
+                  <thead>
+                    <tr>
+                      <th class="nowrap">일자</th>
+                      <th class="nowrap">자녀</th>
+                      <th class="nowrap">정산</th>
+                      <th class="nowrap" style="text-align:right;">금액</th>
+                      <th class="nowrap">내용</th>
+                      <th class="nowrap">구분 / 출처</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${
+                      entries.length === 0
+                        ? `<tr><td colspan="6" style="text-align:center; padding:24px 16px;" class="helper-text">해당 월의 용돈·지출 내역이 없습니다.</td></tr>`
+                        : entries
+                            .map(
+                              (e) => `
+                                <tr>
+                                  <td class="tabular nowrap">${escapeHtml(formatShortDateNoWeekday(e.entry_date))}</td>
+                                  <td class="nowrap"><strong>${escapeHtml(e.child_name)}</strong></td>
+                                  <td class="nowrap">${renderEntryStatus(e)}</td>
+                                  <td class="tabular nowrap ${e.amount < 0 ? 'praise-neg' : 'praise-pos'}" style="text-align:right; font-weight:800;">${escapeHtml(formatWonSigned(e.amount))}</td>
+                                  <td class="nowrap">${escapeHtml(e.title)}</td>
+                                  <td class="nowrap">
+                                    <span class="praise-pill is-muted">${escapeHtml(ENTRY_TYPE_LABELS[e.entry_type] || e.entry_type)}</span>
+                                    <span class="helper-text" style="margin-left:4px;">${escapeHtml(e.source_person || '')}</span>
+                                  </td>
+                                </tr>
+                              `
+                            )
+                            .join('')
+                    }
+                  </tbody>
+                </table>
+              </div>
+              <div class="records-table-mobile">
                 ${
                   entries.length === 0
-                    ? `<tr><td colspan="6" style="text-align:center; padding:24px 16px;" class="helper-text">해당 월의 용돈·지출 내역이 없습니다.</td></tr>`
+                    ? `<p class="helper-text" style="text-align:center; padding:18px;">해당 월의 용돈·지출 내역이 없습니다.</p>`
                     : entries
                         .map(
                           (e) => `
-                            <tr>
-                              <td class="tabular nowrap">${escapeHtml(formatShortDateNoWeekday(e.entry_date))}</td>
-                              <td class="nowrap"><strong>${escapeHtml(e.child_name)}</strong></td>
-                              <td class="nowrap">
-                                ${
-                                  e.settlement_status === 'settled'
-                                    ? e.linked_settlement_id
-                                      ? `<span class="praise-ledger-status-cell"><span class="praise-pill is-ok">완료</span><button type="button" class="praise-inline-del" data-action="pp-undo-settle" data-id="${e.linked_settlement_id}" ${state.busy ? 'disabled' : ''}>취소</button></span>`
-                                      : e.entry_type === 'regular'
-                                        ? `<span class="praise-ledger-status-cell"><span class="praise-pill is-ok">완료</span><button type="button" class="praise-inline-del" data-action="pp-unsettle-entry" data-id="${e.id}" ${state.busy ? 'disabled' : ''}>취소</button></span>`
-                                        : `<span class="praise-pill is-ok">완료</span>`
-                                    : `<button type="button" class="btn btn-sm praise-warn-btn" data-action="pp-open-settle-modal" data-mode="regular_entry" data-id="${e.id}">미지급 · 송금</button>`
-                                }
-                              </td>
-                              <td class="tabular nowrap ${e.amount < 0 ? 'praise-neg' : 'praise-pos'}" style="text-align:right; font-weight:800;">${escapeHtml(formatWonSigned(e.amount))}</td>
-                              <td class="nowrap">${escapeHtml(e.title)}</td>
-                              <td class="nowrap">
-                                <span class="praise-pill is-muted">${escapeHtml(ENTRY_TYPE_LABELS[e.entry_type] || e.entry_type)}</span>
-                                <span class="helper-text" style="margin-left:4px;">${escapeHtml(e.source_person || '')}</span>
-                              </td>
-                            </tr>
+                            <div class="praise-mobile-card">
+                              <div class="praise-req-top" style="gap:8px;">
+                                <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+                                  <span class="praise-target-pill">${escapeHtml(e.child_name)}</span>
+                                  <strong class="praise-ellipsis">${escapeHtml(e.title)}</strong>
+                                </div>
+                                <strong class="tabular nowrap ${e.amount < 0 ? 'praise-neg' : 'praise-pos'}" style="font-weight:800;">${escapeHtml(formatWonSigned(e.amount))}</strong>
+                              </div>
+                              <div class="praise-req-top" style="margin-top:6px; gap:8px;">
+                                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                  <span class="helper-text tabular" style="margin:0;">${escapeHtml(formatShortDateNoWeekday(e.entry_date))}</span>
+                                  <span class="praise-pill is-muted">${escapeHtml(ENTRY_TYPE_LABELS[e.entry_type] || e.entry_type)}</span>
+                                  ${e.source_person ? `<span class="helper-text" style="margin:0;">${escapeHtml(e.source_person)}</span>` : ''}
+                                </div>
+                                <div style="flex-shrink:0;">${renderEntryStatus(e)}</div>
+                              </div>
+                            </div>
                           `
                         )
                         .join('')
                 }
-              </tbody>
-            </table>
-          </div>
-          <p class="helper-text records-card-foot">※ 열 순서: 일자(요일 제외) · 자녀 · 정산 · 금액 · 내용 · 구분/출처 (모바일에서 좌우 스크롤 가능)</p>
+              </div>
+            `;
+          })()}
+          <p class="helper-text records-card-foot praise-desktop-only">※ 열 순서: 일자(요일 제외) · 자녀 · 정산 · 금액 · 내용 · 구분/출처</p>
         </div>
       </div>
     `;
@@ -1632,7 +1793,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           </div>
         </div>
         <div class="card records-card">
-          <div class="praise-table-scroll">
+          <div class="records-table-desktop praise-table-scroll">
             <table class="data-table">
               <thead>
                 <tr>
@@ -1666,6 +1827,30 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                 }
               </tbody>
             </table>
+          </div>
+          <div class="records-table-mobile">
+            ${
+              state.auditLogs.length === 0
+                ? `<p class="helper-text" style="text-align:center; padding:18px;">변경 이력이 없습니다.</p>`
+                : state.auditLogs
+                    .map(
+                      (l) => `
+                        <div class="praise-mobile-card">
+                          <div class="praise-req-top" style="gap:6px;">
+                            <strong>${escapeHtml(ENTITY_LABELS[l.entity_type] || l.entity_type)} · ${escapeHtml(ACTION_LABELS[l.action] || l.action)}</strong>
+                            <span class="praise-pill is-muted">${escapeHtml(SOURCE_LABELS[l.source] || l.source)}</span>
+                          </div>
+                          <div class="praise-req-top helper-text" style="margin-top:3px; gap:6px; flex-wrap:wrap;">
+                            <span class="tabular">${escapeHtml(formatKstDateTime(l.created_at))}</span>
+                            <span>${escapeHtml(l.requested_by_name || '-')} → <strong>${escapeHtml(l.actor_name || '-')}</strong></span>
+                          </div>
+                          <div class="praise-diff-wrap" style="margin-top:6px;">${renderAuditSummary(l, { children })}</div>
+                          ${l.reason ? `<div class="helper-text" style="margin-top:4px;">사유: ${escapeHtml(l.reason)}</div>` : ''}
+                        </div>
+                      `
+                    )
+                    .join('')
+            }
           </div>
         </div>
       </div>
@@ -1778,10 +1963,14 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                 <input id="pp-item-desc" class="input" value="${escapeHtml(d.description)}" data-pp-item="description" />
               </div>
 
-              <label class="praise-toggle-row">
-                <input type="checkbox" ${d.requires_parent_confirm ? 'checked' : ''} data-pp-item="requires_parent_confirm" />
-                <span>체크할 때마다 부모 개별 승인 받기 (해제 시 정산·시간 요청에서 묶음 확인)</span>
-              </label>
+              ${(() => {
+                const cyc = getConfiguredCycleSettings();
+                const openKo = WEEKDAY_KO[cyc.praise_settle_open_day] || '금';
+                const endKo = WEEKDAY_KO[cyc.praise_cycle_end_day] || '일';
+                return `<p class="helper-text" style="margin:2px 0 0;">
+                  ※ 자녀가 직접 체크한 항목은 모두 <strong>부모 승인 대기</strong>로 등록되며, 승인 후 ${openKo}요일 ${escapeHtml(cyc.praise_settle_open_time_hhmm)}~${endKo}요일 정산 요청에 반영됩니다. (부모 직접 체크는 즉시 승인)
+                </p>`;
+              })()}
             </div>
             <div class="modal-foot">
               <button type="button" class="btn" data-action="pp-close-modal">취소</button>
@@ -2114,7 +2303,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
 
       return `
         <div class="modal-backdrop" data-action="pp-close-modal-bg">
-          <div class="modal praise-modal-lg">
+          <div class="modal praise-modal-lg praise-settle-modal">
             <div class="modal-head">
               <h3 class="modal-title">${escapeHtml(d.childName)} 정산 · 토스 송금</h3>
               <button type="button" class="btn btn-sm" data-action="pp-close-modal">닫기</button>
@@ -2309,20 +2498,13 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                                       <div style="display:flex; gap:6px; flex-wrap:wrap;">
                                         <button type="button" class="btn btn-xs" data-action="pp-copy-account" data-val="${escapeHtml(`${selectedAcc.bank_name} ${selectedAcc.account_number}`)}">계좌 복사</button>
                                         <button type="button" class="btn btn-xs" data-action="pp-copy-amount" data-val="${totalPayout}">금액 복사</button>
+                                        <button type="button" class="btn btn-xs" data-action="pp-toggle-qr">${d.showQr ? 'QR 숨기기' : 'PC용 QR 보기'}</button>
                                       </div>
-                                    </div>
-                                    <div class="praise-toss-launch-row">
-                                      <a href="${escapeHtml(tossUrl)}" class="btn praise-toss-btn" data-action="pp-launch-toss">
-                                        <span>토스 앱으로 ${totalPayout.toLocaleString('ko-KR')}원 송금하기</span>
-                                      </a>
-                                      <button type="button" class="btn btn-sm" data-action="pp-toggle-qr">
-                                        ${d.showQr ? 'QR 숨기기' : 'PC용 QR 보기'}
-                                      </button>
                                     </div>
                                     ${
                                       d.tossOpened
-                                        ? `<p class="helper-text" style="margin:6px 0 0; color:var(--ok); font-weight:600;">토스 앱 송금 화면을 열었습니다. 송금을 마친 뒤 아래 [송금 완료 · 정산 확정]을 눌러 주세요.</p>`
-                                        : `<p class="helper-text" style="margin:6px 0 0;">모바일에서는 버튼을 누르면 토스 송금 화면(은행·계좌·금액 자동 입력)이 열립니다. 최종 송금 후 돌아와 정산 확정을 눌러 주세요.</p>`
+                                        ? `<p class="helper-text" style="margin:6px 0 0; color:var(--ok); font-weight:600;">토스 앱 송금 화면을 열었습니다. 송금을 마친 뒤 하단 [2. 송금 완료 · 정산 확정]을 눌러 주세요.</p>`
+                                        : `<p class="helper-text" style="margin:6px 0 0;">하단 [1. 토스 송금]을 누르면 은행·계좌·금액이 자동 입력된 토스 화면이 열리며, 송금 후 [2. 정산 확정]을 눌러 마감합니다.</p>`
                                     }
                                     ${
                                       qrSvg
@@ -2340,12 +2522,35 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                   : ''
               }
             </div>
-            <div class="modal-foot">
+            <div class="modal-foot praise-settle-sticky-foot">
               <button type="button" class="btn" data-action="pp-close-modal">취소</button>
-              <button type="button" class="btn praise-ok-btn" data-action="pp-confirm-settle-modal" ${state.busy || !hasAnySelection ? 'disabled' : ''}>
-                <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span>
-                <span>${!hasAnySelection ? '항목을 선택해 주세요' : isPartial ? (d.tossOpened ? '선택 항목 송금 완료 · 정산 확정' : '선택 항목 일부 정산 확정') : hasTransfer && d.tossOpened ? '송금 완료 · 정산 확정' : '정산 완료 확정'}</span>
-              </button>
+              <div class="praise-settle-foot-actions">
+                ${
+                  hasTransfer && selectedAcc && tossUrl && hasAnySelection
+                    ? `<a href="${escapeHtml(tossUrl)}" class="btn praise-toss-btn" data-action="pp-launch-toss">
+                         <span>1. 토스 ${totalPayout.toLocaleString('ko-KR')}원 송금</span>
+                       </a>`
+                    : ''
+                }
+                <button type="button" class="btn praise-ok-btn" data-action="pp-confirm-settle-modal" ${state.busy || !hasAnySelection ? 'disabled' : ''}>
+                  <span class="status-ico-only is-xs" aria-hidden="true">${STATUS_ICONS.approved}</span>
+                  <span>${
+                    !hasAnySelection
+                      ? '항목을 선택해 주세요'
+                      : isPartial
+                        ? d.tossOpened
+                          ? '2. 선택 항목 송금 완료 · 정산 확정'
+                          : hasTransfer && selectedAcc
+                            ? '2. 선택 항목 일부 정산 확정'
+                            : '선택 항목 일부 정산 확정'
+                        : hasTransfer && d.tossOpened
+                          ? '2. 송금 완료 · 정산 확정'
+                          : hasTransfer && selectedAcc
+                            ? '2. 정산 완료 확정'
+                            : '정산 완료 확정'
+                  }</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -2428,33 +2633,92 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
 
     if (state.modal.type === 'auto_settle_modal' && state.autoSettleDraft) {
       const cfg = state.autoSettleDraft;
+      const endDay = Number.isInteger(Number(cfg.praise_cycle_end_day))
+        ? ((Number(cfg.praise_cycle_end_day) % 7) + 7) % 7
+        : Number.isInteger(Number(cfg.praise_auto_settle_day))
+          ? ((Number(cfg.praise_auto_settle_day) % 7) + 7) % 7
+          : 0;
+      const startDay = (endDay + 1) % 7;
+      const openDay = Number.isInteger(Number(cfg.praise_settle_open_day))
+        ? ((Number(cfg.praise_settle_open_day) % 7) + 7) % 7
+        : (endDay + 5) % 7;
+      const rotatedOrder = Array.from({ length: 7 }, (_, i) => (startDay + i) % 7);
+      const rotatedCols = getRotatedDowShort(startDay).join(' · ');
+      const openTime = cfg.praise_settle_open_time_hhmm || '17:00';
+      const autoTime = cfg.praise_auto_settle_time_hhmm || '17:00';
       return `
         <div class="modal-backdrop" data-action="pp-close-modal-bg">
-          <div class="modal">
+          <div class="modal praise-modal-lg">
             <div class="modal-head">
-              <h3 class="modal-title">주간 자동 정산 요청 시각 설정</h3>
+              <h3 class="modal-title">칭찬 · 용돈 주간 정산 주기 설정</h3>
               <button type="button" class="btn btn-sm" data-action="pp-close-modal">닫기</button>
             </div>
-            <div class="modal-body praise-stack">
-              <label class="praise-toggle-row">
-                <input type="checkbox" ${cfg.praise_auto_settle_enabled ? 'checked' : ''} data-pp-autosettle="enabled" />
-                <span>지정 시각까지 미정산 항목이 남으면 자동으로 정산 요청 생성</span>
-              </label>
+            <div class="modal-body praise-stack" style="gap:14px;">
               <div class="praise-field">
-                <label class="praise-label">요일 선택</label>
+                <label class="praise-label">1. 주간 마감 요일 (마지막 날 · 7일 모두 선택 가능)</label>
                 <div class="chip-row">
                   ${WEEKDAY_KO.map(
                     (lbl, idx) => `
-                      <button type="button" class="chip ${Number(cfg.praise_auto_settle_day) === idx ? 'active' : ''}" data-action="pp-autosettle-day" data-val="${idx}" ${cfg.praise_auto_settle_enabled ? '' : 'disabled'}>
-                        ${lbl}${idx === 0 ? ' (기본)' : ''}
+                      <button type="button" class="chip ${endDay === idx ? 'active' : ''}" data-action="pp-autosettle-end-day" data-val="${idx}">
+                        ${lbl}요일 마감${idx === 0 ? ' (기본)' : ''}
                       </button>
                     `
                   ).join('')}
                 </div>
+                <div class="praise-cycle-preview-box">
+                  <div class="praise-cycle-preview-main">
+                    <span>칭찬 주간 주기: <strong>${WEEKDAY_KO[startDay]}요일 ~ ${WEEKDAY_KO[endDay]}요일</strong></span>
+                    <span class="helper-text tabular" style="margin:0;">달력 열: ${escapeHtml(rotatedCols)}</span>
+                  </div>
+                  <p class="helper-text" style="margin:4px 0 0;">
+                    주간 목표(주 N회)·칭찬 달력·주간 합계가 이 주기에 맞춰 회전하며, 게임/미디어 타이머(월~일)는 주말 플레이 시간이 쪼개지지 않도록 분리 유지됩니다.
+                  </p>
+                </div>
               </div>
+
               <div class="praise-field">
-                <label class="praise-label">시각 (KST)</label>
-                <div class="chip-row" style="margin-bottom:6px;">
+                <label class="praise-label">2. 자녀 정산 요청 오픈 시각</label>
+                <div class="chip-row" style="margin-bottom:8px;">
+                  ${rotatedOrder
+                    .map(
+                      (dIdx) => `
+                        <button type="button" class="chip ${openDay === dIdx ? 'active' : ''}" data-action="pp-autosettle-open-day" data-val="${dIdx}">
+                          ${WEEKDAY_KO[dIdx]}요일${dIdx === endDay ? ' (마감일)' : ''}
+                        </button>
+                      `
+                    )
+                    .join('')}
+                </div>
+                <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:8px;">
+                  ${[
+                    ['15:00', '오후 3시'],
+                    ['17:00', '오후 5시 (기본)'],
+                    ['18:00', '오후 6시'],
+                    ['09:00', '오전 9시'],
+                  ]
+                    .map(
+                      ([t, lbl]) => `
+                        <button type="button" class="chip ${openTime === t ? 'active' : ''}" data-action="pp-autosettle-open-time" data-val="${t}">
+                          ${lbl}
+                        </button>
+                      `
+                    )
+                    .join('')}
+                  <input type="time" class="input tabular" style="max-width:142px;" value="${escapeHtml(openTime)}" data-pp-autosettle="open_time" aria-label="정산 요청 오픈 시각" />
+                </div>
+                <label class="praise-toggle-row">
+                  <input type="checkbox" ${cfg.praise_settle_holiday_early_open !== false ? 'checked' : ''} data-pp-autosettle="holiday_early" />
+                  <span>등록된 휴일·방학 날에는 오픈 요일 전이라도 당일 조기 정산 요청 허용</span>
+                </label>
+              </div>
+
+              <div class="praise-field">
+                <label class="praise-label">3. 주간 자동 정산 요청 시각 설정 (${WEEKDAY_KO[endDay]}요일 마감일 미요청 시)</label>
+                <label class="praise-toggle-row" style="margin-bottom:8px;">
+                  <input type="checkbox" ${cfg.praise_auto_settle_enabled ? 'checked' : ''} data-pp-autosettle="enabled" />
+                  <span>마감일(${WEEKDAY_KO[endDay]}요일) 지정 시각까지 요청하지 않은 승인 완료 항목을 자동으로 정산 요청</span>
+                </label>
+                <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
                   ${[
                     ['17:00', '오후 5시 (기본)'],
                     ['18:00', '오후 6시'],
@@ -2463,20 +2727,22 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                   ]
                     .map(
                       ([t, lbl]) => `
-                        <button type="button" class="chip ${cfg.praise_auto_settle_time_hhmm === t ? 'active' : ''}" data-action="pp-autosettle-time" data-val="${t}" ${cfg.praise_auto_settle_enabled ? '' : 'disabled'}>
+                        <button type="button" class="chip ${autoTime === t ? 'active' : ''}" data-action="pp-autosettle-time" data-val="${t}" ${cfg.praise_auto_settle_enabled ? '' : 'disabled'}>
                           ${lbl}
                         </button>
                       `
                     )
                     .join('')}
+                  <input type="time" class="input tabular" style="max-width:142px;" value="${escapeHtml(autoTime)}" data-pp-autosettle="time" aria-label="자동 정산 요청 시각" ${cfg.praise_auto_settle_enabled ? '' : 'disabled'} />
                 </div>
-                <input type="time" class="input tabular" style="max-width:150px;" value="${escapeHtml(cfg.praise_auto_settle_time_hhmm)}" data-pp-autosettle="time" ${cfg.praise_auto_settle_enabled ? '' : 'disabled'} />
+                <p class="helper-text" style="margin:6px 0 0;">
+                  부모가 아직 확인하지 않은 승인 대기 항목은 강제 승인되지 않고 다음 정산으로 안전하게 남으며, 시간 보너스·벌칙은 다음 게임 주간 반영으로 자동 요청됩니다.
+                </p>
               </div>
-              <p class="helper-text" style="margin:0;">이미 정산 완료한 주에는 중복 요청되지 않으며, 남은 미정산 용돈과 칭찬·벌칙 시간만 자동으로 정산 요청을 올려 알려드립니다.</p>
             </div>
             <div class="modal-foot">
               <button type="button" class="btn" data-action="pp-close-modal">취소</button>
-              <button type="button" class="btn btn-primary" data-action="pp-save-auto-settle" ${state.busy ? 'disabled' : ''}>저장</button>
+              <button type="button" class="btn btn-primary" data-action="pp-save-auto-settle" ${state.busy ? 'disabled' : ''}>주기 · 시각 저장</button>
             </div>
           </div>
         </div>
@@ -2591,6 +2857,11 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       if (autoField === 'enabled') {
         state.autoSettleDraft.praise_auto_settle_enabled = Boolean(e.target.checked);
         getRender()();
+      } else if (autoField === 'holiday_early') {
+        state.autoSettleDraft.praise_settle_holiday_early_open = Boolean(e.target.checked);
+        getRender()();
+      } else if (autoField === 'open_time') {
+        state.autoSettleDraft.praise_settle_open_time_hhmm = e.target.value;
       } else if (autoField === 'time') {
         state.autoSettleDraft.praise_auto_settle_time_hhmm = e.target.value;
       }
@@ -3309,22 +3580,42 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       return true;
     }
     if (act === 'pp-open-auto-settle') {
-      const cur = state.autoSettleSettings || state.inbox?.auto_settle_settings || {
-        praise_auto_settle_enabled: true,
-        praise_auto_settle_day: 0,
-        praise_auto_settle_time_hhmm: '17:00',
-      };
+      const cur = getConfiguredCycleSettings();
       state.autoSettleDraft = {
+        praise_cycle_end_day: cur.praise_cycle_end_day,
+        praise_settle_open_day: cur.praise_settle_open_day,
+        praise_settle_open_time_hhmm: cur.praise_settle_open_time_hhmm || '17:00',
+        praise_settle_holiday_early_open: cur.praise_settle_holiday_early_open !== false,
         praise_auto_settle_enabled: cur.praise_auto_settle_enabled !== false,
-        praise_auto_settle_day: Number.isInteger(Number(cur.praise_auto_settle_day)) ? Number(cur.praise_auto_settle_day) : 0,
+        praise_auto_settle_day: cur.praise_cycle_end_day,
         praise_auto_settle_time_hhmm: cur.praise_auto_settle_time_hhmm || '17:00',
       };
       state.modal = { type: 'auto_settle_modal' };
       getRender()();
       return true;
     }
-    if (act === 'pp-autosettle-day' && state.autoSettleDraft) {
-      state.autoSettleDraft.praise_auto_settle_day = Number(btn.dataset.val);
+    if ((act === 'pp-autosettle-end-day' || act === 'pp-autosettle-day') && state.autoSettleDraft) {
+      const prevEnd = Number.isInteger(Number(state.autoSettleDraft.praise_cycle_end_day))
+        ? ((Number(state.autoSettleDraft.praise_cycle_end_day) % 7) + 7) % 7
+        : 0;
+      const nextEnd = ((Number(btn.dataset.val) % 7) + 7) % 7;
+      const prevOpen = Number.isInteger(Number(state.autoSettleDraft.praise_settle_open_day))
+        ? ((Number(state.autoSettleDraft.praise_settle_open_day) % 7) + 7) % 7
+        : (prevEnd + 5) % 7;
+      const delta = (nextEnd - prevEnd + 7) % 7;
+      state.autoSettleDraft.praise_cycle_end_day = nextEnd;
+      state.autoSettleDraft.praise_auto_settle_day = nextEnd;
+      state.autoSettleDraft.praise_settle_open_day = (prevOpen + delta) % 7;
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-autosettle-open-day' && state.autoSettleDraft) {
+      state.autoSettleDraft.praise_settle_open_day = ((Number(btn.dataset.val) % 7) + 7) % 7;
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-autosettle-open-time' && state.autoSettleDraft) {
+      state.autoSettleDraft.praise_settle_open_time_hhmm = btn.dataset.val || '17:00';
       getRender()();
       return true;
     }
@@ -3342,16 +3633,52 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           body: state.autoSettleDraft,
         });
         if (res.auto_settle_settings) state.autoSettleSettings = res.auto_settle_settings;
-        const dKo = WEEKDAY_KO[Number(state.autoSettleDraft.praise_auto_settle_day)] || '일';
+        const saved = res.auto_settle_settings || state.autoSettleDraft;
+        const endIdx = Number.isInteger(Number(saved.praise_cycle_end_day))
+          ? Number(saved.praise_cycle_end_day)
+          : Number(saved.praise_auto_settle_day || 0);
+        const startKo = WEEKDAY_KO[(endIdx + 1) % 7] || '월';
+        const endKo = WEEKDAY_KO[endIdx] || '일';
+        const openKo = WEEKDAY_KO[Number(saved.praise_settle_open_day ?? 5)] || '금';
         state.modal = null;
         state.autoSettleDraft = null;
         showToast(
-          res.auto_settle_settings?.praise_auto_settle_enabled
-            ? `자동 정산 요청 시각을 매주 ${dKo}요일 ${res.auto_settle_settings.praise_auto_settle_time_hhmm}로 저장했습니다.`
-            : '주간 자동 정산 요청을 껐습니다.'
+          `${startKo}~${endKo} 주기 저장 완료 · 오픈 ${openKo} ${saved.praise_settle_open_time_hhmm || '17:00'}${
+            saved.praise_auto_settle_enabled
+              ? ` · 자동요청 ${endKo} ${saved.praise_auto_settle_time_hhmm || '17:00'}`
+              : ' · 자동요청 꺼짐'
+          }`
         );
         await onReloadOverview?.();
-        await loadTabData(state.subTab, false);
+        if (state.initialized) {
+          await loadTabData(state.subTab, false);
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
+      }
+      return true;
+    }
+    if (act === 'pp-batch-approve-checks') {
+      if (state.busy) return true;
+      state.busy = true;
+      try {
+        const rawChild = btn.dataset.childId || 'all';
+        const res = await apiFetch('/api/parent/praise/checks/batch-review', {
+          method: 'POST',
+          body: { child_id: rawChild === 'all' ? 'all' : Number(rawChild) },
+        });
+        const skipNote =
+          Number(res.skipped_quota_count || 0) > 0 ? ` (목표 횟수 초과 ${res.skipped_quota_count}건 제외)` : '';
+        showToast(
+          Number(res.approved_count || 0) > 0
+            ? `달성/벌금 기록 ${res.approved_count}건을 한 번에 승인했습니다${skipNote}.`
+            : `승인할 대기 항목이 없습니다${skipNote}.`
+        );
+        await onReloadOverview?.();
+        await loadTabData(state.subTab);
       } catch (err) {
         showToast(err.message, true);
       } finally {

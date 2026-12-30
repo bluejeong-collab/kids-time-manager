@@ -1067,23 +1067,27 @@ export function mountTabletView(root, token) {
             </h1>
             <div class="top-subtitle">
               <span class="live-dot${ui.sseConnected ? '' : ' offline'}" data-conn-dot></span>
-              <span>${escapeHtml(week.week_label)}</span>
+              <span>${escapeHtml(
+                ui.appMode === 'praise'
+                  ? praiseCtrl.state.data?.praise_week_label || week.praise_week_label || week.week_label
+                  : week.week_label
+              )}</span>
               ${availability.is_holiday_today ? '<span class="badge badge-ok">오늘 쉬는 날</span>' : ''}
             </div>
           </div>
         </div>
         <div class="top-actions">
           ${headerMiniPillsHtml}
-          <button type="button" class="icon-btn-theme" data-action="open-theme-modal" aria-label="테마 스타일 설정" title="테마 · 글꼴 꾸미기">
+          <button type="button" class="icon-btn-theme" data-action="open-theme-modal" aria-label="테마 · 알림 설정" title="테마 · 글꼴 · 알림 테스트">
             ${ICONS.palette}
           </button>
           <button type="button" class="icon-btn-theme" data-action="toggle-theme" aria-label="화면 테마 전환" title="${isDark ? '라이트 모드로' : '다크 모드로'}">
             ${isDark ? ICONS.sun : ICONS.moon}
           </button>
           ${
-            ui.pushStatus.subscribed
-              ? `<button class="btn btn-xs btn-ghost btn-ghost-light" data-action="test-push">알림 테스트</button>`
-              : `<button class="btn btn-xs btn-ghost btn-ghost-light" data-action="enable-push">알림 켜기</button>`
+            !ui.pushStatus.subscribed
+              ? `<button class="btn btn-xs btn-ghost btn-ghost-light" data-action="enable-push">알림 켜기</button>`
+              : ''
           }
         </div>
       </header>

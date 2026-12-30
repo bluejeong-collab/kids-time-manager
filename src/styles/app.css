@@ -9144,6 +9144,285 @@ br.praise-mobile-only {
   border-color: color-mix(in srgb, #f59e0b 40%, var(--border));
   color: #b45309;
 }
+:root[data-theme='dark'] .praise-mini-tag.is-warn {
+  color: #fbbf24;
+}
+
+/* ==================== PRAISE CYCLE & UX OVERHAUL (7-DAY ROTATABLE CYCLE, COMPACT CHILD UI, STICKY 2-STEP SETTLE) ==================== */
+.wcal-shell.is-compact {
+  padding: 10px 12px;
+  border-radius: var(--radius-lg, 18px);
+}
+.wcal-shell.is-compact .wcal-top-bar {
+  padding: 0 2px 7px;
+  gap: 6px;
+}
+.wcal-shell.is-compact .wcal-month-title {
+  font-size: 12.5px;
+}
+.wcal-shell.is-compact .wcal-legend {
+  gap: 6px;
+  font-size: 10.5px;
+}
+.wcal-shell.is-compact .wcal-tray {
+  padding: 10px 8px 6px;
+  border-radius: 16px;
+}
+.wcal-shell.is-compact .wcal-glow-y,
+.wcal-shell.is-compact .wcal-glow-wake,
+.wcal-shell.is-compact .wcal-glow-x,
+.wcal-shell.is-compact .wcal-row {
+  height: 38px;
+}
+.wcal-shell.is-compact .wcal-glow-core {
+  width: 36px;
+  height: 30px;
+  border-radius: 10px;
+}
+.wcal-shell.is-compact .wcal-day-btn {
+  height: 36px;
+  font-size: 13px;
+}
+.wcal-shell.is-compact .wcal-dow-row {
+  margin-top: 5px;
+  font-size: 10.5px;
+}
+.wcal-shell.is-compact .wcal-handle-btn {
+  padding: 4px 0 1px;
+  font-size: 10.5px;
+  gap: 2px;
+}
+.wcal-shell.is-compact .wcal-hero-foot {
+  padding: 8px 2px 0;
+  gap: 8px;
+  align-items: center;
+}
+.wcal-shell.is-compact .wcal-weekday {
+  font-size: 16px;
+  font-weight: 750;
+}
+.wcal-shell.is-compact .wcal-rel-line {
+  font-size: 11.5px;
+  margin-top: 1px;
+}
+
+.praise-wrap.is-child-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.praise-summary-card.is-compact {
+  padding: 11px 12px;
+  gap: 8px;
+}
+.praise-summary-card.is-compact .praise-kpi-mini {
+  padding: 7px 6px;
+}
+.praise-summary-card.is-compact .praise-kpi-val {
+  font-size: 13.5px;
+}
+
+.praise-quick-actions.is-two-btn {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.praise-quick-actions.is-two-btn .btn {
+  min-height: 38px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+.praise-quick-actions.is-two-btn .praise-settle-req-btn {
+  flex: 1.45 1 0;
+}
+.praise-quick-actions.is-two-btn .praise-propose-btn {
+  flex: 1 1 0;
+}
+
+.praise-summary-notes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+.praise-summary-notes .helper-text {
+  margin: 0;
+  font-size: 11.5px;
+}
+.praise-window-note.is-pending-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  border: 1px solid color-mix(in srgb, #f59e0b 38%, var(--border));
+  color: #b45309;
+  font-weight: 650;
+}
+:root[data-theme='dark'] .praise-window-note.is-pending-pill {
+  color: #fbbf24;
+}
+
+.praise-achieve-btn.is-done.is-pending-confirm,
+.praise-miss-btn.is-done.is-pending-confirm {
+  background: color-mix(in srgb, #f59e0b 14%, var(--surface-subtle));
+  color: #b45309;
+  border: 2px dashed color-mix(in srgb, #f59e0b 72%, var(--border));
+}
+:root[data-theme='dark'] .praise-achieve-btn.is-done.is-pending-confirm,
+:root[data-theme='dark'] .praise-miss-btn.is-done.is-pending-confirm {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.72);
+}
+
+.praise-batch-approve-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  border-color: color-mix(in srgb, var(--ok, #059669) 36%, var(--border));
+  background: color-mix(in srgb, var(--ok, #059669) 6%, var(--surface-solid));
+}
+.praise-batch-approve-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.praise-batch-approve-btns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.praise-manual-settle-row.has-request {
+  border-color: color-mix(in srgb, var(--accent, #2563eb) 46%, var(--border));
+  background: color-mix(in srgb, var(--accent, #2563eb) 7%, var(--surface-subtle));
+}
+.praise-pill.is-req-arrived {
+  background: color-mix(in srgb, var(--accent, #2563eb) 16%, transparent);
+  color: var(--accent, #2563eb);
+  border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 38%, transparent);
+  font-weight: 800;
+}
+:root[data-theme='dark'] .praise-pill.is-req-arrived {
+  color: #93c5fd;
+}
+.praise-settle-group > .btn + .btn {
+  margin-left: 4px;
+}
+
+.praise-cycle-preview-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent, #2563eb) 30%, var(--border));
+  background: color-mix(in srgb, var(--accent, #2563eb) 6%, var(--surface-subtle));
+}
+.praise-cycle-preview-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-size: 13px;
+}
+
+.modal.praise-settle-modal {
+  max-height: min(88dvh, 760px);
+  display: flex;
+  flex-direction: column;
+}
+.modal.praise-settle-modal > .modal-head {
+  flex-shrink: 0;
+}
+.modal.praise-settle-modal > .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.modal-foot.praise-settle-sticky-foot {
+  flex-shrink: 0;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: var(--surface-solid);
+}
+.praise-settle-foot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+.praise-settle-foot-actions .praise-toss-btn {
+  flex: 0 1 auto;
+  padding: 9px 14px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+@media (max-width: 520px) {
+  .modal-foot.praise-settle-sticky-foot {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+  .praise-settle-foot-actions {
+    width: 100%;
+    margin-left: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .praise-settle-foot-actions .praise-toss-btn,
+  .praise-settle-foot-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+/* 6-theme harmony (Liquid / Puck / Pop / Dot / Broth / Clay) for new praise cycle & UX components */
+:root[data-style='puck'] .wcal-shell.is-compact .wcal-glow-core,
+:root[data-style='pop'] .wcal-shell.is-compact .wcal-glow-core,
+:root[data-style='dot'] .wcal-shell.is-compact .wcal-glow-core {
+  width: 36px;
+  height: 30px;
+}
+
+:root[data-style='dot'] .praise-batch-approve-bar,
+:root[data-style='dot'] .praise-cycle-preview-box,
+:root[data-style='dot'] .praise-window-note.is-pending-pill,
+:root[data-style='dot'] .praise-pill.is-req-arrived,
+:root[data-style='dot'] .praise-manual-settle-row.has-request,
+:root[data-style='dot'] .praise-achieve-btn.is-done.is-pending-confirm,
+:root[data-style='dot'] .praise-miss-btn.is-done.is-pending-confirm {
+  border-style: dotted;
+}
+
+:root[data-style='pop'] .praise-batch-approve-bar,
+:root[data-style='pop'] .praise-cycle-preview-box {
+  border-width: 2px;
+  border-color: var(--ink);
+  box-shadow: 3px 3px 0 var(--ink);
+}
+:root[data-style='pop'][data-theme='dark'] .praise-batch-approve-bar,
+:root[data-style='pop'][data-theme='dark'] .praise-cycle-preview-box {
+  border-color: #cbd5e1;
+  box-shadow: 3px 3px 0 #07080c;
+}
+
+:root[data-style='clay'] .praise-batch-approve-bar,
+:root[data-style='clay'] .praise-cycle-preview-box {
+  border-color: var(--clay-groove);
+  box-shadow: var(--shadow-card);
+}
 
 
 

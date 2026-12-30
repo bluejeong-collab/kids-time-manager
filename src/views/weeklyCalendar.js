@@ -3,7 +3,7 @@ import { ICONS } from '../utils/icons.js';
 
 const ROW_H = 46;
 const WEEKDAYS_KO = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'];
-const DOW_SHORT = ['월', '화', '수', '목', '금', '토', '일'];
+const DOW_BY_INDEX = ['일', '월', '화', '수', '목', '금', '토'];
 
 export function parseYmdUtc(ymd) {
   const [y, m, d] = String(ymd || '').split('-').map(Number);
@@ -22,23 +22,48 @@ export function addDaysYmd(ymd, deltaDays) {
   return formatYmdUtc(d);
 }
 
-export function getMondayWeekStart(ymd) {
+export function normalizeWeekStartDay(weekStartDay = 1) {
+  const n = Number(weekStartDay);
+  if (!Number.isInteger(n)) return 1;
+  return ((n % 7) + 7) % 7;
+}
+
+export function getRotatedDowShort(weekStartDay = 1) {
+  const start = normalizeWeekStartDay(weekStartDay);
+  return Array.from({ length: 7 }, (_, i) => DOW_BY_INDEX[(start + i) % 7]);
+}
+
+export function getWeekStartYmd(ymd, weekStartDay = 1) {
   const d = parseYmdUtc(ymd);
   const dow = d.getUTCDay(); // 0=Sun, 1=Mon...
-  const diff = dow === 0 ? -6 : 1 - dow;
+  const start = normalizeWeekStartDay(weekStartDay);
+  const diff = -((dow - start + 7) % 7);
   return addDaysYmd(ymd, diff);
 }
 
-export function buildMonthGrid6Weeks(anchorYmd) {
+export function getMondayWeekStart(ymd) {
+  return getWeekStartYmd(ymd, 1);
+}
+
+export function formatRotatedWeekRangeKo(weekStartYmd, weekStartDay = 1) {
+  const start = normalizeWeekStartDay(weekStartDay);
+  const end = (start + 6) % 7;
+  const endYmd = addDaysYmd(weekStartYmd, 6);
+  const [, sm, sd] = String(weekStartYmd || '').split('-').map(Number);
+  const [, em, ed] = String(endYmd || '').split('-').map(Number);
+  return `${sm}/${sd}(${DOW_BY_INDEX[start]})~${em}/${ed}(${DOW_BY_INDEX[end]})`;
+}
+
+export function buildMonthGrid6Weeks(anchorYmd, weekStartDay = 1) {
   const sel = parseYmdUtc(anchorYmd);
   const firstOfMonth = formatYmdUtc(new Date(Date.UTC(sel.getUTCFullYear(), sel.getUTCMonth(), 1)));
-  const gridStart = getMondayWeekStart(firstOfMonth);
+  const gridStart = getWeekStartYmd(firstOfMonth, weekStartDay);
   const rows = Array.from({ length: 6 }, (_, r) =>
     Array.from({ length: 7 }, (_, c) => addDaysYmd(gridStart, r * 7 + c))
   );
   const gridEnd = rows[5][6];
   const monthKey = `${sel.getUTCFullYear()}-${String(sel.getUTCMonth() + 1).padStart(2, '0')}`;
-  return { rows, gridStart, gridEnd, monthKey };
+  return { rows, gridStart, gridEnd, monthKey, weekStartDay: normalizeWeekStartDay(weekStartDay) };
 }
 
 export function formatRelativeDayKo(ymd, todayYmd) {
@@ -156,10 +181,14 @@ export function createWeeklyCalendarController({
   idPrefix = 'wcal',
   initialDate,
   getTodayStr,
+  getWeekStartDay = null,
   onSelectDate,
+  onToggleExpand = null,
   summaryFormatter = null,
   legendLabels = null,
+  compact = false,
 }) {
+  const ROW_HEIGHT = compact ? 38 : ROW_H;
   const legend = {
     ok: legendLabels?.ok || '달성',
     miss: legendLabels?.miss || '미달성',
@@ -177,6 +206,13 @@ export function createWeeklyCalendarController({
     dragStartY: null,
     suppressNextToggleClick: false,
   };
+
+  function resolveWeekStartDay() {
+    if (typeof getWeekStartDay === 'function') {
+      return normalizeWeekStartDay(getWeekStartDay());
+    }
+    return 1;
+  }
 
   function getToday() {
     return (typeof getTodayStr === 'function' ? getTodayStr() : '') || state.selectedDate;
@@ -201,8 +237,24 @@ export function createWeeklyCalendarController({
     return state.selectedDate;
   }
 
+  function isExpanded() {
+    return Boolean(state.expanded);
+  }
+
+  function getSelectedWeekRange(ymd = state.selectedDate) {
+    const startDow = resolveWeekStartDay();
+    const weekStart = getWeekStartYmd(ymd, startDow);
+    const weekEnd = addDaysYmd(weekStart, 6);
+    return {
+      weekStart,
+      weekEnd,
+      weekStartDay: startDow,
+      label: formatRotatedWeekRangeKo(weekStart, startDow),
+    };
+  }
+
   function getGridRange(ymd = state.selectedDate) {
-    return buildMonthGrid6Weeks(ymd);
+    return buildMonthGrid6Weeks(ymd, resolveWeekStartDay());
   }
 
   function formatDefaultDaySummary(ymd = state.selectedDate) {
@@ -224,7 +276,9 @@ export function createWeeklyCalendarController({
     const selDate = state.selectedDate;
     const selObj = parseYmdUtc(selDate);
     const selMonth = selObj.getUTCMonth();
-    const { rows } = buildMonthGrid6Weeks(selDate);
+    const startDow = resolveWeekStartDay();
+    const dowShort = getRotatedDowShort(startDow);
+    const { rows } = buildMonthGrid6Weeks(selDate, startDow);
 
     let pos = { row: 0, col: 0 };
     for (let r = 0; r < rows.length; r++) {
@@ -241,7 +295,7 @@ export function createWeeklyCalendarController({
     const weekdayName = WEEKDAYS_KO[selObj.getUTCDay()];
     const relLine = `${selObj.getUTCMonth() + 1}월 ${selObj.getUTCDate()}일, ${formatRelativeDayKo(selDate, todayStr)}`;
     const resolvedSummary = summaryText != null ? summaryText : formatDefaultDaySummary(selDate);
-    const glowVisualY = state.expanded ? pos.row * ROW_H : 0;
+    const glowVisualY = state.expanded ? pos.row * ROW_HEIGHT : 0;
 
     const rowsHtml = rows
       .map(
@@ -274,7 +328,7 @@ export function createWeeklyCalendarController({
       .join('');
 
     return `
-      <div class="wcal-shell" id="${idPrefix}-root">
+      <div class="wcal-shell ${compact ? 'is-compact' : ''}" id="${idPrefix}-root" data-week-start-day="${startDow}">
         <div class="wcal-top-bar">
           <div class="wcal-nav-group">
             <button type="button" id="${idPrefix}-prev-btn" class="btn btn-xs btn-outline" data-action="${idPrefix}-shift" data-delta="${state.expanded ? -28 : -7}">
@@ -303,14 +357,14 @@ export function createWeeklyCalendarController({
               </div>
             </div>
 
-            <div id="${idPrefix}-rows-wrap" class="wcal-rows-wrap" style="height: ${state.expanded ? ROW_H * 6 : ROW_H}px;">
-              <div id="${idPrefix}-rows-inner" class="wcal-rows-inner" style="transform: translateY(${state.expanded ? 0 : -pos.row * ROW_H}px);">
+            <div id="${idPrefix}-rows-wrap" class="wcal-rows-wrap" style="height: ${state.expanded ? ROW_HEIGHT * 6 : ROW_HEIGHT}px;">
+              <div id="${idPrefix}-rows-inner" class="wcal-rows-inner" style="transform: translateY(${state.expanded ? 0 : -pos.row * ROW_HEIGHT}px);">
                 ${rowsHtml}
               </div>
             </div>
           </div>
 
-          <div class="wcal-dow-row">${DOW_SHORT.map((w) => `<div>${w}</div>`).join('')}</div>
+          <div class="wcal-dow-row">${dowShort.map((w) => `<div>${w}</div>`).join('')}</div>
 
           <button type="button" id="${idPrefix}-toggle-btn" data-action="${idPrefix}-toggle" class="wcal-handle-btn" title="클릭하거나 위/아래로 드래그하여 1주 ↔ 6주 전환">
             <span class="wcal-handle-bar"></span>
@@ -319,7 +373,7 @@ export function createWeeklyCalendarController({
         </div>
 
         <div class="wcal-hero-foot">
-          <div>
+          <div class="wcal-foot-left">
             <div id="${idPrefix}-weekday-stage" class="wcal-morph-stage">
               <div class="wcal-weekday" data-raw-text="${escapeHtml(weekdayName)}">${escapeHtml(weekdayName)}</div>
             </div>
@@ -346,6 +400,7 @@ export function createWeeklyCalendarController({
     if (!containerEl) return false;
     const calRoot = containerEl.querySelector(`#${idPrefix}-root`);
     if (!calRoot) return false;
+    if (calRoot.dataset.weekStartDay !== String(resolveWeekStartDay())) return false;
     const selDate = state.selectedDate;
     const targetBtn = calRoot.querySelector(`[data-date="${selDate}"]`);
     if (!targetBtn) return false;
@@ -368,12 +423,12 @@ export function createWeeklyCalendarController({
     const wrap = calRoot.querySelector(`#${idPrefix}-rows-wrap`);
     const inner = calRoot.querySelector(`#${idPrefix}-rows-inner`);
 
-    const visualY = state.expanded ? domRow * ROW_H : 0;
+    const visualY = state.expanded ? domRow * ROW_HEIGHT : 0;
     if (glowY) glowY.style.transform = `translateY(${visualY}px)`;
     if (glowX) glowX.style.transform = `translateX(${domCol * 100}%)`;
     if (glowWake) glowWake.style.transform = `translateX(${domCol * 100}%)`;
-    if (wrap) wrap.style.height = `${state.expanded ? ROW_H * 6 : ROW_H}px`;
-    if (inner) inner.style.transform = `translateY(${state.expanded ? 0 : -domRow * ROW_H}px)`;
+    if (wrap) wrap.style.height = `${state.expanded ? ROW_HEIGHT * 6 : ROW_HEIGHT}px`;
+    if (inner) inner.style.transform = `translateY(${state.expanded ? 0 : -domRow * ROW_HEIGHT}px)`;
 
     if (dateChanged) {
       animateSelectionTile(glowCore, dx, dy);
@@ -452,6 +507,7 @@ export function createWeeklyCalendarController({
         if (state.expanded !== nextExpanded) {
           state.expanded = nextExpanded;
           patchDom(containerEl);
+          onToggleExpand?.(state.expanded);
         }
       }
     };
@@ -474,6 +530,7 @@ export function createWeeklyCalendarController({
       }
       state.expanded = !state.expanded;
       patchDom(containerEl);
+      onToggleExpand?.(state.expanded);
       return true;
     }
 
@@ -503,6 +560,8 @@ export function createWeeklyCalendarController({
     getSelectedDate,
     setSelectedDate,
     setCalendarDays,
+    isExpanded,
+    getSelectedWeekRange,
     getGridRange,
     render,
     patchDom,

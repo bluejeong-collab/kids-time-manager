@@ -163,24 +163,62 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                       </div>
                       <div class="praise-item-actions">
                         <div class="praise-check-row">
-                          ${
-                            hasBonus
-                              ? `<button type="button" class="btn praise-achieve-btn ${isAch || periodDone ? 'is-done' : 'btn-primary'}" data-action="cp-check" data-item-id="${it.id}" data-check-id="${ck?.id || ''}" data-result="achieved" ${achieveLocked ? 'disabled' : ''}>
-                                   ${STATUS_ICONS.achieved}<span>${periodDone ? `${periodLbl} 완료` : isAch ? '달성 완료!' : '달성 체크'}</span>
-                                 </button>`
-                              : ''
-                          }
-                          ${
-                            hasPenalty
-                              ? `<button type="button" class="btn praise-miss-btn ${hasBonus ? 'is-secondary' : 'is-solo'} ${isMiss ? 'is-done' : ''}" data-action="cp-check" data-item-id="${it.id}" data-check-id="${ck?.id || ''}" data-result="missed" ${locked ? 'disabled' : ''}>
-                                   ${STATUS_ICONS.missed}<span>${isMiss ? '미달성됨' : '미달성'}</span>
-                                 </button>`
-                              : ''
-                          }
+                          ${(() => {
+                            const isSettledDone = ck?.money_status === 'settled' || ck?.time_status === 'applied';
+                            const isReqWaiting = ck?.money_status === 'requested' || ck?.time_status === 'requested';
+                            const isConfirmPending = ck?.confirm_status === 'pending';
+                            const achBtnLabel = periodDone
+                              ? `${periodLbl} 완료`
+                              : !isAch
+                                ? '달성 체크'
+                                : isSettledDone
+                                  ? '정산 완료'
+                                  : isReqWaiting
+                                    ? '정산 대기'
+                                    : isConfirmPending
+                                      ? '확인 대기 중'
+                                      : '승인 완료!';
+                            const missBtnLabel = !isMiss
+                              ? '미달성'
+                              : isSettledDone
+                                ? '정산 완료'
+                                : isReqWaiting
+                                  ? '정산 대기'
+                                  : isConfirmPending
+                                    ? '확인 대기 중'
+                                    : '미달성 확인됨';
+                            return `
+                              ${
+                                hasBonus
+                                  ? `<button type="button" class="btn praise-achieve-btn ${isAch || periodDone ? 'is-done' : 'btn-primary'} ${isAch && isConfirmPending ? 'is-pending-confirm' : ''}" data-action="cp-check" data-item-id="${it.id}" data-check-id="${ck?.id || ''}" data-result="achieved" ${achieveLocked ? 'disabled' : ''}>
+                                       ${isAch && isConfirmPending ? STATUS_ICONS.pending : STATUS_ICONS.achieved}<span>${escapeHtml(achBtnLabel)}</span>
+                                     </button>`
+                                  : ''
+                              }
+                              ${
+                                hasPenalty
+                                  ? `<button type="button" class="btn praise-miss-btn ${hasBonus ? 'is-secondary' : 'is-solo'} ${isMiss ? 'is-done' : ''} ${isMiss && isConfirmPending ? 'is-pending-confirm' : ''}" data-action="cp-check" data-item-id="${it.id}" data-check-id="${ck?.id || ''}" data-result="missed" ${locked ? 'disabled' : ''}>
+                                       ${isMiss && isConfirmPending ? STATUS_ICONS.pending : STATUS_ICONS.missed}<span>${escapeHtml(missBtnLabel)}</span>
+                                     </button>`
+                                  : ''
+                              }
+                            `;
+                          })()}
                         </div>
                         <div class="praise-item-foot">
-                          <span class="helper-text">${it.requires_parent_confirm ? '부모 개별 확인' : '정산 시 확인'}</span>
+                          <span class="helper-text">${
+                            ck?.confirm_status === 'pending'
+                              ? '부모 확인 대기 중 · 다시 누르면 취소'
+                              : ck?.confirm_status === 'rejected'
+                                ? `반려됨${ck.confirm_note ? ` · ${escapeHtml(ck.confirm_note)}` : ''}`
+                                : ck?.confirm_status === 'approved' || ck?.confirm_status === 'auto_approved'
+                                  ? locked
+                                    ? '부모 확인 완료'
+                                    : '부모 확인 완료 · 다시 누르면 취소'
+                                  : '체크 후 부모님 승인 시 반영'
+                          }</span>
                           <div class="praise-pill-row" style="margin-top:0;">
+                            ${ck?.confirm_status && ck.confirm_status !== 'auto_approved' ? renderStatusBadge('확인', ck.confirm_status) : ''}
                             ${ck?.money_status && ck.money_status !== 'none' ? renderStatusBadge('금액', ck.money_status) : ''}
                             ${ck?.time_status && ck.time_status !== 'none' ? renderStatusBadge('시간', ck.time_status) : ''}
                           </div>
@@ -202,7 +240,9 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
   const calCtrl = createWeeklyCalendarController({
     idPrefix: 'cp-wcal',
     initialDate: today,
+    compact: !isTablet,
     getTodayStr: () => state.data?.today_date || getTodayKstDateStr(),
+    getWeekStartDay: () => state.data?.praise_week_start_day ?? state.data?.settlement_window?.week_start_day ?? 1,
     onSelectDate: async (nextDate, { patchedInPlace }) => {
       state.selectedDate = nextDate;
       const childInfo = getChildInfo();
@@ -471,9 +511,17 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
       `;
     }
 
+    const hasEligibleToRequest = (sum.unsettled_money_count || 0) > 0 || (sum.unapplied_time_count || 0) > 0;
+    const canRequestNow = Boolean(win.can_request && hasEligibleToRequest);
+    const requestBtnLabel = win.already_requested_this_week
+      ? '정산 요청 대기 중'
+      : win.has_open_request && hasEligibleToRequest
+        ? '추가 항목 정산 요청'
+        : '정산 요청하기';
+
     return `
-      <div class="praise-wrap">
-        <div class="card praise-summary-card">
+      <div class="praise-wrap is-child-compact">
+        <div class="card praise-summary-card is-compact">
           <div class="praise-kpi-3">
             <div class="praise-kpi-mini">
               <div class="praise-kpi-lbl">미정산 금액</div>
@@ -489,23 +537,27 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
             </div>
           </div>
 
-          <div class="praise-quick-actions">
-            <button type="button" class="btn btn-sm ${win.can_request && sum.unsettled_money_count > 0 ? 'btn-primary' : ''}" data-action="cp-request-settlement" ${win.can_request && sum.unsettled_money_count > 0 ? '' : 'disabled'}>
-              ${ICONS.wallet}<span>금액 정산 요청</span>
+          <div class="praise-quick-actions is-two-btn">
+            <button type="button" class="btn btn-sm praise-settle-req-btn ${canRequestNow ? 'btn-primary' : ''}" data-action="cp-open-settle-req" ${canRequestNow ? '' : 'disabled'}>
+              ${ICONS.wallet}<span>${escapeHtml(requestBtnLabel)}</span>
             </button>
-            <button type="button" class="btn btn-sm praise-accent-outline" data-action="cp-open-time-req" ${sum.unapplied_time_count > 0 ? '' : 'disabled'}>
-              ${ICONS.clock}<span>시간 적용 요청</span>
-            </button>
-            <button type="button" class="btn btn-sm" data-action="cp-open-item-req">
-              ${ICONS.plus}<span>새 항목 요청</span>
+            <button type="button" class="btn btn-sm praise-propose-btn" data-action="cp-open-item-req">
+              ${ICONS.plus}<span>항목 제안</span>
             </button>
           </div>
-          <div class="helper-text praise-window-note ${win.allowed ? 'is-ok' : 'is-warn'}">
-            ${escapeHtml(win.block_reason || win.label || '')}
+          <div class="praise-summary-notes">
+            <span class="helper-text praise-window-note ${win.allowed ? 'is-ok' : 'is-warn'}">
+              ${escapeHtml(win.block_reason || win.label || '')}
+            </span>
+            ${
+              (sum.pending_confirm_count || 0) > 0
+                ? `<span class="helper-text praise-window-note is-pending-pill">확인 대기 <strong>${sum.pending_confirm_count}건</strong> (승인 후 반영)</span>`
+                : ''
+            }
           </div>
         </div>
 
-        <div class="praise-chip-scroll" style="margin: 10px 0;">
+        <div class="praise-chip-scroll praise-child-tabs">
           ${[
             ['checklist', '일별 체크'],
             ['requests', `요청·반려${pendingReqCount ? ` (${pendingReqCount})` : ''}`],
@@ -530,35 +582,51 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
     const childInfo = getChildInfo();
     const d = state.data;
 
-    if (state.modal === 'time_req' && d) {
+    if ((state.modal === 'settle_req' || state.modal === 'time_req') && d) {
       const sum = d.summary || {};
+      const hasMoney = (sum.unsettled_money_count || 0) > 0;
+      const hasTime = (sum.unapplied_time_count || 0) > 0;
+      const netAmt = sum.unsettled_net_amount || 0;
+      const netMin = sum.unapplied_net_minutes || 0;
       return `
         <div class="modal-backdrop" data-action="cp-close-modal-bg">
           <div class="modal">
             <div class="modal-head">
-              <h3 class="modal-title">보너스 시간 적용 요청</h3>
+              <h3 class="modal-title">주간 정산 요청하기</h3>
               <button type="button" class="btn btn-sm" data-action="cp-close-modal">닫기</button>
             </div>
             <div class="modal-body praise-stack">
               <div class="praise-summary-box">
-                <div>보너스 +${sum.unapplied_bonus_minutes || 0}분 / 차감 −${sum.unapplied_penalty_minutes || 0}분</div>
-                <strong class="tabular">합계: ${sum.unapplied_net_minutes >= 0 ? '+' : ''}${sum.unapplied_net_minutes || 0}분 (${sum.unapplied_time_count || 0}건)</strong>
+                ${
+                  hasMoney
+                    ? `<div>칭찬·벌금 금액 (${sum.unsettled_money_count || 0}건): <strong class="tabular ${netAmt < 0 ? 'praise-neg' : 'praise-pos'}">${escapeHtml(formatWonSigned(netAmt))}</strong></div>`
+                    : ''
+                }
+                ${
+                  hasTime
+                    ? `<div>미디어·게임 시간 (${sum.unapplied_time_count || 0}건): <strong class="tabular ${netMin < 0 ? 'praise-neg' : 'praise-accent'}">${netMin >= 0 ? `+${netMin}` : netMin}분</strong> (+${sum.unapplied_bonus_minutes || 0}분 / −${sum.unapplied_penalty_minutes || 0}분)</div>`
+                    : ''
+                }
               </div>
-              <div class="praise-field">
-                <label class="praise-label">적용할 주차 선택</label>
-                <div class="praise-week-toggle">
-                  <button type="button" class="btn btn-sm ${state.timeTargetWeek === 'current' ? 'btn-primary' : ''}" data-action="cp-time-week" data-val="current">
-                    이번 주 (${escapeHtml(d.current_week_label || '')})
-                  </button>
-                  <button type="button" class="btn btn-sm ${state.timeTargetWeek === 'next' ? 'btn-primary' : ''}" data-action="cp-time-week" data-val="next">
-                    다음 주 (${escapeHtml(d.next_week_label || '')})
-                  </button>
-                </div>
-              </div>
+              ${
+                hasTime
+                  ? `<div class="praise-field">
+                      <label class="praise-label">시간을 반영할 주차 선택</label>
+                      <div class="praise-week-toggle">
+                        <button type="button" class="btn btn-sm ${state.timeTargetWeek === 'current' ? 'btn-primary' : ''}" data-action="cp-time-week" data-val="current">
+                          이번 주 (${escapeHtml(d.current_week_label || '')})
+                        </button>
+                        <button type="button" class="btn btn-sm ${state.timeTargetWeek === 'next' ? 'btn-primary' : ''}" data-action="cp-time-week" data-val="next">
+                          다음 주 (${escapeHtml(d.next_week_label || '')})
+                        </button>
+                      </div>
+                    </div>`
+                  : ''
+              }
             </div>
             <div class="modal-foot">
               <button type="button" class="btn" data-action="cp-close-modal">취소</button>
-              <button type="button" class="btn btn-primary" data-action="cp-submit-time-req" ${state.busy ? 'disabled' : ''}>적용 요청 보내기</button>
+              <button type="button" class="btn btn-primary" data-action="${state.modal === 'time_req' ? 'cp-submit-time-req' : 'cp-submit-settle-req'}" ${state.busy ? 'disabled' : ''}>정산 요청 보내기</button>
             </div>
           </div>
         </div>
@@ -787,8 +855,56 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
           });
           state.data = res.state;
           calCtrl.setCalendarDays(res.state?.calendar_days || []);
-          showToast(desired === 'achieved' ? '달성 체크했어요!' : '미달성(벌금)으로 기록했어요.');
+          showToast(
+            desired === 'achieved'
+              ? '달성 체크했어요! 부모님 확인 후 반영됩니다.'
+              : '미달성으로 기록했어요. 부모님 확인 후 반영됩니다.'
+          );
         }
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
+      }
+      return true;
+    }
+    if (act === 'cp-open-settle-req') {
+      if (state.busy) return true;
+      const sum = state.data?.summary || {};
+      if ((sum.unapplied_time_count || 0) > 0) {
+        state.timeTargetWeek = 'current';
+        state.modal = 'settle_req';
+        getRender()();
+        return true;
+      }
+      state.busy = true;
+      try {
+        const res = await apiFetch(buildUrl('/praise/request-settlement'), {
+          method: 'POST',
+          body: { target_week: 'current' },
+        });
+        state.data = res.state;
+        showToast('부모님께 주간 정산 요청을 보냈어요!');
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
+      }
+      return true;
+    }
+    if (act === 'cp-submit-settle-req') {
+      if (state.busy) return true;
+      state.busy = true;
+      try {
+        const res = await apiFetch(buildUrl('/praise/request-settlement'), {
+          method: 'POST',
+          body: { target_week: state.timeTargetWeek || 'current' },
+        });
+        state.data = res.state;
+        state.modal = null;
+        showToast('부모님께 용돈 · 시간 정산 요청을 보냈어요!');
       } catch (err) {
         showToast(err.message, true);
       } finally {

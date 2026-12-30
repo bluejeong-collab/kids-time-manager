@@ -228,17 +228,37 @@ describe('Settlement window policy (Fri 17:00~Sun, Holiday Fri all day)', () => 
 });
 
 describe('Time request week choice & computeWeekBalance integration', () => {
-  test('applies approved praise bonus minutes to chosen week (next week) and updates week balance', async () => {
-    const nextWeekStart = timeMod.getNextWeekStart(timeMod.getWeekStart(Date.now()));
-    const timeReq = await api(`/api/child/${jiwoo.access_token}/praise/time-requests`, {
-      method: 'POST',
-      body: { target_week: 'next' },
-    });
-    assert.equal(timeReq.status, 201);
-    assert.equal(timeReq.json.time_request.target_week_start, nextWeekStart);
-    assert.equal(timeReq.json.time_request.net_minutes, 15);
+  test('enforces parent approval + Fri 17:00 window, then applies approved praise bonus minutes to chosen week', async () => {
+    // Check from suite 1 (jiwoo's '학교 숙제 완료' on 2026-12-27) starts pending until parent approves
+    const pendingChk = dbMod.db
+      .prepare("SELECT * FROM praise_checks WHERE child_id = ? AND check_date = '2026-12-27' ORDER BY id DESC LIMIT 1")
+      .get(jiwoo.id);
+    assert.equal(pendingChk.confirm_status, 'pending');
 
-    const approve = await api(`/api/parent/praise/time-requests/${timeReq.json.time_request.id}/review`, {
+    // Weekday time request must be rejected with 403 even after approval
+    await api(`/api/parent/praise/checks/${pendingChk.id}/review`, {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { decision: 'approve' },
+    });
+
+    const thu12 = Date.parse('2026-12-24T12:00:00+09:00');
+    await assert.rejects(
+      () => praiseMod.createTimeRequest({ child: jiwoo, targetWeek: 'next', nowMs: thu12 }),
+      (err) => err.status === 403
+    );
+
+    const fri18 = Date.parse('2026-12-25T18:00:00+09:00');
+    const nextWeekStart = timeMod.getNextWeekStart(timeMod.getWeekStart(fri18));
+    const timeReq = await praiseMod.createTimeRequest({
+      child: jiwoo,
+      targetWeek: 'next',
+      nowMs: fri18,
+    });
+    assert.equal(timeReq.target_week_start, nextWeekStart);
+    assert.equal(timeReq.net_minutes, 15);
+
+    const approve = await api(`/api/parent/praise/time-requests/${timeReq.id}/review`, {
       method: 'POST',
       cookie: parentCookie,
       body: { decision: 'approve' },
@@ -246,7 +266,7 @@ describe('Time request week choice & computeWeekBalance integration', () => {
     assert.equal(approve.status, 200);
     assert.ok(approve.json.adjustment_id);
 
-    const bal = dbMod.computeWeekBalance(jiwoo.id, nextWeekStart, Date.now());
+    const bal = dbMod.computeWeekBalance(jiwoo.id, nextWeekStart, fri18);
     assert.equal(bal.manualAdjSum, 15);
 
     const weekApi = await api(`/api/parent/children/${jiwoo.id}/week/${nextWeekStart}`, { cookie: parentCookie });
@@ -262,7 +282,7 @@ describe('Negative settlement deduction, regular allowance scheduler, and child 
       '아빠'
     );
     const fri18 = Date.parse('2026-12-25T18:00:00+09:00');
-    praiseMod.upsertPraiseCheck({
+    const penChk = praiseMod.upsertPraiseCheck({
       childId: junwoo.id,
       itemId: penItem.id,
       checkDate: '2026-12-25',
@@ -271,6 +291,8 @@ describe('Negative settlement deduction, regular allowance scheduler, and child 
       actorName: junwoo.name,
       nowMs: fri18,
     });
+    assert.equal(penChk.confirm_status, 'pending');
+    await praiseMod.reviewPraiseCheck({ checkId: penChk.id, decision: 'approve', actorName: '아빠', nowMs: fri18 });
 
     const settle = await praiseMod.createMoneySettlementRequest({ child: junwoo, nowMs: fri18 });
     assert.equal(settle.net_amount, -2000);
@@ -980,7 +1002,7 @@ describe('Parent direct praise checks (auto-approve, bonus/penalty toggle, delet
     assert.equal(preview.summary.error_count, 0);
   });
 
-  test('regular allowance scheduler auto-approves checks, creates settlement request, and parent can settle anytime', async () => {
+  test('regular allowance scheduler creates pending entry without force-approving child checks, while parent can still settle anytime', async () => {
     const preUnsettled = dbMod.db
       .prepare(
         `SELECT COALESCE(SUM(CASE WHEN result = 'achieved' THEN snapshot_bonus_amount ELSE -snapshot_penalty_amount END), 0) AS s
@@ -989,7 +1011,7 @@ describe('Parent direct praise checks (auto-approve, bonus/penalty toggle, delet
       )
       .get(junwoo.id).s;
 
-    // 1. Add a confirm-required check for junwoo on Tuesday morning (outside child settlement window!)
+    // 1. Add a child check for junwoo on Tuesday morning -> must stay pending until parent reviews or manually settles
     const item = praiseMod.createPraiseItem(
       {
         child_id: junwoo.id,
@@ -1028,27 +1050,26 @@ describe('Parent direct praise checks (auto-approve, bonus/penalty toggle, delet
     const gen = await praiseMod.runRegularAllowanceScheduler(tue10);
     assert.ok(gen.some((e) => e.linked_rule_id === tueRule.id));
 
-    // Pending check must now be auto-approved & rolled into a requested money_settlement
+    // Pending child check must NOT be prematurely auto-approved by Tuesday regular allowance scheduler
     const ckAfter = dbMod.db.prepare('SELECT confirm_status, money_status FROM praise_checks WHERE id = ?').get(ck.id);
-    assert.equal(ckAfter.confirm_status, 'approved');
-    assert.equal(ckAfter.money_status, 'requested');
+    assert.equal(ckAfter.confirm_status, 'pending');
+    assert.equal(ckAfter.money_status, 'unsettled');
 
     const inbox = praiseMod.getParentPraiseInbox();
     assert.ok(inbox.summary.regular_allowances >= 1);
     assert.ok(inbox.pending_regular_entries.some((e) => e.linked_rule_id === tueRule.id));
-    const autoSettle = inbox.money_settlements.find((s) => s.child_id === junwoo.id && s.source_device === 'scheduler');
-    assert.ok(autoSettle);
-    assert.equal(autoSettle.net_amount, Number(preUnsettled || 0) + 1000);
-    assert.ok(autoSettle.pending_regular_amount >= 3000);
 
-    // 3. Parent approves settlement + settles pending regular allowance in one call (on Tuesday!)
-    const revRes = await api(`/api/parent/praise/settlements/${autoSettle.id}/review`, {
+    // 3. Parent manually executes unified settlement anytime on Tuesday -> auto-approves ck and settles both praise + regular allowance
+    const execTueRes = await api('/api/parent/praise/settlements/execute', {
       method: 'POST',
       cookie: parentCookie,
-      body: { decision: 'approve', settle_pending_regular: true },
+      body: { child_id: junwoo.id, settle_now: true },
     });
-    assert.equal(revRes.status, 200);
-    assert.ok(revRes.json.settled_regular_count >= 1);
+    assert.equal(execTueRes.status, 200);
+    assert.ok(execTueRes.json.approved_count >= 1);
+    assert.ok(execTueRes.json.settled_regular_count >= 1);
+    assert.equal(execTueRes.json.settled_settlements.length, 1);
+    assert.equal(execTueRes.json.settled_settlements[0].net_amount, Number(preUnsettled || 0) + 1000);
 
     // 4. Parent anytime manual settle-now on a weekday (Wednesday) with a new pending check
     const ck2 = praiseMod.upsertPraiseCheck({
@@ -1072,7 +1093,8 @@ describe('Parent direct praise checks (auto-approve, bonus/penalty toggle, delet
   });
 
   test('supports settlement undo (reverting checks + linked regular entry), standalone regular unsettle, ledger delete cascade, and missed weekly pay-day catch-up', async () => {
-    // 1. Missed weekly pay-day catch-up + unified 0-item auto-settlement request (0 praise checks!)
+    // 1. Missed weekly pay-day catch-up + Sunday closing auto-settlement request for standalone regular allowance (0 praise checks!)
+    dbMod.db.prepare("UPDATE settings SET praise_auto_settle_enabled = 1, praise_cycle_end_day = 0, praise_auto_settle_day = 0, praise_auto_settle_time_hhmm = '17:00', praise_auto_settle_last_week = '' WHERE id = 1").run();
     const catchRule = praiseMod.createAllowanceRule(
       {
         child_id: jiwoo.id,
@@ -1092,12 +1114,15 @@ describe('Parent direct praise checks (auto-approve, bonus/penalty toggle, delet
          WHERE child_id = ? AND money_status = 'unsettled' AND confirm_status IN ('auto_approved', 'approved')`
       )
       .get(jiwoo.id).cnt;
-    // Only test standalone 0-item path if no stray unsettled checks exist
     const genCatch = await praiseMod.runRegularAllowanceScheduler(tue11);
     const createdReg = genCatch.find((e) => e.linked_rule_id === catchRule.id);
     assert.ok(createdReg, 'Missed Monday allowance should catch up on Tuesday');
     assert.equal(createdReg.amount, 3000);
     assert.equal(createdReg.settlement_status, 'pending');
+
+    // Closing-day auto-settlement scheduler (Sunday 17:00) creates the unified auto-settlement request even for standalone regular allowance
+    const sun17 = Date.parse('2027-01-03T17:00:00+09:00');
+    await praiseMod.runWeeklyAutoSettlementScheduler(sun17);
 
     const inboxBefore = praiseMod.getParentPraiseInbox();
     const jiwooSettle = inboxBefore.money_settlements.find((s) => s.child_id === jiwoo.id && s.source_device === 'scheduler');
@@ -1170,9 +1195,10 @@ describe('Parent direct praise checks (auto-approve, bonus/penalty toggle, delet
     assert.equal(sidRow.status, 'cancelled');
   });
 
-  test('promotes untouched existing current-week pending regular allowance on boot without resurrecting cancelled settlements', async () => {
+  test('keeps untouched weekday pending regular allowance untouched until closing-day auto-settlement without resurrecting cancelled settlements', async () => {
     const tue09 = Date.parse('2026-12-29T09:00:00+09:00');
     const tue22 = Date.parse('2026-12-29T22:30:00+09:00');
+    const sun17 = Date.parse('2027-01-03T17:00:00+09:00');
     const legacyRule = praiseMod.createAllowanceRule(
       {
         child_id: jiwoo.id,
@@ -1185,10 +1211,10 @@ describe('Parent direct praise checks (auto-approve, bonus/penalty toggle, delet
       },
       '아빠'
     );
-    // Clear prior test state for jiwoo to simulate pre-v1.9 untouched pending regular row
     dbMod.db.prepare('UPDATE allowance_rules SET is_active = 0 WHERE child_id = ?').run(jiwoo.id);
     dbMod.db.prepare('DELETE FROM money_settlements WHERE child_id = ?').run(jiwoo.id);
     dbMod.db.prepare("DELETE FROM allowance_entries WHERE child_id = ? AND entry_type = 'regular'").run(jiwoo.id);
+    dbMod.db.prepare("UPDATE settings SET praise_auto_settle_enabled = 1, praise_cycle_end_day = 0, praise_auto_settle_day = 0, praise_auto_settle_time_hhmm = '17:00', praise_auto_settle_last_week = '' WHERE id = 1").run();
     dbMod.db
       .prepare(
         `INSERT INTO allowance_entries
@@ -1200,37 +1226,38 @@ describe('Parent direct praise checks (auto-approve, bonus/penalty toggle, delet
       )
       .run(jiwoo.id, legacyRule.id, tue09, tue09);
 
-    // Default 10s tick must NOT promote existing entries
+    // Neither regular tick nor boot creates premature weekday settlements
     await praiseMod.runRegularAllowanceScheduler(tue22);
-    const openBeforeBoot = dbMod.db
-      .prepare("SELECT * FROM money_settlements WHERE child_id = ? AND status = 'requested'")
-      .all(jiwoo.id);
-    assert.equal(openBeforeBoot.length, 0);
-
-    // Boot call promotes untouched current-week pending regular allowance into unified auto-settlement request
     await praiseMod.runRegularAllowanceScheduler(tue22, null, { promoteExistingPending: true });
-    const openAfterBoot = dbMod.db
+    const openWeekday = dbMod.db
       .prepare("SELECT * FROM money_settlements WHERE child_id = ? AND status = 'requested'")
       .all(jiwoo.id);
-    assert.equal(openAfterBoot.length, 1);
-    assert.equal(openAfterBoot[0].source_device, 'scheduler');
+    assert.equal(openWeekday.length, 0);
 
-    // Approve + undo -> subsequent reboot must NOT resurrect the cancelled settlement!
+    // Closing-day auto-settlement requests it once at Sun 17:00
+    await praiseMod.runWeeklyAutoSettlementScheduler(sun17);
+    const openAtClose = dbMod.db
+      .prepare("SELECT * FROM money_settlements WHERE child_id = ? AND status = 'requested'")
+      .all(jiwoo.id);
+    assert.equal(openAtClose.length, 1);
+    assert.equal(openAtClose[0].source_device, 'scheduler');
+
+    // Approve + undo -> subsequent scheduler runs must NOT resurrect the cancelled settlement in the same week
     await praiseMod.reviewMoneySettlement({
-      settlementId: openAfterBoot[0].id,
+      settlementId: openAtClose[0].id,
       decision: 'approve',
       settlePendingRegular: true,
       actorName: '아빠',
-      nowMs: tue22 + 1000,
+      nowMs: sun17 + 1000,
     });
     praiseMod.undoMoneySettlement({
-      settlementId: openAfterBoot[0].id,
+      settlementId: openAtClose[0].id,
       actorName: '아빠',
       reason: '재부팅 복원 방지 테스트',
-      nowMs: tue22 + 2000,
+      nowMs: sun17 + 2000,
     });
 
-    await praiseMod.runRegularAllowanceScheduler(tue22 + 5000, null, { promoteExistingPending: true });
+    await praiseMod.runWeeklyAutoSettlementScheduler(sun17 + 5000);
     const openAfterReboot = dbMod.db
       .prepare("SELECT * FROM money_settlements WHERE child_id = ? AND status = 'requested'")
       .all(jiwoo.id);
@@ -1439,13 +1466,13 @@ describe('Toss multi-account, unified money+time settlement, weekly auto-request
     assert.equal(dbMod.computeWeekBalance(junwoo.id, curWeek, nowMs).totalAllowedMinutes, balBefore);
   });
 
-  test('weekly auto-settlement scheduler triggers at configured day/time (default Sun 17:00 KST) and skips already-settled children', async () => {
+  test('weekly auto-settlement scheduler triggers at configured day/time (default Sun 17:00 KST), preserves unapproved checks, and skips already-settled children', async () => {
     // Reset test data cleanly for both children
     dbMod.db.prepare('DELETE FROM praise_checks').run();
     dbMod.db.prepare('DELETE FROM money_settlements').run();
     dbMod.db.prepare('DELETE FROM time_requests').run();
     dbMod.db.prepare("DELETE FROM allowance_entries WHERE entry_type = 'regular' AND settlement_status = 'pending'").run();
-    dbMod.db.prepare("UPDATE settings SET praise_auto_settle_enabled = 1, praise_auto_settle_day = 0, praise_auto_settle_time_hhmm = '17:00', praise_auto_settle_last_week = '' WHERE id = 1").run();
+    dbMod.db.prepare("UPDATE settings SET praise_auto_settle_enabled = 1, praise_cycle_end_day = 0, praise_auto_settle_day = 0, praise_settle_open_day = 5, praise_settle_open_time_hhmm = '17:00', praise_auto_settle_time_hhmm = '17:00', praise_auto_settle_last_week = '' WHERE id = 1").run();
 
     const bothItem = praiseMod.createPraiseItem(
       {
@@ -1462,23 +1489,33 @@ describe('Toss multi-account, unified money+time settlement, weekly auto-request
       '아빠'
     );
 
-    // Jiwoo has unsettled money + penalty time; Junwoo has nothing (already settled)
-    praiseMod.upsertPraiseCheck({
+    // Jiwoo has 2 approved checks (unsettled money + penalty time) + 1 unconfirmed pending check; Junwoo has nothing
+    const cAch = praiseMod.upsertPraiseCheck({
       childId: jiwoo.id,
       itemId: bothItem.id,
-      checkDate: '2027-01-02',
+      checkDate: '2027-01-01',
       result: 'achieved',
       actorRole: 'child',
       actorName: jiwoo.name,
     });
-    praiseMod.upsertPraiseCheck({
+    const cMiss = praiseMod.upsertPraiseCheck({
       childId: jiwoo.id,
       itemId: bothItem.id,
-      checkDate: '2027-01-03',
+      checkDate: '2027-01-02',
       result: 'missed',
       actorRole: 'child',
       actorName: jiwoo.name,
     });
+    const cUnconfirmed = praiseMod.upsertPraiseCheck({
+      childId: jiwoo.id,
+      itemId: bothItem.id,
+      checkDate: '2027-01-03',
+      result: 'achieved',
+      actorRole: 'child',
+      actorName: jiwoo.name,
+    });
+    await praiseMod.reviewPraiseCheck({ checkId: cAch.id, decision: 'approve', actorName: '아빠' });
+    await praiseMod.reviewPraiseCheck({ checkId: cMiss.id, decision: 'approve', actorName: '아빠' });
 
     // Sunday 2027-01-03 16:59 KST -> NOT due yet
     const sun1659 = Date.parse('2027-01-03T16:59:00+09:00');
@@ -1486,7 +1523,7 @@ describe('Toss multi-account, unified money+time settlement, weekly auto-request
     assert.equal(rBefore.triggered, false);
     assert.equal(rBefore.reason, 'not_due');
 
-    // Sunday 2027-01-03 17:00 KST -> triggers for Jiwoo only!
+    // Sunday 2027-01-03 17:00 KST -> triggers for Jiwoo's approved checks only!
     const sun1700 = Date.parse('2027-01-03T17:00:00+09:00');
     const rDue = await praiseMod.runWeeklyAutoSettlementScheduler(sun1700);
     assert.equal(rDue.triggered, true);
@@ -1494,6 +1531,15 @@ describe('Toss multi-account, unified money+time settlement, weekly auto-request
     assert.equal(rDue.results[0].child_id, jiwoo.id);
     assert.ok(rDue.results[0].settlement_id);
     assert.ok(rDue.results[0].time_request_id);
+
+    // Unconfirmed child check must NOT be force-approved by background scheduler!
+    const unconfirmedAfter = dbMod.db.prepare('SELECT confirm_status, money_status FROM praise_checks WHERE id = ?').get(cUnconfirmed.id);
+    assert.equal(unconfirmedAfter.confirm_status, 'pending');
+    assert.equal(unconfirmedAfter.money_status, 'unsettled');
+
+    // Auto-created time request targets NEXT game week ('2027-01-04') so Sunday evening minutes don't vanish at midnight
+    const autoTimeReq = dbMod.db.prepare('SELECT target_week_start FROM time_requests WHERE id = ?').get(rDue.results[0].time_request_id);
+    assert.equal(autoTimeReq.target_week_start, '2027-01-04');
 
     // Running again at 17:05 -> already_ran (idempotent)
     const sun1705 = Date.parse('2027-01-03T17:05:00+09:00');
@@ -1513,19 +1559,27 @@ describe('Toss multi-account, unified money+time settlement, weekly auto-request
     });
     assert.equal(updRes.status, 200);
     assert.equal(updRes.json.auto_settle_settings.praise_auto_settle_day, 6);
+    assert.equal(updRes.json.auto_settle_settings.praise_cycle_end_day, 6);
     assert.equal(updRes.json.auto_settle_settings.praise_auto_settle_time_hhmm, '18:30');
 
     // Overview reflects updated auto-settle settings
     const ovRes = await api('/api/parent/overview', { cookie: parentCookie });
     assert.equal(ovRes.status, 200);
     assert.equal(ovRes.json.settings.praise_auto_settle_day, 6);
+    assert.equal(ovRes.json.settings.praise_cycle_end_day, 6);
     assert.equal(ovRes.json.settings.praise_auto_settle_time_hhmm, '18:30');
 
-    // Restore default Sun 17:00
+    // Restore default Sun 17:00 (open Fri 17:00)
     await api('/api/parent/praise/auto-settle-settings', {
       method: 'PUT',
       cookie: parentCookie,
-      body: { praise_auto_settle_enabled: true, praise_auto_settle_day: 0, praise_auto_settle_time_hhmm: '17:00' },
+      body: {
+        praise_auto_settle_enabled: true,
+        praise_cycle_end_day: 0,
+        praise_settle_open_day: 5,
+        praise_settle_open_time_hhmm: '17:00',
+        praise_auto_settle_time_hhmm: '17:00',
+      },
     });
   });
 
@@ -2065,6 +2119,542 @@ describe('Toss multi-account, unified money+time settlement, weekly auto-request
         .run(prevJunwoo.ha_notify_enabled, prevJunwoo.ha_sound_enabled, prevJunwoo.ha_webhook_url || '', prevJunwoo.id);
       hookServer.closeAllConnections?.();
       await new Promise((resolve) => hookServer.close(resolve));
+    }
+  });
+
+  test('child checks always wait for parent approval and unified child settlement request button/API stay locked until open window', async () => {
+    const item = praiseMod.createPraiseItem(
+      {
+        child_id: junwoo.id,
+        title: '10분 보너스 칭찬',
+        bonus_amount: 1000,
+        bonus_minutes: 10,
+        cycle: 'daily',
+        start_date: '2026-12-01',
+        requires_parent_confirm: false, // Even if false, child check must wait for parent approval
+      },
+      '아빠'
+    );
+
+    const beforePending = praiseMod.buildChildPraiseState(junwoo.id, '2026-12-29', Date.parse('2026-12-29T10:00:00+09:00')).summary
+      .pending_confirm_count;
+
+    // 1) Child checks achieved -> must be 'pending' and notify parents
+    const childCheckRes = await api(`/api/child/${junwoo.access_token}/praise/checks`, {
+      method: 'POST',
+      body: { item_id: item.id, check_date: '2026-12-29', result: 'achieved' },
+    });
+    assert.equal(childCheckRes.status, 201);
+    assert.equal(childCheckRes.json.check.confirm_status, 'pending');
+    assert.equal(childCheckRes.json.state.summary.pending_confirm_count, beforePending + 1);
+
+    // Check notifications_log recorded praise_check_submitted
+    const subLog = dbMod.db
+      .prepare("SELECT * FROM notifications_log WHERE child_id = ? AND event_type = 'praise_check_submitted' ORDER BY id DESC LIMIT 1")
+      .get(junwoo.id);
+    assert.ok(subLog);
+    assert.ok(subLog.title.includes('10분 보너스 칭찬'));
+
+    const prevUnapplied = praiseMod.buildChildPraiseState(junwoo.id, '2026-12-29', Date.parse('2026-12-29T10:00:00+09:00')).summary
+      .unapplied_net_minutes;
+
+    const prevStorage = globalThis.localStorage;
+    const store = new Map();
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    };
+    try {
+      const { createChildPraiseController } = await import('../src/views/childPraiseView.js');
+      const ctrl = createChildPraiseController({
+        getToken: () => junwoo.access_token,
+        getChildInfo: () => junwoo,
+        getRender: () => () => {},
+        showToast: () => {},
+      });
+
+      // While pending parent confirmation, child checklist button must show '확인 대기 중' with is-pending-confirm
+      const tuePendingState = praiseMod.buildChildPraiseState(junwoo.id, '2026-12-29', Date.parse('2026-12-29T11:00:00+09:00'));
+      ctrl.state.selectedDate = '2026-12-29';
+      ctrl.state.data = tuePendingState;
+      ctrl.state.loadedForKey = `${junwoo.id}:2026-12-29`;
+      const pendingHtml = ctrl.renderPanel();
+      assert.ok(pendingHtml.includes('확인 대기 중'), 'child check button must display 확인 대기 중 before parent approval');
+      assert.ok(pendingHtml.includes('is-pending-confirm'));
+
+      // 2) Parent approves the check
+      const revRes = await api(`/api/parent/praise/checks/${childCheckRes.json.check.id}/review`, {
+        method: 'POST',
+        cookie: parentCookie,
+        body: { decision: 'approve' },
+      });
+      assert.equal(revRes.status, 200);
+      assert.equal(revRes.json.check.confirm_status, 'approved');
+
+      // 3) On Wednesday (weekday), API rejects both time request and unified request with 403 and UI disables unified request button
+      const wedMs = Date.parse('2026-12-30T15:00:00+09:00');
+      const wedState = praiseMod.buildChildPraiseState(junwoo.id, '2026-12-30', wedMs);
+      assert.equal(wedState.summary.unapplied_net_minutes, prevUnapplied + 10);
+      assert.equal(wedState.settlement_window.allowed, false);
+      await assert.rejects(
+        () => praiseMod.createTimeRequest({ child: junwoo, targetWeek: 'current', nowMs: wedMs }),
+        (err) => err.status === 403
+      );
+      await assert.rejects(
+        () => praiseMod.createUnifiedChildSettlementRequest({ child: junwoo, targetWeek: 'current', nowMs: wedMs }),
+        (err) => err.status === 403
+      );
+
+      ctrl.state.selectedDate = '2026-12-30';
+      ctrl.state.data = wedState;
+      ctrl.state.loadedForKey = `${junwoo.id}:2026-12-30`;
+      const wedHtml = ctrl.renderPanel();
+      assert.ok(wedHtml.includes('data-action="cp-open-settle-req" disabled'), 'unified settlement request button must be disabled on weekday');
+      assert.ok(!wedHtml.includes('cp-open-time-req'), 'legacy cramped 3-button layout must be consolidated');
+
+      // 4) On Friday 17:30, UI enables unified request button and opens unified money+time request modal
+      const friMs = Date.parse('2027-01-01T17:30:00+09:00');
+      const friState = praiseMod.buildChildPraiseState(junwoo.id, '2027-01-01', friMs);
+      assert.equal(friState.settlement_window.allowed, true);
+      ctrl.state.selectedDate = '2027-01-01';
+      ctrl.state.data = friState;
+      ctrl.state.loadedForKey = `${junwoo.id}:2027-01-01`;
+      const friHtml = ctrl.renderPanel();
+      assert.ok(friHtml.includes('data-action="cp-open-settle-req" '), 'unified settlement request button must be enabled on Fri 17:00+');
+      assert.ok(!friHtml.includes('data-action="cp-open-settle-req" disabled'));
+
+      await ctrl.handleClick({ dataset: { action: 'cp-open-settle-req' } });
+      const modalHtml = ctrl.renderModal();
+      assert.ok(modalHtml.includes('data-action="cp-submit-settle-req"'));
+      assert.ok(modalHtml.includes('시간을 반영할 주차 선택'));
+      assert.ok(modalHtml.includes('data-action="cp-time-week" data-val="current"'));
+      assert.ok(modalHtml.includes('data-action="cp-time-week" data-val="next"'));
+    } finally {
+      if (prevStorage === undefined) delete globalThis.localStorage;
+      else globalThis.localStorage = prevStorage;
+    }
+  });
+
+  test('supports 7-day configurable Monday closing cycle (Tue~Mon praise week, rotated calendar, weekly quota, holiday early-open, and Mon 17:00 auto-settle) while keeping Mon~Sun game timer intact', async () => {
+    const wcalMod = await import('../src/views/weeklyCalendar.js');
+    dbMod.db.prepare('DELETE FROM praise_checks').run();
+    dbMod.db.prepare('DELETE FROM money_settlements').run();
+    dbMod.db.prepare('DELETE FROM time_requests').run();
+    dbMod.db.prepare('DELETE FROM holidays').run();
+    dbMod.db.prepare("DELETE FROM allowance_entries WHERE entry_type = 'regular' AND settlement_status = 'pending'").run();
+
+    try {
+      // Configure Monday (1) closing -> praise week runs Tue(2) ~ Mon(1), open Sat(6) 15:00, auto-request Mon(1) 17:00
+      const cfgRes = await api('/api/parent/praise/auto-settle-settings', {
+        method: 'PUT',
+        cookie: parentCookie,
+        body: {
+          praise_cycle_end_day: 1, // Monday closing
+          praise_settle_open_day: 6, // Saturday
+          praise_settle_open_time_hhmm: '15:00',
+          praise_settle_holiday_early_open: true,
+          praise_auto_settle_enabled: true,
+          praise_auto_settle_time_hhmm: '17:00',
+        },
+      });
+      assert.equal(cfgRes.status, 200);
+      assert.equal(cfgRes.json.auto_settle_settings.praise_cycle_end_day, 1);
+      assert.equal(cfgRes.json.auto_settle_settings.praise_week_start_day, 2); // Tuesday
+
+      // Rotated weekly calendar columns must start on Tuesday ('화') and end on Monday ('월')
+      assert.deepEqual(wcalMod.getRotatedDowShort(2), ['화', '수', '목', '금', '토', '일', '월']);
+      assert.equal(wcalMod.getWeekStartYmd('2027-01-04', 2), '2026-12-29'); // Mon Jan 4 belongs to Tue Dec 29 praise week!
+
+      // Game timer snapshot on Monday Jan 4 must stay Mon~Sun ('2027-01-04'), while praise_week_start is '2026-12-29' (Tue~Mon)
+      const monNoonMs = Date.parse('2027-01-04T12:00:00+09:00');
+      const snap = dbMod.computeChildSnapshot(jiwoo.id, monNoonMs);
+      assert.equal(snap.week.week_start, '2027-01-04');
+      assert.equal(snap.week.praise_week_start, '2026-12-29');
+      assert.equal(snap.week.praise_week_end, '2027-01-04');
+
+      // Weekly target_count=2 item shares quota across Tue Dec 29 ~ Mon Jan 4 (Sunday Jan 3 + Monday Jan 4 = 2/2!)
+      const wkItem = praiseMod.createPraiseItem(
+        {
+          child_id: jiwoo.id,
+          title: '화~월 주2회 독서',
+          cycle: 'weekly',
+          target_count: 2,
+          bonus_amount: 1500,
+          bonus_minutes: 15,
+          start_date: '2026-12-01',
+        },
+        '아빠'
+      );
+      praiseMod.upsertPraiseCheck({
+        childId: jiwoo.id,
+        itemId: wkItem.id,
+        checkDate: '2026-12-30', // Wednesday
+        result: 'achieved',
+        actorRole: 'parent',
+        actorName: '아빠',
+      });
+      praiseMod.upsertPraiseCheck({
+        childId: jiwoo.id,
+        itemId: wkItem.id,
+        checkDate: '2027-01-04', // Monday (last day of Tue~Mon praise week!)
+        result: 'achieved',
+        actorRole: 'parent',
+        actorName: '아빠',
+      });
+      // Attempting a 3rd check in the same Tue~Mon week (on Sunday Jan 3) must hit the 2/2 weekly quota!
+      assert.throws(
+        () =>
+          praiseMod.upsertPraiseCheck({
+            childId: jiwoo.id,
+            itemId: wkItem.id,
+            checkDate: '2027-01-03',
+            result: 'achieved',
+            actorRole: 'parent',
+            actorName: '아빠',
+          }),
+        (err) => err.status === 409
+      );
+
+      // Settlement window: Friday Jan 1 18:00 is CLOSED (since open day is Saturday 15:00), unless Friday is a registered holiday!
+      const fri18Ms = Date.parse('2027-01-01T18:00:00+09:00');
+      assert.equal(praiseMod.buildChildPraiseState(jiwoo.id, '2027-01-01', fri18Ms).settlement_window.allowed, false);
+
+      // Register Jan 1 as a holiday for Jiwoo -> holiday early-open opens the window immediately!
+      dbMod.db
+        .prepare(
+          'INSERT INTO holidays (child_id, week_start, holiday_date, title, bonus_minutes, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        )
+        .run(jiwoo.id, '2026-12-28', '2027-01-01', '신정 휴일', 60, '아빠', fri18Ms);
+      const friHolidayWin = praiseMod.buildChildPraiseState(jiwoo.id, '2027-01-01', fri18Ms).settlement_window;
+      assert.equal(friHolidayWin.allowed, true);
+      assert.equal(friHolidayWin.is_holiday_early_open, true);
+
+      // Saturday Jan 2 15:30 is normally open; Sunday Jan 3 17:00 does NOT trigger auto-settlement (closing day is Monday!)
+      const sun17Ms = Date.parse('2027-01-03T17:00:00+09:00');
+      const rSun = await praiseMod.runWeeklyAutoSettlementScheduler(sun17Ms);
+      assert.equal(rSun.triggered, false);
+
+      // Monday Jan 4 17:00 (closing day!) triggers auto-settlement for Tue Dec 29 ~ Mon Jan 4 praise week
+      dbMod.db.prepare("UPDATE settings SET praise_auto_settle_last_week = '' WHERE id = 1").run();
+      const mon17Ms = Date.parse('2027-01-04T17:00:00+09:00');
+      const rMon = await praiseMod.runWeeklyAutoSettlementScheduler(mon17Ms);
+      assert.equal(rMon.triggered, true);
+      assert.equal(rMon.week_start, '2026-12-29');
+      const jRes = rMon.results.find((r) => r.child_id === jiwoo.id);
+      assert.ok(jRes?.settlement_id);
+      assert.ok(jRes?.time_request_id);
+    } finally {
+      dbMod.db.prepare('DELETE FROM holidays').run();
+      await api('/api/parent/praise/auto-settle-settings', {
+        method: 'PUT',
+        cookie: parentCookie,
+        body: {
+          praise_cycle_end_day: 0,
+          praise_settle_open_day: 5,
+          praise_settle_open_time_hhmm: '17:00',
+          praise_settle_holiday_early_open: true,
+          praise_auto_settle_enabled: true,
+          praise_auto_settle_time_hhmm: '17:00',
+        },
+      });
+    }
+  });
+
+  test('supports unified child settlement request, Saturday merge into open request, and re-request after partial settlement', async () => {
+    dbMod.db.prepare('DELETE FROM praise_checks WHERE child_id = ?').run(junwoo.id);
+    dbMod.db.prepare('DELETE FROM money_settlements WHERE child_id = ?').run(junwoo.id);
+    dbMod.db.prepare('DELETE FROM time_requests WHERE child_id = ?').run(junwoo.id);
+
+    const item = praiseMod.createPraiseItem(
+      {
+        child_id: junwoo.id,
+        title: '통합요청·병합 테스트',
+        cycle: 'daily',
+        bonus_amount: 1000,
+        bonus_minutes: 10,
+        start_date: '2026-12-01',
+      },
+      '아빠'
+    );
+
+    const cThu = praiseMod.upsertPraiseCheck({
+      childId: junwoo.id,
+      itemId: item.id,
+      checkDate: '2026-12-31',
+      result: 'achieved',
+      actorRole: 'parent',
+      actorName: '아빠',
+    });
+    const cFri = praiseMod.upsertPraiseCheck({
+      childId: junwoo.id,
+      itemId: item.id,
+      checkDate: '2027-01-01',
+      result: 'achieved',
+      actorRole: 'parent',
+      actorName: '아빠',
+    });
+
+    // 1) Friday 18:00 unified request creates 1 money_settlement (2,000원) + 1 time_request (+20분)
+    const fri18Ms = Date.parse('2027-01-01T18:00:00+09:00');
+    const req1 = await praiseMod.createUnifiedChildSettlementRequest({
+      child: junwoo,
+      targetWeek: 'current',
+      sourceDevice: 'child_ui',
+      nowMs: fri18Ms,
+    });
+    assert.equal(req1.settlement.net_amount, 2000);
+    assert.equal(req1.settlement.item_count, 2);
+    assert.equal(req1.time_request.net_minutes, 20);
+
+    // 2) New check approved on Saturday -> re-request merges into the SAME open settlement & time_request IDs!
+    praiseMod.upsertPraiseCheck({
+      childId: junwoo.id,
+      itemId: item.id,
+      checkDate: '2027-01-02',
+      result: 'achieved',
+      actorRole: 'parent',
+      actorName: '아빠',
+    });
+    const sat12Ms = Date.parse('2027-01-02T12:00:00+09:00');
+    const satStateBeforeMerge = praiseMod.buildChildPraiseState(junwoo.id, '2027-01-02', sat12Ms);
+    assert.equal(satStateBeforeMerge.settlement_window.can_request, true);
+    assert.equal(satStateBeforeMerge.settlement_window.already_requested_this_week, false);
+
+    const req2 = await praiseMod.createUnifiedChildSettlementRequest({
+      child: junwoo,
+      targetWeek: 'current',
+      sourceDevice: 'child_ui',
+      nowMs: sat12Ms,
+    });
+    assert.equal(req2.settlement.id, req1.settlement.id, 'must merge into existing open money_settlement');
+    assert.equal(req2.settlement.net_amount, 3000);
+    assert.equal(req2.settlement.item_count, 3);
+    assert.equal(req2.time_request.id, req1.time_request.id, 'must merge into existing open time_request');
+    assert.equal(req2.time_request.net_minutes, 30);
+
+    // 3) Parent partially settles ONLY cThu (1,000원 / +10분) -> remaining 2 items stay unsettled or can be re-requested without 1/week lock!
+    const partialRes = await api('/api/parent/praise/settlements/execute', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        child_id: junwoo.id,
+        settle_now: true,
+        selected_money_check_ids: [cThu.id],
+        selected_time_check_ids: [cThu.id],
+        time_apply_mode: 'current',
+      },
+    });
+    assert.equal(partialRes.status, 200);
+    // Cancel remaining split open request to simulate child later re-requesting remaining items on Sunday
+    const remOpen = dbMod.db
+      .prepare("SELECT id FROM money_settlements WHERE child_id = ? AND status = 'requested'")
+      .all(junwoo.id);
+    for (const s of remOpen) {
+      await praiseMod.reviewMoneySettlement({
+        settlementId: s.id,
+        decision: 'reject',
+        rejectionReason: '일요일에 다시 요청',
+        actorName: '아빠',
+      });
+    }
+    const remTime = dbMod.db
+      .prepare("SELECT id FROM time_requests WHERE child_id = ? AND status = 'requested'")
+      .all(junwoo.id);
+    for (const t of remTime) {
+      await praiseMod.reviewTimeRequest({
+        timeRequestId: t.id,
+        decision: 'reject',
+        rejectionReason: '일요일에 다시 요청',
+        actorName: '아빠',
+      });
+    }
+
+    const sun14Ms = Date.parse('2027-01-03T14:00:00+09:00');
+    const sunWin = praiseMod.buildChildPraiseState(junwoo.id, '2027-01-03', sun14Ms).settlement_window;
+    assert.equal(sunWin.can_request, true, 'partial settlement earlier in the week must not lock Sunday re-request');
+    const req3 = await praiseMod.createUnifiedChildSettlementRequest({
+      child: junwoo,
+      targetWeek: 'next',
+      sourceDevice: 'child_ui',
+      nowMs: sun14Ms,
+    });
+    assert.equal(req3.settlement.net_amount, 2000);
+    assert.equal(req3.time_request.net_minutes, 20);
+    assert.ok(cFri.id);
+  });
+
+  test('supports one-click batch check approval with quota guard and clamps past-week time requests on Monday morning approval', async () => {
+    dbMod.db.prepare('DELETE FROM praise_checks WHERE child_id = ?').run(jiwoo.id);
+    dbMod.db.prepare('DELETE FROM time_requests WHERE child_id = ?').run(jiwoo.id);
+
+    const quotaItem = praiseMod.createPraiseItem(
+      {
+        child_id: jiwoo.id,
+        title: '일괄승인 주1회 항목',
+        cycle: 'weekly',
+        target_count: 1,
+        bonus_amount: 500,
+        bonus_minutes: 25,
+        start_date: '2026-12-01',
+      },
+      '아빠'
+    );
+
+    // Insert 2 pending checks for a weekly target_count=1 item in the same week -> batch review approves 1 and skips 1
+    const ckA = praiseMod.upsertPraiseCheck({
+      childId: jiwoo.id,
+      itemId: quotaItem.id,
+      checkDate: '2026-12-29',
+      result: 'achieved',
+      actorRole: 'child',
+      actorName: jiwoo.name,
+    });
+    // Temporarily raise target_count to 2 to simulate concurrent pending submissions, then set back to 1 before batch approval
+    dbMod.db.prepare('UPDATE praise_items SET target_count = 2 WHERE id = ?').run(quotaItem.id);
+    const ckB = praiseMod.upsertPraiseCheck({
+      childId: jiwoo.id,
+      itemId: quotaItem.id,
+      checkDate: '2026-12-30',
+      result: 'achieved',
+      actorRole: 'child',
+      actorName: jiwoo.name,
+    });
+    dbMod.db.prepare('UPDATE praise_items SET target_count = 1 WHERE id = ?').run(quotaItem.id);
+
+    const batchRes = await api('/api/parent/praise/checks/batch-review', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { child_id: jiwoo.id },
+    });
+    assert.equal(batchRes.status, 200);
+    assert.equal(batchRes.json.approved_count, 1);
+    assert.equal(batchRes.json.skipped_quota_count, 1);
+    assert.equal(dbMod.db.prepare('SELECT confirm_status FROM praise_checks WHERE id = ?').get(ckA.id).confirm_status, 'approved');
+    assert.equal(dbMod.db.prepare('SELECT confirm_status FROM praise_checks WHERE id = ?').get(ckB.id).confirm_status, 'pending');
+
+    // Sunday evening child requests 'current' game week ('2026-12-28'), but parent approves on Monday morning ('2027-01-04') after rollover!
+    const sun18Ms = Date.parse('2027-01-03T18:00:00+09:00');
+    const tReq = await praiseMod.createTimeRequest({
+      child: jiwoo,
+      targetWeek: 'current',
+      sourceDevice: 'child_ui',
+      nowMs: sun18Ms,
+    });
+    assert.equal(tReq.target_week_start, '2026-12-28');
+
+    const mon09Ms = Date.parse('2027-01-04T09:00:00+09:00');
+    // Ensure new Monday weekly ledger exists (simulating Monday 00:00 rollover)
+    dbMod.computeChildSnapshot(jiwoo.id, mon09Ms);
+    const beforeMonAllowed = dbMod.computeWeekBalance(jiwoo.id, '2027-01-04', mon09Ms).totalAllowedMinutes;
+
+    const approvedReq = await praiseMod.reviewTimeRequest({
+      timeRequestId: tReq.id,
+      decision: 'approve',
+      actorName: '아빠',
+      nowMs: mon09Ms,
+    });
+    assert.equal(approvedReq.time_request.target_week_start, '2027-01-04', 'must clamp closed past week to current open Monday ledger');
+    const afterMonAllowed = dbMod.computeWeekBalance(jiwoo.id, '2027-01-04', mon09Ms).totalAllowedMinutes;
+    assert.equal(afterMonAllowed, beforeMonAllowed + 25);
+  });
+
+  test('parentPraiseView renders batch-approve bar, 1-week vs 6-week calendar summary, and responsive mobile cards for allowance and audit', async () => {
+    const prevStorage = globalThis.localStorage;
+    const store = new Map();
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    };
+    try {
+      const { createParentPraiseController } = await import('../src/views/parentPraiseView.js');
+      const ctrl = createParentPraiseController({
+        getChildren: () => [jiwoo, junwoo],
+        getOverviewSettings: () => ({
+          praise_cycle_end_day: 1,
+          praise_week_start_day: 2,
+          praise_settle_open_day: 6,
+          praise_settle_open_time_hhmm: '15:00',
+          praise_auto_settle_enabled: true,
+          praise_auto_settle_time_hhmm: '17:00',
+        }),
+        getRender: () => () => {},
+        onReloadOverview: async () => {},
+      });
+      ctrl.state.initialized = true;
+
+      // 1) Inbox batch-approve bar + unified settlement hub
+      ctrl.state.subTab = 'inbox';
+      ctrl.state.inboxPanelMode = 'review';
+      ctrl.state.inbox = {
+        summary: { check_confirms: 2, item_requests: 0, money_settlements: 1, time_requests: 0, regular_allowances: 0, total: 3 },
+        check_confirms: [
+          { id: 501, child_id: jiwoo.id, child_name: jiwoo.name, check_date: '2026-12-30', result: 'achieved', snapshot_title: '독서', snapshot_bonus_amount: 500, snapshot_bonus_minutes: 0 },
+          { id: 502, child_id: junwoo.id, child_name: junwoo.name, check_date: '2026-12-30', result: 'achieved', snapshot_title: '방정리', snapshot_bonus_amount: 500, snapshot_bonus_minutes: 10 },
+        ],
+        item_requests: [],
+        money_settlements: [{ id: 601, child_id: jiwoo.id, child_name: jiwoo.name, net_amount: 1500, item_count: 2 }],
+        time_requests: [],
+        pending_regular_entries: [],
+        manual_settle_candidates: [
+          {
+            child_id: jiwoo.id,
+            child_name: jiwoo.name,
+            pending_check_count: 1,
+            pending_check_money_net: 500,
+            unsettled_check_count: 0,
+            unsettled_net_amount: 0,
+            requested_settlement_count: 1,
+            requested_settlement_net: 1500,
+            pending_regular_amount: 0,
+          },
+        ],
+      };
+      const inboxHtml = ctrl.renderPanel();
+      assert.ok(inboxHtml.includes('pp-batch-approve-checks'));
+      assert.ok(inboxHtml.includes('전체 2건 한 번에 승인'));
+      assert.ok(inboxHtml.includes('통합 정산 허브'));
+      assert.ok(inboxHtml.includes('요청 도착'));
+      assert.ok(inboxHtml.includes('화~월 · 오픈 토 15:00'));
+
+      // 2) History calendar: 1-week collapsed shows '주간 합계', 6-week expanded shows '월 전체'
+      ctrl.state.subTab = 'history';
+      ctrl.state.historyViewMode = 'calendar';
+      ctrl.state.calendarAllSummaryRows = [
+        { id: 1, child_id: jiwoo.id, check_date: '2026-12-30', result: 'achieved', confirm_status: 'approved', snapshot_bonus_amount: 1000, snapshot_bonus_minutes: 0 },
+        { id: 2, child_id: jiwoo.id, check_date: '2026-12-10', result: 'achieved', confirm_status: 'approved', snapshot_bonus_amount: 2000, snapshot_bonus_minutes: 0 },
+      ];
+      const collapsedHistHtml = ctrl.renderPanel();
+      assert.ok(collapsedHistHtml.includes('주간 합계'), 'collapsed 1-week calendar must display weekly summary');
+      await ctrl.handleClick({ dataset: { action: 'pp-wcal-toggle' } }, {});
+      const expandedHistHtml = ctrl.renderPanel();
+      assert.ok(expandedHistHtml.includes('월 전체'), 'expanded 6-week calendar must display monthly summary');
+
+      // 3) Allowance & Audit mobile cards
+      ctrl.state.subTab = 'allowance';
+      ctrl.state.allowance = {
+        balances: [{ child_id: jiwoo.id, child_name: jiwoo.name, balance: 5000 }],
+        rules: [],
+        entries: [
+          { id: 701, child_id: jiwoo.id, child_name: jiwoo.name, entry_date: '2026-12-30', entry_type: 'gift', title: '새해 용돈', amount: 5000, settlement_status: 'settled', source_person: '할머니' },
+        ],
+        totals: { irregular: 5000, praise_bonus: 0, expense: 0 },
+      };
+      const allowHtml = ctrl.renderPanel();
+      assert.ok(allowHtml.includes('records-table-mobile'));
+      assert.ok(allowHtml.includes('praise-mobile-card'));
+
+      ctrl.state.subTab = 'audit';
+      ctrl.state.auditLogs = [
+        { id: 801, created_at: Date.now(), requested_by_name: jiwoo.name, actor_name: '아빠', source: 'web_ui', entity_type: 'praise_check', action: 'approve', before_json: '{}', after_json: '{}' },
+      ];
+      const auditHtml = ctrl.renderPanel();
+      assert.ok(auditHtml.includes('records-table-mobile'));
+      assert.ok(auditHtml.includes('praise-mobile-card'));
+    } finally {
+      if (prevStorage === undefined) delete globalThis.localStorage;
+      else globalThis.localStorage = prevStorage;
     }
   });
 });

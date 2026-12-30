@@ -8,10 +8,13 @@ import {
   upsertPraiseCheck,
   deletePraiseCheck,
   notifyParentDirectCheck,
+  notifyChildCheckSubmitted,
   reviewPraiseCheck,
+  batchReviewPraiseChecks,
   createItemRequest,
   reviewItemRequest,
   createMoneySettlementRequest,
+  createUnifiedChildSettlementRequest,
   reviewMoneySettlement,
   undoMoneySettlement,
   executeParentSettlement,
@@ -104,6 +107,7 @@ export async function handleChildPraiseRoute({
         actorName: child.name,
         sourceDevice,
       });
+      await notifyChildCheckSubmitted({ child, check });
       broadcastUpdate(child.id);
       return sendJson(res, 201, {
         ok: true,
@@ -181,6 +185,23 @@ export async function handleChildPraiseRoute({
       return sendJson(res, 201, {
         ok: true,
         settlement: created,
+        state: buildChildPraiseState(child.id, null, Date.now()),
+      });
+    }
+
+    if (method === 'POST' && subPath === '/praise/request-settlement') {
+      const body = await readJsonBody(req);
+      const result = await createUnifiedChildSettlementRequest({
+        child,
+        targetWeek: body.target_week || 'current',
+        targetWeekStart: body.target_week_start || null,
+        note: body.note || '',
+        sourceDevice,
+      });
+      broadcastUpdate(child.id);
+      return sendJson(res, 201, {
+        ok: true,
+        ...result,
         state: buildChildPraiseState(child.id, null, Date.now()),
       });
     }
@@ -479,6 +500,19 @@ export async function handleParentPraiseRoute({
       }
       broadcastUpdate(result.child_id ?? null);
       return sendJson(res, 200, { ...result, pending_summary: getPraisePendingSummary() });
+    }
+
+    if (method === 'POST' && pathname === '/api/parent/praise/checks/batch-review') {
+      const body = await readJsonBody(req);
+      const cidRaw = body.child_id;
+      const cid = cidRaw != null && cidRaw !== '' && cidRaw !== 'all' ? Number(cidRaw) : null;
+      const result = await batchReviewPraiseChecks({
+        childId: Number.isInteger(cid) ? cid : null,
+        checkIds: Array.isArray(body.check_ids) ? body.check_ids : null,
+        actorName: session.actor,
+      });
+      broadcastUpdate(null);
+      return sendJson(res, 200, { ok: true, ...result, pending_summary: getPraisePendingSummary() });
     }
 
     const checkReviewMatch = pathname.match(/^\/api\/parent\/praise\/checks\/(\d+)\/review$/);

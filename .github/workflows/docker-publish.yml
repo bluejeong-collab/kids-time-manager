@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - initial-setup
+      - 'test-*'
   workflow_dispatch:
 
 permissions:
@@ -51,7 +52,8 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ github.ref_name == 'main' || github.ref_name == 'initial-setup' }}
+            type=ref,event=branch
             type=sha,prefix=sha-
 
       - name: Prepare build metadata

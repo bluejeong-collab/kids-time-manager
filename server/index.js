@@ -350,8 +350,31 @@ function buildParentOverview(nowMs = Date.now()) {
       praise_remind_interval_minutes: Number(settings.praise_remind_interval_minutes || 120),
       praise_remind_quiet_start: settings.praise_remind_quiet_start || '22:00',
       praise_remind_quiet_end: settings.praise_remind_quiet_end || '08:00',
+      praise_cycle_end_day: Number.isInteger(Number(settings.praise_cycle_end_day))
+        ? ((Number(settings.praise_cycle_end_day) % 7) + 7) % 7
+        : Number.isInteger(Number(settings.praise_auto_settle_day))
+          ? ((Number(settings.praise_auto_settle_day) % 7) + 7) % 7
+          : 0,
+      praise_week_start_day:
+        ((Number.isInteger(Number(settings.praise_cycle_end_day))
+          ? Number(settings.praise_cycle_end_day)
+          : Number.isInteger(Number(settings.praise_auto_settle_day))
+            ? Number(settings.praise_auto_settle_day)
+            : 0) +
+          8) %
+        7,
+      praise_settle_open_day: Number.isInteger(Number(settings.praise_settle_open_day))
+        ? ((Number(settings.praise_settle_open_day) % 7) + 7) % 7
+        : 5,
+      praise_settle_open_time_hhmm: settings.praise_settle_open_time_hhmm || '17:00',
+      praise_settle_holiday_early_open:
+        settings.praise_settle_holiday_early_open !== 0 && settings.praise_settle_holiday_early_open !== false,
       praise_auto_settle_enabled: settings.praise_auto_settle_enabled !== 0 && settings.praise_auto_settle_enabled !== false,
-      praise_auto_settle_day: Number.isInteger(Number(settings.praise_auto_settle_day)) ? Number(settings.praise_auto_settle_day) : 0,
+      praise_auto_settle_day: Number.isInteger(Number(settings.praise_cycle_end_day))
+        ? ((Number(settings.praise_cycle_end_day) % 7) + 7) % 7
+        : Number.isInteger(Number(settings.praise_auto_settle_day))
+          ? ((Number(settings.praise_auto_settle_day) % 7) + 7) % 7
+          : 0,
       praise_auto_settle_time_hhmm: settings.praise_auto_settle_time_hhmm || '17:00',
       praise_auto_settle_last_week: settings.praise_auto_settle_last_week || '',
     },

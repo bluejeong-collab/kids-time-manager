@@ -2657,7 +2657,85 @@ describe('Toss multi-account, unified money+time settlement, weekly auto-request
       else globalThis.localStorage = prevStorage;
     }
   });
+
+  test('notifies child phone and tablet once per praise cycle when the settlement request window opens', async () => {
+    const cfgRes = await api('/api/parent/praise/auto-settle-settings', {
+      method: 'PUT',
+      cookie: parentCookie,
+      body: {
+        praise_cycle_end_day: 0,
+        praise_settle_open_day: 5,
+        praise_settle_open_time_hhmm: '17:00',
+        praise_settle_holiday_early_open: true,
+        praise_auto_settle_enabled: true,
+        praise_auto_settle_time_hhmm: '17:00',
+      },
+    });
+    assert.equal(cfgRes.status, 200);
+    dbMod.db.prepare('DELETE FROM holidays').run();
+    dbMod.db.prepare('DELETE FROM praise_window_notices').run();
+    dbMod.db.prepare("UPDATE settings SET praise_auto_settle_last_week = '' WHERE id = 1").run();
+
+    const item = praiseMod.createPraiseItem(
+      {
+        child_id: jiwoo.id,
+        title: '정산 오픈 알림 테스트',
+        cycle: 'daily',
+        target_count: 1,
+        bonus_amount: 700,
+        bonus_minutes: 7,
+        start_date: '2027-02-01',
+      },
+      '아빠'
+    );
+    praiseMod.upsertPraiseCheck({
+      childId: jiwoo.id,
+      itemId: item.id,
+      checkDate: '2027-02-03',
+      result: 'achieved',
+      actorRole: 'parent',
+      actorName: '아빠',
+    });
+
+    const logCount = () =>
+      Number(
+        dbMod.db
+          .prepare("SELECT COUNT(*) AS c FROM notifications_log WHERE child_id = ? AND event_type = 'praise_settle_window_open'")
+          .get(jiwoo.id).c
+      );
+    const sentFor = (r) => r.sent.filter((x) => x.child_id === jiwoo.id);
+    const before = logCount();
+
+    // Before open (Thu evening, Fri 16:59): nothing
+    assert.equal(sentFor(await praiseMod.runSettlementWindowOpenNotifier(Date.parse('2027-02-04T20:00:00+09:00'))).length, 0);
+    assert.equal(sentFor(await praiseMod.runSettlementWindowOpenNotifier(Date.parse('2027-02-05T16:59:00+09:00'))).length, 0);
+
+    // Fri 17:00: exactly one alert for this praise week
+    const r1 = sentFor(await praiseMod.runSettlementWindowOpenNotifier(Date.parse('2027-02-05T17:00:00+09:00')));
+    assert.equal(r1.length, 1);
+    assert.equal(r1[0].week_start, '2027-02-01');
+    assert.equal(logCount(), before + 1);
+    const logRow = dbMod.db
+      .prepare("SELECT title, body FROM notifications_log WHERE child_id = ? AND event_type = 'praise_settle_window_open' ORDER BY id DESC LIMIT 1")
+      .get(jiwoo.id);
+    assert.ok(logRow.title.includes('정산 요청 시간'));
+    assert.ok(logRow.body.includes('일요일 17:00 자동 정산 전까지'));
+
+    // Later ticks in the same week: no duplicates
+    assert.equal(sentFor(await praiseMod.runSettlementWindowOpenNotifier(Date.parse('2027-02-05T17:05:00+09:00'))).length, 0);
+    assert.equal(sentFor(await praiseMod.runSettlementWindowOpenNotifier(Date.parse('2027-02-06T10:00:00+09:00'))).length, 0);
+    assert.equal(logCount(), before + 1);
+
+    // Next praise week opens again -> one more alert
+    const r2 = sentFor(await praiseMod.runSettlementWindowOpenNotifier(Date.parse('2027-02-12T17:00:10+09:00')));
+    assert.equal(r2.length, 1);
+    assert.equal(r2[0].week_start, '2027-02-08');
+
+    // Push targeting for child alerts covers child phone + tablet subscriptions, never parent subscriptions
+    const subs = dbMod.getTargetPushSubscriptionsForChildAlert(jiwoo.id, null, { ignoreAppNotifyGate: true });
+    assert.ok(subs.every((s) => s.role === 'child' || s.role === 'tablet'));
+
+    dbMod.db.prepare('DELETE FROM praise_checks WHERE item_id = ?').run(item.id);
+    dbMod.db.prepare('DELETE FROM praise_items WHERE id = ?').run(item.id);
+  });
 });
-
-
-

@@ -398,6 +398,15 @@ export function initSchema() {
       updated_at INTEGER NOT NULL
     );
 
+    -- 정산 요청 창 오픈 알림: 자녀별·칭찬 주기별 1회 발송 기록
+    CREATE TABLE IF NOT EXISTS praise_window_notices (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+      week_start TEXT NOT NULL,
+      notified_at INTEGER NOT NULL,
+      UNIQUE(child_id, week_start)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_sessions_child_week ON sessions(child_id, week_start);
     CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
     CREATE INDEX IF NOT EXISTS idx_holidays_child_date ON holidays(child_id, holiday_date);

@@ -4692,3 +4692,75 @@ export async function runWeeklyAutoSettlementScheduler(nowMs = Date.now(), broad
   return { triggered: true, week_start: weekStart, results };
 }
 
+/**
+ * 정산 요청 창이 열리면 자녀 폰·태블릿으로 1회 알림.
+ * - getSettlementWindowStatus().allowed 가 처음 true 가 되는 시점을 사용하므로
+ *   오픈 요일/시각 변경과 공휴일 조기 오픈을 자동으로 따른다.
+ * - 요청할 승인 항목이 없으면 기록하지 않고 대기 → 같은 주기 안에 항목이 생기면 그때 1회 발송.
+ * - 이미 요청이 모든 항목을 덮고 있거나, 이번 주기 자동 정산이 이미 실행됐으면 발송하지 않는다.
+ */
+export async function runSettlementWindowOpenNotifier(nowMs = Date.now()) {
+  const cfg = getAutoSettleSettings();
+  const children = getAllChildren();
+  const sent = [];
+
+  for (const child of children) {
+    const win = getSettlementWindowStatus(child.id, nowMs);
+    if (!win.allowed) continue;
+    if (cfg.praise_auto_settle_enabled && cfg.praise_auto_settle_last_week === win.week_start) continue;
+
+    const already = db
+      .prepare('SELECT id FROM praise_window_notices WHERE child_id = ? AND week_start = ? LIMIT 1')
+      .get(child.id, win.week_start);
+    if (already) continue;
+    if (win.already_requested_this_week) continue;
+
+    const moneyChecks = getEligibleMoneyChecks(child.id);
+    const money = summarizeMoneyChecks(moneyChecks);
+    const moneyCount = moneyChecks.length;
+    const timeChecks = getEligibleTimeChecks(child.id);
+    const time = summarizeTimeChecks(timeChecks);
+    if (moneyCount === 0 && timeChecks.length === 0) continue;
+
+    const ins = db
+      .prepare('INSERT OR IGNORE INTO praise_window_notices (child_id, week_start, notified_at) VALUES (?, ?, ?)')
+      .run(child.id, win.week_start, nowMs);
+    if (!ins.changes) continue;
+
+    const endDayKo = WEEKDAY_KO[win.cycle_end_day] || '일';
+    const until = win.auto_settle_enabled
+      ? `${endDayKo}요일 ${win.auto_settle_time_hhmm} 자동 정산 전까지`
+      : `${endDayKo}요일까지`;
+    const parts = [];
+    if (moneyCount > 0) {
+      parts.push(`${money.netAmount >= 0 ? '+' : ''}${money.netAmount.toLocaleString('ko-KR')}원`);
+    }
+    if (timeChecks.length > 0) {
+      parts.push(`${time.netMinutes >= 0 ? '+' : ''}${time.netMinutes}분`);
+    }
+    const lead = win.is_holiday_early_open ? '오늘은 휴일이라 정산 요청이 일찍 열렸어요. ' : '';
+
+    await dispatchEventAlerts({
+      childId: child.id,
+      childName: child.name,
+      childToken: child.access_token,
+      eventType: 'praise_settle_window_open',
+      title: `💰 ${child.name} 정산 요청 시간이에요`,
+      body: `${lead}지금부터 ${until} [칭찬·용돈]에서 정산 요청을 할 수 있어요. (미정산 ${parts.join(' · ')})`,
+      targetParents: false,
+      targetChild: true,
+      tag: `praise-window-open-${child.id}-${win.week_start}`,
+      childQuery: 'mode=praise&section=allowance',
+      webhookPayload: {
+        week_start: win.week_start,
+        is_holiday_early_open: win.is_holiday_early_open,
+        money_count: moneyCount,
+        time_count: timeChecks.length,
+      },
+    });
+    sent.push({ child_id: child.id, week_start: win.week_start });
+  }
+
+  return { sent };
+}
+

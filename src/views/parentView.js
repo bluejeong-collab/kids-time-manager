@@ -966,6 +966,7 @@ export function mountParentView(root) {
           <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; justify-content:flex-end;">
             ${alertStateBadge}
             ${statusBadge}
+            ${availability.is_holiday_today && !availability.is_weekend ? `<span class="badge badge-ok">쉬는 날${availability.today_holiday_title ? ` · ${escapeHtml(availability.today_holiday_title)}` : ''}</span>` : ''}
           </div>
         </div>
 
@@ -1195,11 +1196,11 @@ export function mountParentView(root) {
         iconFg: 'var(--accent)',
         detail: `${h.title} (${h.holiday_date})`,
         subMeta: `${h.created_by}${h.created_at ? ` · 등록 ${formatKstDateTime(h.created_at)}` : ''}`,
-        deltaText: `+${h.bonus_minutes}분`,
+        deltaText: Number(h.bonus_minutes) > 0 ? `+${h.bonus_minutes}분` : '사용 가능',
         deltaPositive: true,
         usedSeconds: 0,
         adjustMinutes: h.bonus_minutes,
-        statusText: '공휴일 추가',
+        statusText: Number(h.bonus_minutes) > 0 ? '공휴일 추가' : '쉬는 날',
         tone: 'accent',
         deletable: !isPrevious,
       });
@@ -2419,7 +2420,7 @@ export function mountParentView(root) {
         <div class="modal-backdrop" data-action="close-modal-backdrop">
           <div class="modal-card">
             <div class="modal-header">
-              <h2 class="modal-title">공휴일 · 쉬는 날 추가 시간</h2>
+              <h2 class="modal-title">공휴일 · 쉬는 날 등록</h2>
               <button type="button" class="btn btn-xs btn-ghost" data-action="close-modal">닫기</button>
             </div>
             <div class="form-group">
@@ -2440,26 +2441,27 @@ export function mountParentView(root) {
             <div class="form-group">
               <label class="form-label" for="holiday-date-input">날짜 (해당 날은 평일이어도 사용 가능)</label>
               <input type="date" id="holiday-date-input" class="input" value="${escapeHtml(ui.holidayDraft.holiday_date)}" />
+              <p class="helper-text" style="margin:6px 0 0;">법정 공휴일(신정·설·추석·대체공휴일 등)은 등록하지 않아도 자동으로 사용 가능해요. 시간을 더 주거나 방학·재량휴업일을 지정할 때만 등록하세요.</p>
             </div>
             <div class="form-group">
               <label class="form-label" for="holiday-title-input">쉬는 날 이름</label>
               <input type="text" id="holiday-title-input" class="input" placeholder="예: 성탄절, 학교 재량휴업일" value="${escapeHtml(ui.holidayDraft.title)}" maxlength="60" />
             </div>
             <div class="form-group">
-              <label class="form-label">추가할 시간 (분)</label>
+              <label class="form-label">추가할 시간 (분 · 0분이면 쉬는 날로만 등록)</label>
               <div class="chip-row">
-                ${[30, 60, 90, 120]
+                ${[0, 30, 60, 90, 120]
                   .map(
                     (m) => `
-                  <button type="button" class="chip ${ui.holidayDraft.bonus_minutes === m ? 'active' : ''}" data-action="pick-holiday-min" data-val="${m}">+${m}분</button>
+                  <button type="button" class="chip ${ui.holidayDraft.bonus_minutes === m ? 'active' : ''}" data-action="pick-holiday-min" data-val="${m}">${m === 0 ? '추가 없음' : `+${m}분`}</button>
                 `
                   )
                   .join('')}
               </div>
-              <input type="number" id="holiday-min-input" class="input tabular" min="1" max="1440" value="${ui.holidayDraft.bonus_minutes}" inputmode="numeric" />
+              <input type="number" id="holiday-min-input" class="input tabular" min="0" max="1440" value="${ui.holidayDraft.bonus_minutes}" inputmode="numeric" />
             </div>
             <button type="button" class="btn btn-lg btn-primary" data-action="submit-holiday" ${ui.busy ? 'disabled' : ''}>
-              공휴일 추가 시간 적용하기
+              ${ui.holidayDraft.bonus_minutes > 0 ? '공휴일 추가 시간 적용하기' : '쉬는 날로 등록하기'}
             </button>
           </div>
         </div>
@@ -3154,9 +3156,9 @@ export function mountParentView(root) {
     else if (id === 'holiday-min-input') {
       const raw = String(e.target.value || '').trim();
       const parsed = raw === '' ? 0 : Math.max(0, Math.floor(Number(raw) || 0));
-      ui.holidayDraft.bonus_minutes = parsed >= 1 ? parsed : 1;
+      ui.holidayDraft.bonus_minutes = Math.min(1440, parsed);
       root.querySelectorAll('[data-action="pick-holiday-min"]').forEach((c) => {
-        c.classList.toggle('active', parsed >= 1 && Number(c.dataset.val) === parsed);
+        c.classList.toggle('active', Number(c.dataset.val) === parsed);
       });
     } else if (id === 'cs-name-input') ui.childSettingsDraft.name = e.target.value;
     else if (id === 'ts-name-input') ui.tabletSettingsDraft.name = e.target.value;
@@ -3578,7 +3580,7 @@ export function mountParentView(root) {
         });
         ui.overview = res.overview;
         ui.modal = null;
-        showToast('공휴일 추가 시간이 반영되었습니다.');
+        showToast(bonus > 0 ? '공휴일 추가 시간이 반영되었습니다.' : '쉬는 날로 등록되었습니다.');
       } catch (err) {
         showToast(err.message, true);
       } finally {

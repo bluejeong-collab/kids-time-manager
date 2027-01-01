@@ -10,6 +10,7 @@ import {
   formatMinutesKo,
 } from './time.js';
 import { dispatchEventAlerts } from './push.js';
+import { getKrPublicHoliday } from './krHolidays.js';
 
 export const WEEKDAY_KO = ['일', '월', '화', '수', '목', '금', '토'];
 export const VALID_ACCOUNT_TYPES = ['youth_card', 'kids_account', 'other'];
@@ -605,9 +606,12 @@ export function getSettlementWindowStatus(childId, nowMs = Date.now()) {
   const openDayKo = WEEKDAY_KO[openDay] || '금';
   const endDayKo = WEEKDAY_KO[endDay] || '일';
 
-  const holidayRow = db
-    .prepare('SELECT id, title FROM holidays WHERE child_id = ? AND holiday_date = ? LIMIT 1')
-    .get(childId, kst.dateStr);
+  // 부모님이 등록한 쉬는 날 우선, 없으면 법정 공휴일 자동 인식
+  const publicHolidayTitle = getKrPublicHoliday(kst.dateStr);
+  const holidayRow =
+    db
+      .prepare('SELECT id, title FROM holidays WHERE child_id = ? AND holiday_date = ? LIMIT 1')
+      .get(childId, kst.dateStr) || (publicHolidayTitle ? { id: null, title: publicHolidayTitle } : null);
   const isHolidayToday = Boolean(holidayRow);
 
   let windowAllowed = false;

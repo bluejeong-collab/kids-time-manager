@@ -13,6 +13,8 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ktm-test-'));
 process.env.DATA_DIR = tmpDir;
 process.env.NODE_ENV = 'test';
 process.env.DEFAULT_PARENT_PIN = '1234';
+// 기존 회귀 테스트는 날짜를 고정해 평일 잠금을 검증하므로 법정 공휴일 자동 인식은 기본 OFF (전용 테스트에서만 ON)
+process.env.KTM_AUTO_PUBLIC_HOLIDAYS = '0';
 
 // Dynamic imports so DATA_DIR and NODE_ENV apply before module initialization
 const timeMod = await import('../server/time.js');
@@ -2343,7 +2345,7 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     const assetVer = Number(versionJson.asset_version);
     assert.ok(releaseParts.length >= 1 && releaseParts.every((p) => /^\d+$/.test(p)));
     assert.ok(Number.isInteger(assetVer) && assetVer >= 39);
-    assert.equal(versionJson.version, 'v1.9.7');
+    assert.equal(versionJson.version, 'v1.9.8');
     const expectedPkg = [releaseParts[0], releaseParts[1] || '0', releaseParts[2] || '0'].join('.');
     assert.equal(pkgJson.version, expectedPkg);
     assert.ok(appCss.includes('color-scheme: dark;'));
@@ -2617,6 +2619,83 @@ describe('Time Management audit regressions (holiday_date, praise breakdown, sub
     } finally {
       dbMod.db.prepare('DELETE FROM push_subscriptions WHERE id IN (?, ?)').run(dadSubId, momSubId);
       await new Promise((resolve) => mockPushServer.close(resolve));
+    }
+  });
+});
+
+describe('Korean public holidays auto-unlock & 0-minute rest-day registration', () => {
+  test('public holidays unlock weekday usage automatically without extra minutes, and 0-minute rest days are accepted', async () => {
+    const krMod = await import('../server/krHolidays.js');
+    const prev = process.env.KTM_AUTO_PUBLIC_HOLIDAYS;
+    process.env.KTM_AUTO_PUBLIC_HOLIDAYS = '1';
+    try {
+      const kids = dbMod.getAllChildren();
+      const kid = kids[0];
+      // Earlier tests register a manual holiday on the real 'today'; isolate the fixed dates used here
+      dbMod.db.prepare("DELETE FROM holidays WHERE holiday_date IN ('2027-01-01', '2027-02-09', '2027-01-05', '2027-01-06')").run();
+
+      assert.equal(krMod.getKrPublicHoliday('2027-01-01'), '신정');
+      assert.equal(krMod.getKrPublicHoliday('2027-02-09'), '대체공휴일(설날)');
+      assert.equal(krMod.getKrPublicHoliday('2026-07-17'), '제헌절');
+      assert.equal(krMod.getKrPublicHoliday('2027-01-04'), null);
+
+      // 2027-01-01 (Fri, 신정): unlocked automatically, title exposed, no bonus minutes added
+      const newYear = dbMod.computeChildSnapshot(kid.id, Date.parse('2027-01-01T10:00:00+09:00'));
+      assert.equal(newYear.availability.is_weekend, false);
+      assert.equal(newYear.availability.is_holiday_today, true);
+      assert.equal(newYear.availability.today_public_holiday, '신정');
+      assert.equal(newYear.availability.today_holiday_title, '신정');
+      assert.equal(newYear.week.holiday_bonus_minutes, 0);
+      assert.ok(newYear.public_holidays.some((h) => h.holiday_date === '2027-01-01' && h.title === '신정'));
+      assert.notEqual(newYear.availability.block_reason, '평일에는 사용할 수 없어요 (주말 · 공휴일에만 시작 가능)');
+
+      // 2027-02-09 (Tue, 설날 대체공휴일) also unlocked; 2027-01-05 (Tue, normal) stays locked
+      const subHoliday = dbMod.computeChildSnapshot(kid.id, Date.parse('2027-02-09T10:00:00+09:00'));
+      assert.equal(subHoliday.availability.is_holiday_today, true);
+      const normalTue = dbMod.computeChildSnapshot(kid.id, Date.parse('2027-01-05T10:00:00+09:00'));
+      assert.equal(normalTue.availability.is_holiday_today, false);
+      if (!normalTue.availability.weekday_allowed) assert.equal(normalTue.availability.can_start, false);
+
+      // Praise settlement window: holiday early-open follows public holidays too (Fri 신정 10:00 < default 17:00 open)
+      const praiseMod = await import('../server/praise.js');
+      const win = praiseMod.getSettlementWindowStatus(kid.id, Date.parse('2027-01-01T10:00:00+09:00'));
+      assert.equal(win.allowed, true);
+      assert.equal(win.is_holiday_early_open, true);
+      assert.ok(win.label.includes('신정'));
+
+      // Env switch OFF disables auto recognition
+      process.env.KTM_AUTO_PUBLIC_HOLIDAYS = '0';
+      const off = dbMod.computeChildSnapshot(kid.id, Date.parse('2027-01-01T10:00:00+09:00'));
+      assert.equal(off.availability.is_holiday_today, false);
+      process.env.KTM_AUTO_PUBLIC_HOLIDAYS = '1';
+
+      // B) Rest day with 0 extra minutes is accepted; negatives rejected
+      const loginRes = await api('/api/parent/auth/login-pin', {
+        method: 'POST',
+        body: { pin: '1234', actor_name: '아빠' },
+      });
+      assert.equal(loginRes.status, 200);
+      const cookie = loginRes.headers.get('set-cookie').split(';')[0];
+      const bad = await api('/api/parent/holidays', {
+        method: 'POST',
+        cookie,
+        body: { child_ids: [kid.id], holiday_date: '2027-01-06', title: '음수', bonus_minutes: -5 },
+      });
+      assert.equal(bad.status, 400);
+      const zero = await api('/api/parent/holidays', {
+        method: 'POST',
+        cookie,
+        body: { child_ids: [kid.id], holiday_date: '2027-01-06', title: '학교 재량휴업일', bonus_minutes: 0 },
+      });
+      assert.equal(zero.status, 201);
+      const rest = dbMod.computeChildSnapshot(kid.id, Date.parse('2027-01-06T10:00:00+09:00'));
+      assert.equal(rest.availability.is_holiday_today, true);
+      assert.equal(rest.availability.today_holiday_title, '학교 재량휴업일');
+      assert.equal(rest.week.holiday_bonus_minutes, 0);
+      dbMod.db.prepare("DELETE FROM holidays WHERE holiday_date = '2027-01-06'").run();
+    } finally {
+      if (prev === undefined) delete process.env.KTM_AUTO_PUBLIC_HOLIDAYS;
+      else process.env.KTM_AUTO_PUBLIC_HOLIDAYS = prev;
     }
   });
 });

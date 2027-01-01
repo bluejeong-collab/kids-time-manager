@@ -1717,8 +1717,9 @@ const server = http.createServer(async (req, res) => {
           return sendError(res, 400, '날짜 형식(YYYY-MM-DD)이 올바르지 않습니다.');
         }
         if (!title) return sendError(res, 400, '공휴일/쉬는 날 이름을 입력해 주세요.');
-        if (!Number.isInteger(bonusMinutes) || bonusMinutes < 1 || bonusMinutes > 1440) {
-          return sendError(res, 400, '추가 시간은 1분 이상 1440분 이하로 입력해 주세요.');
+        // 0분 = 추가 시간 없이 '쉬는 날'로만 등록 (평일이어도 타이머 사용 가능)
+        if (!Number.isInteger(bonusMinutes) || bonusMinutes < 0 || bonusMinutes > 1440) {
+          return sendError(res, 400, '추가 시간은 0분 이상 1440분 이하로 입력해 주세요.');
         }
 
         const now = Date.now();
@@ -1738,8 +1739,14 @@ const server = http.createServer(async (req, res) => {
             childName: child.name,
             childToken: child.access_token,
             eventType: 'holiday_added',
-            title: `🎉 ${child.name} 공휴일 추가 +${bonusMinutes}분 (${session.actor})`,
-            body: `${holidayDate} ${title} · 사용 가능 시간이 ${formatMinutesKo(bonusMinutes)} 늘었어요!`,
+            title:
+              bonusMinutes > 0
+                ? `🎉 ${child.name} 공휴일 추가 +${bonusMinutes}분 (${session.actor})`
+                : `🎉 ${child.name} 쉬는 날 등록 (${session.actor})`,
+            body:
+              bonusMinutes > 0
+                ? `${holidayDate} ${title} · 사용 가능 시간이 ${formatMinutesKo(bonusMinutes)} 늘었어요!`
+                : `${holidayDate} ${title} · 이날은 평일이어도 남은 시간으로 사용할 수 있어요.`,
             targetParents: true,
             excludeParentActor: session.actor,
             targetChild: true,

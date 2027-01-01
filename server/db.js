@@ -15,6 +15,7 @@ import {
   OVERTIME_GRACE_SECONDS,
   computeOvertimeSeconds,
 } from './time.js';
+import { getKrPublicHoliday, listKrPublicHolidaysInRange } from './krHolidays.js';
 
 export const DATA_DIR = process.env.DATA_DIR || path.resolve(process.cwd(), 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -765,7 +766,11 @@ export function computeChildSnapshot(childId, nowMs = Date.now()) {
     .all(childId, weekStart);
 
   const isWeekend = isWeekendKst(nowMs);
-  const isHolidayToday = todayHolidays.length > 0;
+  // 법정 공휴일은 부모님 등록 없이도 자동으로 '쉬는 날'(사용 가능)로 인정 — 추가 시간은 없음
+  const publicHolidayToday = getKrPublicHoliday(kstNow.dateStr);
+  const weekPublicHolidays = listKrPublicHolidaysInRange(weekStart, weekEnd);
+  const isHolidayToday = todayHolidays.length > 0 || Boolean(publicHolidayToday);
+  const todayHolidayTitle = todayHolidays[0]?.title || publicHolidayToday || null;
   const hasWeekdayOverride = Boolean(child.weekday_allowed);
   const dayEligible = isWeekend || isHolidayToday || hasWeekdayOverride;
   const hasRemainingTime = balance.remainingSeconds >= 60;
@@ -885,6 +890,8 @@ export function computeChildSnapshot(childId, nowMs = Date.now()) {
       is_weekend: isWeekend,
       is_holiday_today: isHolidayToday,
       today_holidays: todayHolidays,
+      today_public_holiday: publicHolidayToday,
+      today_holiday_title: todayHolidayTitle,
       weekday_allowed: hasWeekdayOverride,
       can_start: dayEligible && hasRemainingTime && !activeSessionDto,
       block_reason: blockReason,
@@ -898,6 +905,7 @@ export function computeChildSnapshot(childId, nowMs = Date.now()) {
       decided_by: balance.ledger.carryover_decided_by,
     },
     holidays,
+    public_holidays: weekPublicHolidays,
     adjustments,
     sessions,
   };

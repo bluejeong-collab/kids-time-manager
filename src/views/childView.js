@@ -941,7 +941,7 @@ export function mountChildView(root, token) {
                   ? praiseCtrl.state.data?.praise_week_label || week.praise_week_label || week.week_label
                   : week.week_label
               )}</span>
-              ${availability.is_holiday_today ? '<span class="badge badge-ok">오늘 쉬는 날</span>' : ''}
+              ${availability.is_holiday_today ? `<span class="badge badge-ok">오늘 쉬는 날${availability.today_holiday_title ? ` · ${escapeHtml(availability.today_holiday_title)}` : ''}</span>` : ''}
             </div>
           </div>
         </div>

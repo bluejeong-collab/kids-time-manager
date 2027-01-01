@@ -8,6 +8,8 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ktm-praise-test-'));
 process.env.DATA_DIR = tmpDir;
 process.env.NODE_ENV = 'test';
 process.env.DEFAULT_PARENT_PIN = '1234';
+// 기존 회귀 테스트는 날짜를 고정해 평일 잠금을 검증하므로 법정 공휴일 자동 인식은 기본 OFF (전용 테스트에서만 ON)
+process.env.KTM_AUTO_PUBLIC_HOLIDAYS = '0';
 
 const dbMod = await import('../server/db.js');
 const praiseMod = await import('../server/praise.js');

@@ -159,9 +159,11 @@ iPhone PWA 홈 화면 설치, 웹 푸시 알림, 지문/Face ID(WebAuthn)는 **�
          evt: "{{ payload.event | default('') }}"
          title: "{{ payload.title | default('주말 시간 관리 알림') }}"
          message: "{{ payload.message | default('') }}"
+         # 안드로이드 TTS 문구: 서버가 보내는 귀로 듣기 자연스러운 tts_message 우선 (v1.9.9+), 없으면 기존 방식
          tts_msg: >-
            {% set cname = payload.child_name | default('') %}
-           {{ (cname ~ '. ' ~ message) if cname else message }}
+           {% set spoken = payload.tts_message | default('') %}
+           {{ spoken if spoken else ((cname ~ '. ' ~ message) if cname else message) }}
          # 엄마/아이패드는 HA 알림 ON + 종료/초과만 critical: 1, 지우/준우 핸드폰은 사운드 ON 시 항상 critical: 1
          is_urgent: "{{ evt in ['overtime_reached', 'overtime_repeat'] }}"
          ios_sound: >-

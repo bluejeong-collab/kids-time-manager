@@ -16,6 +16,7 @@ import {
   logNotification,
   normalizeParentActorName,
 } from './db.js';
+import { buildSpeechText } from './speech.js';
 
 const VAPID_PATH = path.join(DATA_DIR, 'vapid.json');
 const DEFAULT_VAPID_SUBJECT = 'mailto:kids-time@users.noreply.github.com';
@@ -265,6 +266,23 @@ export async function notifySubscriptions(subs, payload) {
   return results.map((r) => (r.status === 'fulfilled' ? r.value : { ok: false, error: r.reason?.message }));
 }
 
+/**
+ * HA 웹훅 payload에 TTS 전용 문구(`tts_message`)가 없으면 title/message로부터 만들어 붙인다.
+ * 배너용 `title` · `message`는 그대로 두고, 안드로이드 TTS는 `tts_message`를 읽는다.
+ */
+export function withSpeechText(payload) {
+  if (!payload || typeof payload !== 'object') return payload;
+  if (String(payload.tts_message || '').trim()) return payload;
+  return {
+    ...payload,
+    tts_message: buildSpeechText({
+      childName: payload.child_name,
+      title: payload.title,
+      body: payload.message,
+    }),
+  };
+}
+
 export async function triggerHomeAssistantWebhook(payload, overrideUrl = null) {
   const settings = getSettings();
   const url = String(overrideUrl || settings?.ha_webhook_url || '').trim();
@@ -278,7 +296,7 @@ export async function triggerHomeAssistantWebhook(payload, overrideUrl = null) {
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(withSpeechText(payload)),
       signal: AbortSignal.timeout(5000),
     });
     return { ok: res.ok, status: res.status };
@@ -294,6 +312,7 @@ export async function dispatchEventAlerts({
   eventType,
   title,
   body,
+  speech = '',
   targetParents = true,
   excludeParentActor = null,
   targetChild = false,
@@ -470,6 +489,7 @@ export async function dispatchEventAlerts({
         sound_enabled: Boolean(effectiveHaSoundParents || childHaSound || anyTabletHaSound),
         title,
         message: body,
+        tts_message: String(speech || '').trim() || buildSpeechText({ childName, title, body }),
         timestamp: new Date().toISOString(),
         ...webhookPayload,
       };

@@ -55,7 +55,9 @@ import {
   dispatchEventAlerts,
   sendWebPush,
   triggerHomeAssistantWebhook,
+  withSpeechText,
 } from './push.js';
+import { speechSessionEnded, speechSessionStarted } from './speech.js';
 import { startScheduler } from './scheduler.js';
 import { getPraisePendingSummary } from './praise.js';
 import { handleChildPraiseRoute, handleParentPraiseRoute } from './praiseRoutes.js';
@@ -684,6 +686,7 @@ const server = http.createServer(async (req, res) => {
         eventType: 'session_started',
         title: `▶️ ${child.name} [${catLabel}] 사용 시작${deviceNote}`,
         body: `예정 ${plannedMinutes}분 (종료 예정 ${endKst.hhmm}) · "${plannedDetail}"`,
+        speech: speechSessionStarted({ childName: child.name, catLabel, plannedMinutes, endHhmm: endKst.hhmm }),
         targetParents: true,
         targetChild: false,
         tag: `session-start-${info.lastInsertRowid}`,
@@ -734,6 +737,13 @@ const server = http.createServer(async (req, res) => {
         eventType: 'session_ended',
         title: `⏹️ ${child.name} [${catLabel}] 사용 종료${devicePart}`,
         body: `${formatDurationKo(durationSeconds)} 사용${overPart} · "${finalDetail}" (남은 시간 ${formatDurationKo(updatedSnap.week.remaining_seconds)})`,
+        speech: speechSessionEnded({
+          childName: child.name,
+          catLabel,
+          durationSeconds,
+          overtimeSeconds,
+          remainingSeconds: updatedSnap.week.remaining_seconds,
+        }),
         targetParents: true,
         targetChild: false,
         tag: `session-end-${session.id}`,
@@ -2065,7 +2075,7 @@ const server = http.createServer(async (req, res) => {
           const r = await fetch(destUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payloadObj),
+            body: JSON.stringify(withSpeechText(payloadObj)),
             signal: AbortSignal.timeout(5000),
           });
           return { ok: r.ok, status: r.status, url: destUrl };

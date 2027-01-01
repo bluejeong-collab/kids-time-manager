@@ -19,6 +19,7 @@ import {
   computeOvertimeSeconds,
 } from './time.js';
 import { dispatchEventAlerts } from './push.js';
+import { speechOvertimeRepeat, speechTimeUp, speechWarning } from './speech.js';
 import {
   runRegularAllowanceScheduler,
   runWeeklyAutoSettlementScheduler,
@@ -198,6 +199,7 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
           eventType: 'overtime_reached',
           title: dueTitle,
           body: dueBody,
+          speech: speechTimeUp({ childName: s.child_name, catLabel, inGrace, overtimeSeconds }),
           targetParents: true,
           targetChild: true,
           tag: `session-overtime-${s.id}`,
@@ -230,6 +232,7 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
           eventType: 'overtime_repeat',
           title: `🚨 ${s.child_name} · 초과 ${overMinutes}분 (${endKst.hhmm} 종료)`,
           body: `예정 시간(${s.planned_minutes}분, ${endKst.hhmm} 종료)보다 ${formatMinutesKo(overMinutes)} 초과했습니다. 총 ${totalMinutes}분 경과.`,
+          speech: speechOvertimeRepeat({ childName: s.child_name, catLabel, overMinutes }),
           targetParents: true,
           targetChild: true,
           tag: `session-overtime-${s.id}`,
@@ -265,6 +268,7 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
         eventType: 'warning_5m',
         title: `⏰ ${s.child_name} · 약 ${leftMin}분 전 (${endKst.hhmm} 종료)`,
         body: `${catLabel}(${s.planned_minutes}분) 종료 약 ${leftMin}분 전입니다. ${endKst.hhmm}에 종료 예정이니 마무리하세요.`,
+        speech: speechWarning({ childName: s.child_name, catLabel, leftMinutes: leftMin, endHhmm: endKst.hhmm, final: true }),
         targetParents: true,
         targetChild: true,
         tag: `session-warn5-${s.id}`,
@@ -297,6 +301,7 @@ export async function checkRunningSessions(nowMs = Date.now(), broadcast = null)
         eventType: 'warning_10m',
         title: `🔔 ${s.child_name} · 약 ${leftMin}분 전 (${endKst.hhmm} 종료)`,
         body: `${catLabel}(${s.planned_minutes}분) 종료 약 ${leftMin}분 전입니다. ${endKst.hhmm}에 종료 예정입니다.`,
+        speech: speechWarning({ childName: s.child_name, catLabel, leftMinutes: leftMin, endHhmm: endKst.hhmm }),
         targetParents: true,
         targetChild: true,
         tag: `session-warn10-${s.id}`,

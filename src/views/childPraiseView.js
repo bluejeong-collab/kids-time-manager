@@ -17,6 +17,7 @@ import {
   renderStatusIcon,
   renderPraiseLegend,
   renderAmountStepperMarkup,
+  formatRemindDaysShort,
 } from './praiseUtils.js';
 
 export function createChildPraiseController({ getApiBase, getChildInfo, getRender, isTablet = false, sectionStorageKey = '' }) {
@@ -51,7 +52,8 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
     selectedDate: today,
     historyFrom: shiftDateStr(today, -6),
     historyTo: today,
-    modal: null, // null | 'time_req' | 'item_req' | 'expense'
+    modal: null, // null | 'time_req' | 'item_req' | 'expense' | 'item_remind'
+    remindDraft: null,
     timeTargetWeek: 'current', // 'current' | 'next'
     itemReqDraft: {
       title: '',
@@ -197,16 +199,26 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                     .filter(Boolean)
                     .join('');
 
+                  const fid = `c-item-${it.id}`;
+                  const isParentOnlyRemind = it.remind_target === 'parent';
+                  let remindBtnHtml = '';
+                  if (isParentOnlyRemind) {
+                    remindBtnHtml = `<span class="praise-child-remind-readonly" title="부모님께만 가는 알림이에요">${ICONS.lock}<span>부모 알림</span></span>`;
+                  } else if (it.remind_enabled && it.remind_time_hhmm) {
+                    remindBtnHtml = `<button type="button" class="praise-child-remind-btn ${it.has_remind_override ? 'is-override' : 'is-on'}" data-action="cp-open-remind" data-item-id="${it.id}" title="눌러서 내 알림 시각 변경·끄기">${ICONS.bell}<span class="tabular">${escapeHtml(it.remind_time_hhmm)}</span>${ICONS.chevronDown}</button>`;
+                  } else {
+                    remindBtnHtml = `<button type="button" class="praise-child-remind-btn is-off" data-action="cp-open-remind" data-item-id="${it.id}" title="눌러서 내 알림 켜기">${ICONS.bellOff}<span>알림 켜기</span></button>`;
+                  }
+
                   return `
-                    <article class="card praise-item-card is-slim-card ${cardStateClass}">
+                    <article class="card praise-item-card is-slim-card ${cardStateClass} ${state.focusCardId === fid ? 'focus-ring' : ''}" data-focus-id="${fid}">
                       <div class="praise-item-meta-line">
                         <div class="praise-item-meta-left">
                           <span class="praise-pill is-muted is-xs">${escapeHtml(formatCycleLabel(it.cycle, targetCount))}</span>
                           ${extraCnt ? `<span class="praise-item-quota tabular ${periodDone ? 'praise-pos' : ''}">${escapeHtml(extraCnt)}</span>` : ''}
                         </div>
                         <div class="praise-item-meta-right">
-                          <span class="praise-item-guide ${guideToneCls}">${escapeHtml(guideText)}</span>
-                          ${statusPillsHtml}
+                          ${remindBtnHtml}
                         </div>
                       </div>
 
@@ -218,6 +230,11 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                       </div>
 
                       ${showDesc ? `<p class="praise-item-desc">${escapeHtml(descText)}</p>` : ''}
+
+                      <div class="praise-item-status-line">
+                        <span class="praise-item-guide ${guideToneCls}">${escapeHtml(guideText)}</span>
+                        ${statusPillsHtml}
+                      </div>
 
                       <div class="praise-check-row is-slim">
                         ${
@@ -561,6 +578,11 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
               ${escapeHtml(win.block_reason || win.label || '')}
             </span>
             ${
+              win.already_requested_this_week && win.window_range_label
+                ? `<span class="helper-text praise-window-note is-muted-pill tabular">정산 가능: ${escapeHtml(win.window_range_label)}${win.auto_settle_enabled ? ' (자동 정산 전)' : ''}</span>`
+                : ''
+            }
+            ${
               (sum.pending_confirm_count || 0) > 0
                 ? `<span class="helper-text praise-window-note is-pending-pill">확인 대기 <strong>${sum.pending_confirm_count}건</strong> (승인 후 반영)</span>`
                 : ''
@@ -659,20 +681,14 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
                 <label class="praise-label" for="cp-req-title">항목명</label>
                 <input id="cp-req-title" class="input" placeholder="예: 저녁 설거지 도와주기" value="${escapeHtml(r.title)}" data-cp-req-input="title" />
               </div>
-              <div class="praise-grid-2">
-                <div class="praise-field">
-                  <label class="praise-label" for="cp-req-cycle">주기</label>
-                  <select id="cp-req-cycle" class="input" data-cp-req-input="cycle">
-                    <option value="daily" ${r.cycle === 'daily' ? 'selected' : ''}>일간 (매일)</option>
-                    <option value="weekly" ${r.cycle === 'weekly' ? 'selected' : ''}>주간 (주 N회)</option>
-                    <option value="monthly" ${r.cycle === 'monthly' ? 'selected' : ''}>월간 (월 N회)</option>
-                    <option value="once" ${r.cycle === 'once' ? 'selected' : ''}>수시 (자유 체크)</option>
-                  </select>
-                </div>
-                <div class="praise-field">
-                  <label class="praise-label" for="cp-req-cat">분류</label>
-                  <input id="cp-req-cat" class="input" value="${escapeHtml(r.category)}" data-cp-req-input="category" />
-                </div>
+              <div class="praise-field">
+                <label class="praise-label" for="cp-req-cycle">주기</label>
+                <select id="cp-req-cycle" class="input" data-cp-req-input="cycle">
+                  <option value="daily" ${r.cycle === 'daily' ? 'selected' : ''}>일간 (매일)</option>
+                  <option value="weekly" ${r.cycle === 'weekly' ? 'selected' : ''}>주간 (주 N회)</option>
+                  <option value="monthly" ${r.cycle === 'monthly' ? 'selected' : ''}>월간 (월 N회)</option>
+                  <option value="once" ${r.cycle === 'once' ? 'selected' : ''}>수시 (자유 체크)</option>
+                </select>
               </div>
               ${
                 r.cycle === 'weekly' || r.cycle === 'monthly'
@@ -712,6 +728,67 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
             <div class="modal-foot">
               <button type="button" class="btn" data-action="cp-close-modal">취소</button>
               <button type="button" class="btn btn-primary" data-action="cp-submit-item-req" ${state.busy ? 'disabled' : ''}>요청 보내기</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (state.modal === 'item_remind' && state.remindDraft) {
+      const rd = state.remindDraft;
+      const targetItem = (state.data?.items || []).find((x) => x.id === rd.item_id);
+      if (!targetItem) return '';
+      const defaultTxt = targetItem.default_remind_enabled
+        ? `켜짐 (${targetItem.default_remind_time_hhmm || ''})`
+        : '꺼짐';
+      return `
+        <div class="modal-backdrop" data-action="cp-close-modal-bg">
+          <div class="modal">
+            <div class="modal-head">
+              <div style="min-width:0;">
+                <h3 class="modal-title">내 알림 설정</h3>
+                <div class="helper-text praise-ellipsis">${escapeHtml(targetItem.title)}</div>
+              </div>
+              <button type="button" class="btn btn-sm" data-action="cp-close-modal">닫기</button>
+            </div>
+            <div class="modal-body praise-stack">
+              <div class="praise-remind-meta-row">
+                <span class="helper-text">반복 요일 (부모 설정)</span>
+                <strong>${escapeHtml(formatRemindDaysShort(targetItem.remind_days))}</strong>
+              </div>
+              <div class="praise-remind-head">
+                <div>
+                  <div class="praise-remind-title">내 기기 알림 받기</div>
+                  <div class="helper-text">부모 기본값: ${escapeHtml(defaultTxt)}</div>
+                </div>
+                <button type="button" role="switch" aria-checked="${rd.remind_enabled ? 'true' : 'false'}" aria-label="내 알림 사용" class="praise-switch ${rd.remind_enabled ? 'is-on' : ''}" data-action="cp-toggle-remind">
+                  <span class="praise-switch-thumb"></span>
+                </button>
+              </div>
+              ${
+                rd.remind_enabled
+                  ? `<div class="praise-field">
+                       <label class="praise-label" for="cp-remind-time">내가 알림 받을 시각</label>
+                       <input id="cp-remind-time" type="time" class="input tabular praise-remind-time-input" value="${escapeHtml(rd.remind_time_hhmm || '19:00')}" data-cp-remind-input="remind_time_hhmm" />
+                     </div>`
+                  : ''
+              }
+              ${
+                targetItem.child_id == null
+                  ? `<p class="helper-text praise-remind-shared-note">※ 공통 항목이에요. 여기서 바꾼 시간은 <strong>${escapeHtml(childInfo?.name || '나')}</strong> 알림에만 적용됩니다.</p>`
+                  : ''
+              }
+            </div>
+            <div class="modal-foot praise-remind-modal-foot">
+              ${
+                targetItem.has_remind_override
+                  ? `<button type="button" class="btn btn-sm" data-action="cp-reset-remind" ${state.busy ? 'disabled' : ''}>기본값 복원</button>`
+                  : `<span></span>`
+              }
+              <div style="display:flex; gap:8px;">
+                <button type="button" class="btn" data-action="cp-close-modal">취소</button>
+                <button type="button" class="btn btn-primary" data-action="cp-save-remind" ${state.busy ? 'disabled' : ''}>저장</button>
+              </div>
             </div>
           </div>
         </div>
@@ -801,6 +878,11 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
       state.expenseDraft[expKey] = expKey === 'amount' ? clampNonNegInt(e.target.value, 0) : e.target.value;
       return true;
     }
+    const remKey = e.target.dataset.cpRemindInput;
+    if (remKey && state.remindDraft) {
+      state.remindDraft[remKey] = e.target.value;
+      return true;
+    }
     const flt = e.target.dataset.cpFilter;
     if (flt === 'from') { state.historyFrom = e.target.value; return true; }
     if (flt === 'to') { state.historyTo = e.target.value; return true; }
@@ -815,7 +897,78 @@ export function createChildPraiseController({ getApiBase, getChildInfo, getRende
 
     if (act === 'cp-close-modal' || act === 'cp-close-modal-bg') {
       state.modal = null;
+      state.remindDraft = null;
       getRender()();
+      return true;
+    }
+    if (act === 'cp-open-remind') {
+      const itemId = Number(btn.dataset.itemId);
+      const it = (state.data?.items || []).find((x) => x.id === itemId);
+      if (!it || it.remind_target === 'parent') return true;
+      state.remindDraft = {
+        item_id: it.id,
+        remind_enabled: Boolean(it.remind_enabled),
+        remind_time_hhmm: it.remind_time_hhmm || it.default_remind_time_hhmm || '19:00',
+      };
+      state.modal = 'item_remind';
+      getRender()();
+      return true;
+    }
+    if (act === 'cp-toggle-remind') {
+      if (!state.remindDraft) return true;
+      state.remindDraft.remind_enabled = !state.remindDraft.remind_enabled;
+      if (state.remindDraft.remind_enabled && !state.remindDraft.remind_time_hhmm) {
+        state.remindDraft.remind_time_hhmm = '19:00';
+      }
+      getRender()();
+      return true;
+    }
+    if (act === 'cp-save-remind') {
+      if (state.busy || !state.remindDraft) return true;
+      const rd = state.remindDraft;
+      if (rd.remind_enabled && !String(rd.remind_time_hhmm || '').trim()) {
+        showToast('알림 시각을 입력해 주세요.', true);
+        return true;
+      }
+      state.busy = true;
+      try {
+        const res = await apiFetch(buildUrl(`/praise/items/${rd.item_id}/reminder`, { date: state.selectedDate }), {
+          method: 'PUT',
+          body: {
+            remind_enabled: Boolean(rd.remind_enabled),
+            remind_time_hhmm: String(rd.remind_time_hhmm || '').trim() || null,
+          },
+        });
+        state.data = res.state;
+        state.modal = null;
+        state.remindDraft = null;
+        showToast(rd.remind_enabled ? `내 알림을 ${rd.remind_time_hhmm}으로 저장했어요!` : '내 알림을 껐어요.');
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
+      }
+      return true;
+    }
+    if (act === 'cp-reset-remind') {
+      if (state.busy || !state.remindDraft) return true;
+      const itemId = state.remindDraft.item_id;
+      state.busy = true;
+      try {
+        const res = await apiFetch(buildUrl(`/praise/items/${itemId}/reminder`, { date: state.selectedDate }), {
+          method: 'DELETE',
+        });
+        state.data = res.state;
+        state.modal = null;
+        state.remindDraft = null;
+        showToast('부모 기본 알림값으로 되돌렸어요.');
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        state.busy = false;
+        getRender()();
+      }
       return true;
     }
     if (act === 'cp-section') {

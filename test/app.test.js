@@ -2345,7 +2345,7 @@ describe('Web Push VAPID subject upgrade, endpoint hashes, and failure diagnosti
     const assetVer = Number(versionJson.asset_version);
     assert.ok(releaseParts.length >= 1 && releaseParts.every((p) => /^\d+$/.test(p)));
     assert.ok(Number.isInteger(assetVer) && assetVer >= 39);
-    assert.equal(versionJson.version, 'v1.9.9');
+    assert.equal(versionJson.version, 'v1.9.10');
     const expectedPkg = [releaseParts[0], releaseParts[1] || '0', releaseParts[2] || '0'].join('.');
     assert.equal(pkgJson.version, expectedPkg);
     assert.ok(appCss.includes('color-scheme: dark;'));
@@ -2631,8 +2631,8 @@ describe('Korean public holidays auto-unlock & 0-minute rest-day registration', 
     try {
       const kids = dbMod.getAllChildren();
       const kid = kids[0];
-      // Earlier tests register a manual holiday on the real 'today'; isolate the fixed dates used here
-      dbMod.db.prepare("DELETE FROM holidays WHERE holiday_date IN ('2027-01-01', '2027-02-09', '2027-01-05', '2027-01-06')").run();
+      // Earlier tests register a manual holiday on the real 'today' (e.g. 2027-01-02 in the same week as 2027-01-01); isolate the fixed dates/week used here
+      dbMod.db.prepare("DELETE FROM holidays WHERE holiday_date IN ('2027-01-01', '2027-02-09', '2027-01-05', '2027-01-06') OR week_start = '2026-12-28'").run();
 
       assert.equal(krMod.getKrPublicHoliday('2027-01-01'), '신정');
       assert.equal(krMod.getKrPublicHoliday('2027-02-09'), '대체공휴일(설날)');

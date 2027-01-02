@@ -223,6 +223,10 @@ export function initSchema() {
       start_date TEXT NOT NULL,
       end_date TEXT,
       requires_parent_confirm INTEGER NOT NULL DEFAULT 1,
+      remind_enabled INTEGER NOT NULL DEFAULT 0,
+      remind_time_hhmm TEXT NOT NULL DEFAULT '',
+      remind_days TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6',
+      remind_target TEXT NOT NULL DEFAULT 'child' CHECK (remind_target IN ('child', 'parent', 'both')),
       is_active INTEGER NOT NULL DEFAULT 1,
       sort_order INTEGER NOT NULL DEFAULT 0,
       created_by TEXT NOT NULL DEFAULT '',
@@ -408,12 +412,38 @@ export function initSchema() {
       UNIQUE(child_id, week_start)
     );
 
+    -- 칭찬 항목별 자녀 개별 알림 설정 (공통 항목에서 자녀별 독립 오버라이드)
+    CREATE TABLE IF NOT EXISTS praise_item_child_reminders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      item_id INTEGER NOT NULL REFERENCES praise_items(id) ON DELETE CASCADE,
+      child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+      remind_enabled INTEGER,
+      remind_time_hhmm TEXT,
+      updated_by_role TEXT NOT NULL DEFAULT 'child',
+      updated_by_name TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL,
+      UNIQUE(item_id, child_id)
+    );
+
+    -- 칭찬 항목별 알림 발송 중복 방지 기록 (항목 × 자녀 × 날짜 × 시각당 1회)
+    CREATE TABLE IF NOT EXISTS praise_item_reminder_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      item_id INTEGER NOT NULL REFERENCES praise_items(id) ON DELETE CASCADE,
+      child_id INTEGER NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+      remind_date TEXT NOT NULL,
+      remind_time_hhmm TEXT NOT NULL,
+      sent_at INTEGER NOT NULL,
+      UNIQUE(item_id, child_id, remind_date, remind_time_hhmm)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_sessions_child_week ON sessions(child_id, week_start);
     CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
     CREATE INDEX IF NOT EXISTS idx_holidays_child_date ON holidays(child_id, holiday_date);
     CREATE INDEX IF NOT EXISTS idx_adjustments_child_week ON adjustments(child_id, week_start);
     CREATE INDEX IF NOT EXISTS idx_notif_created ON notifications_log(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_praise_items_active ON praise_items(is_active, child_id, cycle);
+    CREATE INDEX IF NOT EXISTS idx_praise_item_child_reminders_child ON praise_item_child_reminders(child_id);
+    CREATE INDEX IF NOT EXISTS idx_praise_item_reminder_logs_date ON praise_item_reminder_logs(remind_date, item_id);
     CREATE INDEX IF NOT EXISTS idx_praise_checks_child_date ON praise_checks(child_id, check_date DESC);
     CREATE INDEX IF NOT EXISTS idx_praise_checks_settlement ON praise_checks(money_settlement_id);
     CREATE INDEX IF NOT EXISTS idx_praise_checks_timereq ON praise_checks(time_request_id);
@@ -600,6 +630,18 @@ export function initSchema() {
   const praiseItemCols = db.prepare('PRAGMA table_info(praise_items)').all();
   if (!praiseItemCols.some((c) => c.name === 'target_count')) {
     db.exec('ALTER TABLE praise_items ADD COLUMN target_count INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!praiseItemCols.some((c) => c.name === 'remind_enabled')) {
+    db.exec('ALTER TABLE praise_items ADD COLUMN remind_enabled INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!praiseItemCols.some((c) => c.name === 'remind_time_hhmm')) {
+    db.exec("ALTER TABLE praise_items ADD COLUMN remind_time_hhmm TEXT NOT NULL DEFAULT ''");
+  }
+  if (!praiseItemCols.some((c) => c.name === 'remind_days')) {
+    db.exec("ALTER TABLE praise_items ADD COLUMN remind_days TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6'");
+  }
+  if (!praiseItemCols.some((c) => c.name === 'remind_target')) {
+    db.exec("ALTER TABLE praise_items ADD COLUMN remind_target TEXT NOT NULL DEFAULT 'child'");
   }
   const praiseReqCols = db.prepare('PRAGMA table_info(praise_item_requests)').all();
   if (!praiseReqCols.some((c) => c.name === 'proposed_target_count')) {

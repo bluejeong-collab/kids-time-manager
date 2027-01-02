@@ -51,6 +51,7 @@ export const ACTION_LABELS = {
 
 export const ENTITY_LABELS = {
   praise_item: '칭찬항목',
+  praise_item_reminder: '항목알림',
   praise_item_request: '항목요청',
   praise_check: '달성기록',
   money_settlement: '금액정산',
@@ -542,3 +543,29 @@ export function formatRemindIntervalLabel(minutes) {
   if (m >= 60 && m % 60 === 0) return `${m / 60}시간마다`;
   return `${m}분마다`;
 }
+
+export const REMIND_TARGET_LABELS = {
+  child: '자녀만',
+  parent: '부모만',
+  both: '둘 다',
+};
+
+export function parseRemindDaysCsv(csv = '0,1,2,3,4,5,6') {
+  const arr = String(csv || '')
+    .split(',')
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
+  return arr.length ? Array.from(new Set(arr)).sort((a, b) => a - b) : [0, 1, 2, 3, 4, 5, 6];
+}
+
+export function formatRemindDaysShort(daysOrCsv) {
+  const arr = Array.isArray(daysOrCsv)
+    ? Array.from(new Set(daysOrCsv.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6))).sort((a, b) => a - b)
+    : parseRemindDaysCsv(daysOrCsv);
+  const key = arr.join(',');
+  if (key === '0,1,2,3,4,5,6') return '매일';
+  if (key === '1,2,3,4,5') return '평일';
+  if (key === '0,6') return '주말';
+  return arr.map((d) => WEEKDAY_KO[d] || '').filter(Boolean).join('·');
+}
+

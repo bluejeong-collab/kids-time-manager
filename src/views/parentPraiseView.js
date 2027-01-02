@@ -32,6 +32,9 @@ import {
   renderAmountStepperMarkup,
   renderAuditSummary,
   renderDiffSummary,
+  REMIND_TARGET_LABELS,
+  parseRemindDaysCsv,
+  formatRemindDaysShort,
 } from './praiseUtils.js';
 
 export function createParentPraiseController({ getChildren, getRender, onReloadOverview, getOverviewSettings = null }) {
@@ -451,6 +454,10 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         start_date: existing.start_date || getTodayKstDateStr(),
         end_date: existing.end_date || '',
         requires_parent_confirm: Boolean(existing.requires_parent_confirm),
+        remind_enabled: Boolean(existing.remind_enabled),
+        remind_time_hhmm: existing.remind_time_hhmm || '19:00',
+        remind_days: parseRemindDaysCsv(existing.remind_days || '0,1,2,3,4,5,6'),
+        remind_target: ['child', 'parent', 'both'].includes(existing.remind_target) ? existing.remind_target : 'child',
       };
     }
     if (reqOverride) {
@@ -469,6 +476,10 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
         start_date: reqOverride.proposed_start_date || getTodayKstDateStr(),
         end_date: reqOverride.proposed_end_date || '',
         requires_parent_confirm: true,
+        remind_enabled: false,
+        remind_time_hhmm: '19:00',
+        remind_days: [0, 1, 2, 3, 4, 5, 6],
+        remind_target: 'child',
       };
     }
     // User-requested defaults: bonus 500 won / 0 min, penalty 0 won / 0 min
@@ -487,6 +498,10 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       start_date: getTodayKstDateStr(),
       end_date: '',
       requires_parent_confirm: true,
+      remind_enabled: false,
+      remind_time_hhmm: '19:00',
+      remind_days: [0, 1, 2, 3, 4, 5, 6],
+      remind_target: 'child',
     };
   }
 
@@ -1199,7 +1214,7 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                 <tr>
                   <th class="nowrap">ID</th>
                   <th class="nowrap praise-col-target">대상</th>
-                  <th>분류 / 항목명</th>
+                  <th>항목명</th>
                   <th>칭찬 · 벌금 (혼합 가능)</th>
                   <th class="nowrap">주기</th>
                   <th class="nowrap">적용 기간</th>
@@ -1213,13 +1228,25 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                     ? `<tr><td colspan="8" style="text-align:center; padding:24px;" class="helper-text">등록된 항목이 없습니다. [+ 항목 추가]로 시작해 보세요.</td></tr>`
                     : filtered
                         .map(
-                          (it) => `
+                          (it) => {
+                            const ovNotes = (it.child_reminders || [])
+                              .filter((ov) => ov.remind_enabled != null || ov.remind_time_hhmm != null)
+                              .map((ov) => `${ov.child_name} ${ov.remind_enabled === false ? '꺼짐' : ov.remind_time_hhmm || it.remind_time_hhmm}`);
+                            const remindTip = it.remind_enabled
+                              ? `알림 켜짐 · ${it.remind_time_hhmm || ''} · ${formatRemindDaysShort(it.remind_days)} · ${REMIND_TARGET_LABELS[it.remind_target] || '자녀만'}${ovNotes.length ? ` (개별: ${ovNotes.join(', ')})` : ''}`
+                              : '';
+                            const remindIconHtml = it.remind_enabled
+                              ? `<span class="praise-item-remind-dot ${it.remind_target === 'parent' ? 'is-parent' : ''}" title="${escapeHtml(remindTip)}" aria-label="알림 켜짐">${ICONS.bell}</span>`
+                              : '';
+                            return `
                             <tr class="${it.is_active ? '' : 'praise-row-archived'}">
                               <td class="tabular muted nowrap">#${it.id}</td>
                               <td class="nowrap praise-col-target"><span class="praise-target-pill">${escapeHtml(it.child_name || '공통')}</span></td>
                               <td class="praise-col-title">
-                                <strong>${escapeHtml(it.title)}</strong>${it.is_active ? '' : ' <span class="praise-pill is-muted">보관됨</span>'}
-                                <div class="helper-text">${escapeHtml(it.category || '생활')}${it.description ? ` · ${escapeHtml(it.description)}` : ''}</div>
+                                <div class="praise-item-title-inline">
+                                  <strong>${escapeHtml(it.title)}</strong>${remindIconHtml}${it.is_active ? '' : ' <span class="praise-pill is-muted">보관됨</span>'}
+                                </div>
+                                ${it.description ? `<div class="helper-text">${escapeHtml(it.description)}</div>` : ''}
                               </td>
                               <td><div class="praise-pill-row" style="margin:0;">${renderRewardPills(it.bonus_amount, it.bonus_minutes, it.penalty_amount, it.penalty_minutes)}</div></td>
                               <td class="nowrap">${escapeHtml(formatCycleLabel(it.cycle, it.target_count))}</td>
@@ -1234,7 +1261,8 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                                 }
                               </td>
                             </tr>
-                          `
+                          `;
+                          }
                         )
                         .join('')
                 }
@@ -1248,12 +1276,23 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                 ? `<p class="helper-text" style="text-align:center; padding:18px;">등록된 항목이 없습니다.</p>`
                 : filtered
                     .map(
-                      (it) => `
+                      (it) => {
+                        const ovNotes = (it.child_reminders || [])
+                          .filter((ov) => ov.remind_enabled != null || ov.remind_time_hhmm != null)
+                          .map((ov) => `${ov.child_name} ${ov.remind_enabled === false ? '꺼짐' : ov.remind_time_hhmm || it.remind_time_hhmm}`);
+                        const remindTip = it.remind_enabled
+                          ? `알림 켜짐 · ${it.remind_time_hhmm || ''} · ${formatRemindDaysShort(it.remind_days)} · ${REMIND_TARGET_LABELS[it.remind_target] || '자녀만'}${ovNotes.length ? ` (개별: ${ovNotes.join(', ')})` : ''}`
+                          : '';
+                        const remindIconHtml = it.remind_enabled
+                          ? `<span class="praise-item-remind-dot ${it.remind_target === 'parent' ? 'is-parent' : ''}" title="${escapeHtml(remindTip)}" aria-label="알림 켜짐">${ICONS.bell}</span>`
+                          : '';
+                        return `
                         <div class="praise-mobile-card ${it.is_active ? '' : 'praise-row-archived'}">
                           <div class="praise-req-top">
                             <div style="display:flex; align-items:center; gap:6px; min-width:0;">
                               <span class="praise-target-pill">${escapeHtml(it.child_name || '공통')}</span>
                               <strong class="praise-ellipsis">${escapeHtml(it.title)}</strong>
+                              ${remindIconHtml}
                             </div>
                             <span class="helper-text nowrap">${escapeHtml(formatCycleLabel(it.cycle, it.target_count))}</span>
                           </div>
@@ -1271,7 +1310,8 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                             </div>
                           </div>
                         </div>
-                      `
+                      `;
+                      }
                     )
                     .join('')
             }
@@ -1892,17 +1932,13 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                 <label class="praise-label" for="pp-item-title">항목명</label>
                 <input id="pp-item-title" class="input" placeholder="예: 학교 숙제 마감 전 완료" value="${escapeHtml(d.title)}" data-pp-item="title" />
               </div>
-              <div class="praise-grid-3">
+              <div class="praise-grid-2">
                 <div class="praise-field">
                   <label class="praise-label" for="pp-item-target">대상 자녀</label>
                   <select id="pp-item-target" class="input" data-pp-item="child_id">
                     <option value="all" ${d.child_id === 'all' ? 'selected' : ''}>전체 공통</option>
                     ${children.map((c) => `<option value="${c.id}" ${String(d.child_id) === String(c.id) ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
                   </select>
-                </div>
-                <div class="praise-field">
-                  <label class="praise-label" for="pp-item-cat">분류</label>
-                  <input id="pp-item-cat" class="input" value="${escapeHtml(d.category)}" data-pp-item="category" />
                 </div>
                 <div class="praise-field">
                   <label class="praise-label" for="pp-item-cycle">주기</label>
@@ -1917,8 +1953,8 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
               ${
                 d.cycle === 'weekly' || d.cycle === 'monthly'
                   ? `<div class="praise-field">
-                       <label class="praise-label" for="pp-item-target">${d.cycle === 'weekly' ? '주간 목표 횟수 (한 주 최대 달성 가능 횟수)' : '월간 목표 횟수 (한 달 최대 달성 가능 횟수)'}</label>
-                       <select id="pp-item-target" class="input" data-pp-item="target_count">
+                       <label class="praise-label" for="pp-item-target-count">${d.cycle === 'weekly' ? '주간 목표 횟수 (한 주 최대 달성 가능 횟수)' : '월간 목표 횟수 (한 달 최대 달성 가능 횟수)'}</label>
+                       <select id="pp-item-target-count" class="input" data-pp-item="target_count">
                          ${Array.from({ length: d.cycle === 'weekly' ? 7 : 31 }, (_, i) => i + 1)
                            .map((n) => `<option value="${n}" ${Number(d.target_count || 1) === n ? 'selected' : ''}>${d.cycle === 'weekly' ? '주' : '월'} ${n}회</option>`)
                            .join('')}
@@ -1962,6 +1998,70 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
                 <label class="praise-label" for="pp-item-desc">설명 / 달성 기준 (선택)</label>
                 <input id="pp-item-desc" class="input" value="${escapeHtml(d.description)}" data-pp-item="description" />
               </div>
+
+              ${(() => {
+                const daysArr = Array.isArray(d.remind_days) ? d.remind_days : parseRemindDaysCsv(d.remind_days);
+                const daysKey = [...daysArr].sort((a, b) => a - b).join(',');
+                const isEveryday = daysKey === '0,1,2,3,4,5,6';
+                const isWeekday = daysKey === '1,2,3,4,5';
+                const isWeekend = daysKey === '0,6';
+                return `
+                  <div class="praise-remind-box">
+                    <div class="praise-remind-head">
+                      <div class="praise-remind-head-text">
+                        <span class="praise-remind-ico">${d.remind_enabled ? ICONS.bell : ICONS.bellOff}</span>
+                        <div>
+                          <div class="praise-remind-title">알림 설정</div>
+                          <div class="helper-text">설정한 시각에 미체크 상태면 휴대폰으로 알려줘요.</div>
+                        </div>
+                      </div>
+                      <button type="button" role="switch" aria-checked="${d.remind_enabled ? 'true' : 'false'}" aria-label="항목 알림 사용" class="praise-switch ${d.remind_enabled ? 'is-on' : ''}" data-action="pp-toggle-item-remind">
+                        <span class="praise-switch-thumb"></span>
+                      </button>
+                    </div>
+                    ${
+                      d.remind_enabled
+                        ? `<div class="praise-remind-body">
+                             <div class="praise-grid-2">
+                               <div class="praise-field">
+                                 <label class="praise-label" for="pp-item-remind-time">알림 시각</label>
+                                 <input id="pp-item-remind-time" type="time" class="input tabular" value="${escapeHtml(d.remind_time_hhmm || '19:00')}" data-pp-item="remind_time_hhmm" />
+                               </div>
+                               <div class="praise-field">
+                                 <span class="praise-label">알림 받을 대상</span>
+                                 <div class="praise-seg-3">
+                                   ${['child', 'parent', 'both']
+                                     .map(
+                                       (t) => `<button type="button" class="praise-seg-btn ${d.remind_target === t ? 'is-active' : ''}" data-action="pp-remind-target" data-val="${t}">${REMIND_TARGET_LABELS[t]}</button>`
+                                     )
+                                     .join('')}
+                                 </div>
+                               </div>
+                             </div>
+                             <div class="praise-field">
+                               <div class="praise-remind-days-head">
+                                 <span class="praise-label" style="margin:0;">반복 요일</span>
+                                 <div class="praise-remind-presets">
+                                   <button type="button" class="praise-preset-btn ${isEveryday ? 'is-active' : ''}" data-action="pp-remind-preset" data-preset="everyday">매일</button>
+                                   <button type="button" class="praise-preset-btn ${isWeekday ? 'is-active' : ''}" data-action="pp-remind-preset" data-preset="weekday">평일</button>
+                                   <button type="button" class="praise-preset-btn ${isWeekend ? 'is-active' : ''}" data-action="pp-remind-preset" data-preset="weekend">주말</button>
+                                 </div>
+                               </div>
+                               <div class="praise-day-chips">
+                                 ${WEEKDAY_KO.map(
+                                   (lbl, idx) => `<button type="button" class="praise-day-chip ${daysArr.includes(idx) ? 'is-active' : ''}" data-action="pp-remind-day" data-day="${idx}">${lbl}</button>`
+                                 ).join('')}
+                               </div>
+                             </div>
+                             <p class="helper-text" style="margin:0;">
+                               ※ 오늘 이미 체크했거나 기간 목표를 달성한 날은 건너뜁니다.${d.remind_target === 'parent' ? ' 부모님 전용 알림은 자녀 화면에서 끌 수 없어요.' : ' 자녀도 본인 화면에서 알림 켜기/끄기와 시각을 조정할 수 있어요.'}
+                             </p>
+                           </div>`
+                        : `<p class="helper-text" style="margin:4px 0 0;">기본 알림이 꺼져 있습니다. 필요하면 자녀가 본인 화면에서 개별적으로 알림을 켤 수 있어요.</p>`
+                    }
+                  </div>
+                `;
+              })()}
 
               ${(() => {
                 const cyc = getConfiguredCycleSettings();
@@ -3022,15 +3122,66 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
       getRender()();
       return true;
     }
+    if (act === 'pp-toggle-item-remind') {
+      if (!state.itemDraft) return true;
+      state.itemDraft.remind_enabled = !state.itemDraft.remind_enabled;
+      if (state.itemDraft.remind_enabled && !state.itemDraft.remind_time_hhmm) {
+        state.itemDraft.remind_time_hhmm = '19:00';
+      }
+      if (!Array.isArray(state.itemDraft.remind_days) || state.itemDraft.remind_days.length === 0) {
+        state.itemDraft.remind_days = [0, 1, 2, 3, 4, 5, 6];
+      }
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-remind-target') {
+      if (!state.itemDraft) return true;
+      const val = btn.dataset.val;
+      if (['child', 'parent', 'both'].includes(val)) {
+        state.itemDraft.remind_target = val;
+        getRender()();
+      }
+      return true;
+    }
+    if (act === 'pp-remind-preset') {
+      if (!state.itemDraft) return true;
+      const p = btn.dataset.preset;
+      state.itemDraft.remind_days =
+        p === 'weekday' ? [1, 2, 3, 4, 5] : p === 'weekend' ? [0, 6] : [0, 1, 2, 3, 4, 5, 6];
+      getRender()();
+      return true;
+    }
+    if (act === 'pp-remind-day') {
+      if (!state.itemDraft) return true;
+      const day = Number(btn.dataset.day);
+      const curDays = Array.isArray(state.itemDraft.remind_days)
+        ? [...state.itemDraft.remind_days]
+        : parseRemindDaysCsv(state.itemDraft.remind_days);
+      if (curDays.includes(day)) {
+        if (curDays.length <= 1) {
+          showToast('최소 1개 이상의 알림 요일을 선택해 주세요.', true);
+          return true;
+        }
+        state.itemDraft.remind_days = curDays.filter((x) => x !== day);
+      } else {
+        state.itemDraft.remind_days = [...curDays, day].sort((a, b) => a - b);
+      }
+      getRender()();
+      return true;
+    }
     if (act === 'pp-save-item') {
       if (state.busy || !state.itemDraft) return true;
       const d = state.itemDraft;
       if (!d.title.trim()) { showToast('항목명을 입력해 주세요.', true); return true; }
+      if (d.remind_enabled && !String(d.remind_time_hhmm || '').trim()) {
+        showToast('알림 시각을 입력해 주세요.', true);
+        return true;
+      }
       state.busy = true;
       try {
         const payload = {
           child_id: d.child_id === 'all' ? null : Number(d.child_id),
-          category: d.category,
+          category: d.category || '생활',
           title: d.title.trim(),
           description: d.description,
           bonus_amount: clampNonNegInt(d.bonus_amount, 0),
@@ -3042,6 +3193,10 @@ export function createParentPraiseController({ getChildren, getRender, onReloadO
           start_date: d.start_date,
           end_date: d.end_date || null,
           requires_parent_confirm: Boolean(d.requires_parent_confirm),
+          remind_enabled: Boolean(d.remind_enabled),
+          remind_time_hhmm: d.remind_enabled ? String(d.remind_time_hhmm || '').trim() : String(d.remind_time_hhmm || '').trim(),
+          remind_days: Array.isArray(d.remind_days) ? d.remind_days.join(',') : String(d.remind_days || '0,1,2,3,4,5,6'),
+          remind_target: d.remind_target || 'child',
         };
         if (state.modal?.type === 'approve_item_req' && d.requestId) {
           await apiFetch(`/api/parent/praise/item-requests/${d.requestId}/review`, {

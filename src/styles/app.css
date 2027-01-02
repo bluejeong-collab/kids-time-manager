@@ -9813,3 +9813,302 @@ br.praise-mobile-only {
     gap: 8px;
   }
 }
+
+/* ---------- Per-item Praise Reminders & Exact Settlement Window ---------- */
+.praise-item-title-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.praise-item-remind-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.praise-item-remind-dot.is-parent {
+  color: var(--warn);
+}
+
+.praise-item-remind-dot .ui-ico {
+  width: 14px;
+  height: 14px;
+}
+
+.praise-remind-box {
+  border: 1.5px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface-solid));
+  border-radius: var(--radius-md);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.praise-remind-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.praise-remind-head-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.praise-remind-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.praise-remind-ico .ui-ico {
+  width: 15px;
+  height: 15px;
+}
+
+.praise-remind-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.praise-remind-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.praise-switch {
+  width: 44px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  padding: 0;
+  position: relative;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.praise-switch.is-on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.praise-switch-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #ffffff;
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+  transition: transform 0.18s ease;
+}
+
+.praise-switch.is-on .praise-switch-thumb {
+  transform: translateX(20px);
+}
+
+.praise-seg-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-solid);
+}
+
+.praise-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 6px 4px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.praise-seg-btn.is-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.praise-remind-days-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.praise-remind-presets {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.praise-preset-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--surface-solid);
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.praise-preset-btn.is-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.praise-day-chips {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 5px;
+}
+
+.praise-day-chip {
+  border: 1px solid var(--border-strong);
+  background: var(--surface-solid);
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 7px 0;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.praise-day-chip.is-active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+/* Child checklist reminder edit button */
+.praise-child-remind-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+  cursor: pointer;
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-solid);
+  color: var(--ink-secondary);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  white-space: nowrap;
+}
+
+.praise-child-remind-btn .ui-ico {
+  width: 12px;
+  height: 12px;
+}
+
+.praise-child-remind-btn.is-on {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface-solid));
+}
+
+.praise-child-remind-btn.is-override {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.praise-child-remind-btn.is-off {
+  color: var(--ink-secondary);
+}
+
+.praise-child-remind-readonly {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--warn-ink);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.praise-child-remind-readonly .ui-ico {
+  width: 11px;
+  height: 11px;
+}
+
+.praise-item-status-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.praise-remind-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 12.5px;
+}
+
+.praise-remind-time-input {
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.praise-remind-shared-note {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface-solid));
+}
+
+.praise-remind-modal-foot {
+  justify-content: space-between;
+}
+
+.praise-window-note.is-muted-pill {
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border);
+}
+

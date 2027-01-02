@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ktm-assets-v49';
+const CACHE_NAME = 'ktm-assets-v50';
 const STATIC_ASSETS = [
   '/src/styles/app.css',
   '/src/utils/dotMatrix.js',

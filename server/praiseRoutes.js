@@ -42,6 +42,9 @@ import {
   getAutoSettleSettings,
   updateAutoSettleSettings,
   isValidHhmm,
+  getChildRemindersByItemMap,
+  upsertChildItemReminder,
+  deleteChildItemReminder,
 } from './praise.js';
 import {
   exportPraiseItemsXlsx,
@@ -156,6 +159,31 @@ export async function handleChildPraiseRoute({
           toDate: parsedUrl.searchParams.get('to'),
         })
       );
+    }
+
+    const itemRemindMatch = subPath.match(/^\/praise\/items\/(\d+)\/reminder$/);
+    if (itemRemindMatch && (method === 'PUT' || method === 'DELETE')) {
+      const itemId = Number(itemRemindMatch[1]);
+      const dateParam = parsedUrl.searchParams.get('date') || null;
+      const reminder =
+        method === 'PUT'
+          ? upsertChildItemReminder({
+              child,
+              itemId,
+              body: await readJsonBody(req),
+              sourceDevice,
+            })
+          : deleteChildItemReminder({
+              child,
+              itemId,
+              sourceDevice,
+            });
+      broadcastUpdate(child.id);
+      return sendJson(res, 200, {
+        ok: true,
+        reminder,
+        state: buildChildPraiseState(child.id, dateParam, Date.now()),
+      });
     }
 
     // Child can ONLY submit new item addition requests
@@ -428,11 +456,14 @@ export async function handleParentPraiseRoute({
       const includeInactive = parsedUrl.searchParams.get('include_inactive') !== '0';
       const childParam = parsedUrl.searchParams.get('child_id');
       const childId = childParam && childParam !== 'all' ? Number(childParam) : null;
+      const childOverridesMap = getChildRemindersByItemMap();
       const items = getAllPraiseItems({ includeInactive, childId: Number.isInteger(childId) ? childId : null }).map(
         (it) => ({
           ...it,
           is_active: Boolean(it.is_active),
           requires_parent_confirm: Boolean(it.requires_parent_confirm),
+          remind_enabled: Boolean(it.remind_enabled),
+          child_reminders: childOverridesMap.get(it.id) || [],
         })
       );
       return sendJson(res, 200, { items });

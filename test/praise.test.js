@@ -2740,4 +2740,290 @@ describe('Toss multi-account, unified money+time settlement, weekly auto-request
     dbMod.db.prepare('DELETE FROM praise_checks WHERE item_id = ?').run(item.id);
     dbMod.db.prepare('DELETE FROM praise_items WHERE id = ?').run(item.id);
   });
+
+  test('validates per-item reminder fields and enforces child override permissions', async () => {
+    // Missing time when remind_enabled=1 -> 400
+    const badNoTime = await api('/api/parent/praise/items', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { title: '알림시간누락', bonus_amount: 500, remind_enabled: true, remind_time_hhmm: '' },
+    });
+    assert.equal(badNoTime.status, 400);
+
+    // Invalid HH:MM -> 400
+    const badTime = await api('/api/parent/praise/items', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { title: '잘못된시각', bonus_amount: 500, remind_enabled: true, remind_time_hhmm: '25:00' },
+    });
+    assert.equal(badTime.status, 400);
+
+    // Empty days -> 400
+    const badDays = await api('/api/parent/praise/items', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { title: '요일누락', bonus_amount: 500, remind_enabled: true, remind_time_hhmm: '19:00', remind_days: '' },
+    });
+    assert.equal(badDays.status, 400);
+
+    // Invalid target -> 400
+    const badTarget = await api('/api/parent/praise/items', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: { title: '잘못된대상', bonus_amount: 500, remind_enabled: true, remind_time_hhmm: '19:00', remind_target: 'grandpa' },
+    });
+    assert.equal(badTarget.status, 400);
+
+    // Valid shared item without category (optional backward compat)
+    const sharedRes = await api('/api/parent/praise/items', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        child_id: null,
+        title: '공통 알림 테스트',
+        bonus_amount: 500,
+        remind_enabled: true,
+        remind_time_hhmm: '20:30',
+        remind_days: '5,1,3,1',
+        remind_target: 'child',
+      },
+    });
+    assert.equal(sharedRes.status, 201);
+    const sharedItem = sharedRes.json.item;
+    assert.equal(sharedItem.remind_days, '1,3,5');
+    assert.equal(sharedItem.remind_target, 'child');
+
+    // Parent-only item
+    const parentOnlyRes = await api('/api/parent/praise/items', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        child_id: jiwoo.id,
+        title: '부모전용 알림 테스트',
+        bonus_amount: 500,
+        remind_enabled: true,
+        remind_time_hhmm: '21:00',
+        remind_target: 'parent',
+      },
+    });
+    assert.equal(parentOnlyRes.status, 201);
+    const parentOnlyItem = parentOnlyRes.json.item;
+
+    // Junwoo-only item
+    const junwooOnlyRes = await api('/api/parent/praise/items', {
+      method: 'POST',
+      cookie: parentCookie,
+      body: {
+        child_id: junwoo.id,
+        title: '준우전용 알림 테스트',
+        bonus_amount: 500,
+        remind_enabled: true,
+        remind_time_hhmm: '19:00',
+        remind_target: 'child',
+      },
+    });
+    assert.equal(junwooOnlyRes.status, 201);
+    const junwooOnlyItem = junwooOnlyRes.json.item;
+
+    // Jiwoo overrides shared item -> Junwoo unaffected
+    const ovRes = await api(`/api/child/${jiwoo.access_token}/praise/items/${sharedItem.id}/reminder`, {
+      method: 'PUT',
+      body: { remind_enabled: true, remind_time_hhmm: '21:15' },
+    });
+    assert.equal(ovRes.status, 200);
+    assert.equal(ovRes.json.reminder.remind_time_hhmm, '21:15');
+    assert.equal(ovRes.json.reminder.has_remind_override, true);
+
+    const junwooState = await api(`/api/child/${junwoo.access_token}/praise/state`);
+    const junwooShared = junwooState.json.items.find((x) => x.id === sharedItem.id);
+    assert.equal(junwooShared.remind_time_hhmm, '20:30');
+    assert.equal(junwooShared.has_remind_override, false);
+
+    // Parent GET includes child_reminders
+    const parentItemsRes = await api('/api/parent/praise/items', { cookie: parentCookie });
+    const parentShared = parentItemsRes.json.items.find((x) => x.id === sharedItem.id);
+    assert.equal(parentShared.remind_enabled, true);
+    assert.equal(parentShared.child_reminders.length, 1);
+    assert.equal(parentShared.child_reminders[0].child_id, jiwoo.id);
+    assert.equal(parentShared.child_reminders[0].remind_time_hhmm, '21:15');
+
+    // Jiwoo cannot edit parent-only item or Junwoo's item -> 403
+    const blockParentOnly = await api(`/api/child/${jiwoo.access_token}/praise/items/${parentOnlyItem.id}/reminder`, {
+      method: 'PUT',
+      body: { remind_enabled: false },
+    });
+    assert.equal(blockParentOnly.status, 403);
+
+    const blockOtherChild = await api(`/api/child/${jiwoo.access_token}/praise/items/${junwooOnlyItem.id}/reminder`, {
+      method: 'PUT',
+      body: { remind_enabled: false },
+    });
+    assert.equal(blockOtherChild.status, 403);
+
+    // Reset Jiwoo override -> back to parent default
+    const resetRes = await api(`/api/child/${jiwoo.access_token}/praise/items/${sharedItem.id}/reminder`, {
+      method: 'DELETE',
+    });
+    assert.equal(resetRes.status, 200);
+    assert.equal(resetRes.json.reminder.remind_time_hhmm, '20:30');
+    assert.equal(resetRes.json.reminder.has_remind_override, false);
+
+    dbMod.db.prepare('DELETE FROM praise_items WHERE id IN (?, ?, ?)').run(sharedItem.id, parentOnlyItem.id, junwooOnlyItem.id);
+  });
+
+  test('runs per-item reminder scheduler with day filter, 15m window, dedup, and goal skip', async () => {
+    dbMod.db.prepare('DELETE FROM praise_item_reminder_logs').run();
+
+    // Daily weekday item (Mon-Fri 19:00) for Jiwoo
+    const dailyItem = praiseMod.createPraiseItem(
+      {
+        child_id: jiwoo.id,
+        title: '평일 저녁 알림',
+        cycle: 'daily',
+        bonus_amount: 500,
+        start_date: '2027-03-01',
+        remind_enabled: true,
+        remind_time_hhmm: '19:00',
+        remind_days: '1,2,3,4,5',
+        remind_target: 'child',
+      },
+      '아빠'
+    );
+
+    // Weekly target=2 item (everyday 18:00) for Jiwoo
+    const weeklyItem = praiseMod.createPraiseItem(
+      {
+        child_id: jiwoo.id,
+        title: '주2회 운동 알림',
+        cycle: 'weekly',
+        target_count: 2,
+        bonus_amount: 1000,
+        start_date: '2027-03-01',
+        remind_enabled: true,
+        remind_time_hhmm: '18:00',
+        remind_days: '0,1,2,3,4,5,6',
+        remind_target: 'both',
+      },
+      '아빠'
+    );
+
+    // 2027-03-01 is Monday
+    // Before 19:00 -> skipped
+    assert.equal(
+      (await praiseMod.runPraiseItemReminders(Date.parse('2027-03-01T18:59:00+09:00'))).sent.filter((x) => x.item_id === dailyItem.id).length,
+      0
+    );
+    // Weekend (2027-03-06 Saturday) -> skipped by weekday filter
+    assert.equal(
+      (await praiseMod.runPraiseItemReminders(Date.parse('2027-03-06T19:00:00+09:00'))).sent.filter((x) => x.item_id === dailyItem.id).length,
+      0
+    );
+    // After 15m window (19:15) -> skipped
+    assert.equal(
+      (await praiseMod.runPraiseItemReminders(Date.parse('2027-03-01T19:15:00+09:00'))).sent.filter((x) => x.item_id === dailyItem.id).length,
+      0
+    );
+
+    // Inside catch-up window (Mon 19:04) -> sent once
+    const s1 = (await praiseMod.runPraiseItemReminders(Date.parse('2027-03-01T19:04:00+09:00'))).sent.filter((x) => x.item_id === dailyItem.id);
+    assert.equal(s1.length, 1);
+    assert.equal(s1[0].remind_target, 'child');
+    // Second tick same day/time -> deduped
+    const s2 = (await praiseMod.runPraiseItemReminders(Date.parse('2027-03-01T19:05:00+09:00'))).sent.filter((x) => x.item_id === dailyItem.id);
+    assert.equal(s2.length, 0);
+
+    // Changing time to 20:30 allows re-firing at 20:30
+    praiseMod.upsertChildItemReminder({
+      child: jiwoo,
+      itemId: dailyItem.id,
+      body: { remind_enabled: true, remind_time_hhmm: '20:30' },
+    });
+    const s3 = (await praiseMod.runPraiseItemReminders(Date.parse('2027-03-01T20:30:00+09:00'))).sent.filter((x) => x.item_id === dailyItem.id);
+    assert.equal(s3.length, 1);
+
+    // On Tuesday, if already checked -> skip
+    const tueCk = praiseMod.upsertPraiseCheck({
+      childId: jiwoo.id,
+      itemId: dailyItem.id,
+      checkDate: '2027-03-02',
+      result: 'achieved',
+      actorRole: 'child',
+      actorName: jiwoo.name,
+    });
+    assert.equal(
+      (await praiseMod.runPraiseItemReminders(Date.parse('2027-03-02T20:30:00+09:00'))).sent.filter((x) => x.item_id === dailyItem.id).length,
+      0
+    );
+    // If rejected -> remind again
+    dbMod.db.prepare("UPDATE praise_checks SET confirm_status = 'rejected' WHERE id = ?").run(tueCk.id);
+    assert.equal(
+      (await praiseMod.runPraiseItemReminders(Date.parse('2027-03-02T20:31:00+09:00'))).sent.filter((x) => x.item_id === dailyItem.id).length,
+      1
+    );
+
+    // Weekly target=2 met on Mon+Tue -> Wed skipped
+    praiseMod.upsertPraiseCheck({ childId: jiwoo.id, itemId: weeklyItem.id, checkDate: '2027-03-01', result: 'achieved', actorRole: 'parent', actorName: '아빠' });
+    praiseMod.upsertPraiseCheck({ childId: jiwoo.id, itemId: weeklyItem.id, checkDate: '2027-03-02', result: 'achieved', actorRole: 'parent', actorName: '아빠' });
+    assert.equal(
+      (await praiseMod.runPraiseItemReminders(Date.parse('2027-03-03T18:00:00+09:00'))).sent.filter((x) => x.item_id === weeklyItem.id).length,
+      0
+    );
+
+    dbMod.db.prepare('DELETE FROM praise_checks WHERE item_id IN (?, ?)').run(dailyItem.id, weeklyItem.id);
+    dbMod.db.prepare('DELETE FROM praise_items WHERE id IN (?, ?)').run(dailyItem.id, weeklyItem.id);
+  });
+
+  test('renders exact settlement window range, hides category UI, and shows compact bell icon and child edit button', async () => {
+    const win = praiseMod.getSettlementWindowStatus(jiwoo.id, Date.parse('2027-02-03T12:00:00+09:00'));
+    assert.ok(win.window_range_label.includes('2/5(금) 17:00'));
+    assert.ok(win.window_range_label.includes('2/7(일) 17:00'));
+    assert.ok(win.label.includes('2/5(금) 17:00 ~ 2/7(일) 17:00'));
+
+    const { createParentPraiseController } = await import('../src/views/parentPraiseView.js');
+    const { createChildPraiseController } = await import('../src/views/childPraiseView.js');
+
+    const prevStorage = globalThis.localStorage;
+    const mem = new Map();
+    globalThis.localStorage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)) };
+    try {
+      const pCtrl = createParentPraiseController({ getChildren: () => [jiwoo, junwoo], getRender: () => () => {} });
+      pCtrl.state.initialized = true;
+      pCtrl.state.subTab = 'items';
+      pCtrl.state.items = [
+        { id: 901, child_id: null, child_name: null, title: '양치 알림 항목', category: '생활', description: '', cycle: 'daily', target_count: 1, bonus_amount: 500, bonus_minutes: 0, penalty_amount: 0, penalty_minutes: 0, start_date: '2027-01-01', end_date: null, is_active: true, remind_enabled: true, remind_time_hhmm: '20:30', remind_days: '0,1,2,3,4,5,6', remind_target: 'child', child_reminders: [] },
+      ];
+      const listHtml = pCtrl.renderPanel();
+      assert.ok(listHtml.includes('praise-item-remind-dot'));
+      assert.ok(!listHtml.includes('분류 / 항목명'));
+
+      pCtrl.state.itemDraft = { id: 901, child_id: 'all', title: '양치 알림 항목', description: '', category: '생활', bonus_amount: 500, bonus_minutes: 0, penalty_amount: 0, penalty_minutes: 0, cycle: 'daily', target_count: 1, start_date: '2027-01-01', end_date: '', requires_parent_confirm: true, remind_enabled: true, remind_time_hhmm: '20:30', remind_days: [1, 2, 3, 4, 5], remind_target: 'both' };
+      pCtrl.state.modal = { type: 'item' };
+      const modalHtml = pCtrl.renderModal();
+      assert.ok(!modalHtml.includes('pp-item-cat'));
+      assert.ok(modalHtml.includes('praise-remind-box'));
+      assert.ok(modalHtml.includes('pp-toggle-item-remind'));
+
+      const cCtrl = createChildPraiseController({ getApiBase: () => `/api/child/${jiwoo.access_token}`, getChildInfo: () => jiwoo, getRender: () => () => {} });
+      cCtrl.state.loadedForKey = `${jiwoo.id}:${cCtrl.state.selectedDate}`;
+      cCtrl.state.section = 'checklist';
+      cCtrl.state.data = praiseMod.buildChildPraiseState(jiwoo.id, '2027-02-03', Date.parse('2027-02-03T12:00:00+09:00'));
+      cCtrl.state.data.items = [
+        { id: 901, child_id: null, title: '양치 알림 항목', cycle: 'daily', target_count: 1, bonus_amount: 500, bonus_minutes: 0, penalty_amount: 0, penalty_minutes: 0, default_remind_enabled: true, default_remind_time_hhmm: '20:30', remind_enabled: true, remind_time_hhmm: '21:00', remind_days: '0,1,2,3,4,5,6', remind_target: 'child', has_remind_override: true, today_check: null },
+        { id: 902, child_id: jiwoo.id, title: '부모전용 체크', cycle: 'daily', target_count: 1, bonus_amount: 500, bonus_minutes: 0, penalty_amount: 0, penalty_minutes: 0, default_remind_enabled: true, default_remind_time_hhmm: '21:00', remind_enabled: true, remind_time_hhmm: '21:00', remind_days: '0,1,2,3,4,5,6', remind_target: 'parent', has_remind_override: false, today_check: null },
+      ];
+      const childHtml = cCtrl.renderPanel();
+      assert.ok(childHtml.includes('2/5(금) 17:00 ~ 2/7(일) 17:00'));
+      assert.ok(childHtml.includes('praise-child-remind-btn is-override'));
+      assert.ok(childHtml.includes('praise-child-remind-readonly'));
+
+      await cCtrl.handleClick({ dataset: { action: 'cp-open-remind', itemId: '901' } }, {});
+      const childModalHtml = cCtrl.renderModal();
+      assert.ok(childModalHtml.includes('내 알림 설정'));
+      assert.ok(childModalHtml.includes('cp-save-remind'));
+      assert.ok(childModalHtml.includes('cp-reset-remind'));
+    } finally {
+      if (prevStorage === undefined) delete globalThis.localStorage;
+      else globalThis.localStorage = prevStorage;
+    }
+  });
 });

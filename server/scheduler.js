@@ -25,6 +25,7 @@ import {
   runWeeklyAutoSettlementScheduler,
   runPraisePendingReminderIfNeeded,
   runSettlementWindowOpenNotifier,
+  runPraiseItemReminders,
 } from './praise.js';
 
 let tickInFlight = false;
@@ -375,6 +376,7 @@ export async function runSchedulerTick(nowMs = Date.now(), broadcast = null, opt
       promoteExistingPending: Boolean(opts.promoteExistingPending),
     });
     await runSettlementWindowOpenNotifier(nowMs);
+    await runPraiseItemReminders(nowMs);
     await runWeeklyAutoSettlementScheduler(nowMs, broadcast);
     await runPraisePendingReminderIfNeeded(nowMs);
   } catch (err) {

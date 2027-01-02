@@ -21,6 +21,8 @@ export const ACCOUNT_TYPE_DEFAULT_LABELS = {
 };
 
 export const VALID_CYCLES = ['daily', 'weekly', 'monthly', 'once'];
+export const VALID_REMIND_TARGETS = ['child', 'parent', 'both'];
+export const DEFAULT_REMIND_DAYS = '0,1,2,3,4,5,6';
 export const CYCLE_LABELS = {
   daily: '일간',
   weekly: '주간',
@@ -50,6 +52,70 @@ export function isValidMonthStr(val) {
 
 export function isValidHhmm(val) {
   return HHMM_RE.test(String(val || '').trim());
+}
+
+export function hhmmToMinutes(hhmm) {
+  const m = String(hhmm || '').trim().match(HHMM_RE);
+  if (!m) return -1;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function formatShortDateWithDowKo(dateStr) {
+  if (!isValidDateStr(dateStr)) return String(dateStr || '');
+  const [y, mo, d] = dateStr.split('-').map(Number);
+  const dow = new Date(Date.UTC(y, mo - 1, d)).getUTCDay();
+  return `${mo}/${d}(${WEEKDAY_KO[dow] || ''})`;
+}
+
+export function normalizeRemindDays(raw, fallback = DEFAULT_REMIND_DAYS) {
+  if (raw === undefined || raw === null) return fallback || DEFAULT_REMIND_DAYS;
+  const list = Array.isArray(raw)
+    ? raw
+    : String(raw)
+        .split(',')
+        .map((x) => x.trim())
+        .filter((x) => x !== '');
+  if (list.length === 0) {
+    throw createPraiseError(400, '최소 1개 이상의 알림 요일을 선택해 주세요.');
+  }
+  const set = new Set();
+  for (const el of list) {
+    const n = Number(el);
+    if (!Number.isInteger(n) || n < 0 || n > 6) {
+      throw createPraiseError(400, '알림 요일은 0(일)~6(토) 사이의 숫자여야 합니다.');
+    }
+    set.add(n);
+  }
+  return Array.from(set).sort((a, b) => a - b).join(',');
+}
+
+export function normalizeRemindTarget(raw, fallback = 'child') {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback || 'child';
+  const val = String(raw).trim();
+  if (!VALID_REMIND_TARGETS.includes(val)) {
+    throw createPraiseError(400, '알림 대상은 자녀만(child), 부모만(parent), 둘 다(both) 중 하나여야 합니다.');
+  }
+  return val;
+}
+
+export function resolveEffectiveItemReminder(item, override = null) {
+  const defaultEnabled = Boolean(item?.remind_enabled);
+  const defaultTime = isValidHhmm(item?.remind_time_hhmm) ? String(item.remind_time_hhmm).trim() : '';
+  const hasEnabledOverride = override != null && override.remind_enabled !== null && override.remind_enabled !== undefined;
+  const hasTimeOverride = override != null && override.remind_time_hhmm !== null && override.remind_time_hhmm !== undefined && String(override.remind_time_hhmm).trim() !== '';
+  const effectiveEnabled = hasEnabledOverride ? Boolean(Number(override.remind_enabled)) : defaultEnabled;
+  const effectiveTime = hasTimeOverride && isValidHhmm(override.remind_time_hhmm)
+    ? String(override.remind_time_hhmm).trim()
+    : defaultTime;
+  return {
+    default_remind_enabled: defaultEnabled,
+    default_remind_time_hhmm: defaultTime,
+    remind_enabled: effectiveEnabled,
+    remind_time_hhmm: effectiveTime,
+    remind_days: String(item?.remind_days || DEFAULT_REMIND_DAYS),
+    remind_target: VALID_REMIND_TARGETS.includes(item?.remind_target) ? item.remind_target : 'child',
+    has_remind_override: Boolean(hasEnabledOverride || hasTimeOverride),
+  };
 }
 
 export function createPraiseError(status, message) {
@@ -161,6 +227,10 @@ const AUDIT_FIELD_LABELS = {
   start_date: '적용시작일',
   end_date: '적용종료일',
   requires_parent_confirm: '부모개별확인',
+  remind_enabled: '알림사용',
+  remind_time_hhmm: '알림시각',
+  remind_days: '알림요일',
+  remind_target: '알림대상',
   is_active: '사용여부',
   status: '상태',
   result: '결과',
@@ -371,6 +441,34 @@ export function validatePraiseItemPayload(body, existing = null) {
       : existing
         ? existing.requires_parent_confirm
         : 1;
+  const remindEnabled =
+    body.remind_enabled !== undefined
+      ? body.remind_enabled
+        ? 1
+        : 0
+      : existing
+        ? existing.remind_enabled
+          ? 1
+          : 0
+        : 0;
+  let remindTimeHhmm = existing?.remind_time_hhmm ? String(existing.remind_time_hhmm).trim() : '';
+  if (body.remind_time_hhmm !== undefined) {
+    remindTimeHhmm = String(body.remind_time_hhmm || '').trim();
+  }
+  if (remindTimeHhmm && !isValidHhmm(remindTimeHhmm)) {
+    throw createPraiseError(400, '알림 시각 형식(HH:MM)이 올바르지 않습니다.');
+  }
+  if (remindEnabled && !remindTimeHhmm) {
+    throw createPraiseError(400, '알림을 켤 때는 알림 시각(HH:MM)을 입력해 주세요.');
+  }
+  const remindDays =
+    body.remind_days !== undefined
+      ? normalizeRemindDays(body.remind_days)
+      : normalizeRemindDays(existing?.remind_days || DEFAULT_REMIND_DAYS);
+  const remindTarget =
+    body.remind_target !== undefined
+      ? normalizeRemindTarget(body.remind_target)
+      : normalizeRemindTarget(existing?.remind_target || 'child');
   const isActive =
     body.is_active != null ? (body.is_active ? 1 : 0) : existing ? existing.is_active : 1;
   const sortOrder =
@@ -392,6 +490,10 @@ export function validatePraiseItemPayload(body, existing = null) {
     start_date: startDate,
     end_date: endDate,
     requires_parent_confirm: requiresParentConfirm,
+    remind_enabled: remindEnabled,
+    remind_time_hhmm: remindTimeHhmm,
+    remind_days: remindDays,
+    remind_target: remindTarget,
     is_active: isActive,
     sort_order: sortOrder,
   };
@@ -437,8 +539,10 @@ export function createPraiseItem(body, actorName, source = 'web_ui', nowMs = Dat
     .prepare(
       `INSERT INTO praise_items
        (child_id, title, description, category, bonus_amount, penalty_amount, bonus_minutes, penalty_minutes,
-        cycle, target_count, start_date, end_date, requires_parent_confirm, is_active, sort_order, created_by, updated_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        cycle, target_count, start_date, end_date, requires_parent_confirm,
+        remind_enabled, remind_time_hhmm, remind_days, remind_target,
+        is_active, sort_order, created_by, updated_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       valid.child_id,
@@ -454,6 +558,10 @@ export function createPraiseItem(body, actorName, source = 'web_ui', nowMs = Dat
       valid.start_date,
       valid.end_date,
       valid.requires_parent_confirm,
+      valid.remind_enabled,
+      valid.remind_time_hhmm,
+      valid.remind_days,
+      valid.remind_target,
       valid.is_active,
       sortOrder,
       actorName,
@@ -492,6 +600,7 @@ export function updatePraiseItem(id, body, actorName, source = 'web_ui', nowMs =
      SET child_id = ?, title = ?, description = ?, category = ?,
          bonus_amount = ?, penalty_amount = ?, bonus_minutes = ?, penalty_minutes = ?,
          cycle = ?, target_count = ?, start_date = ?, end_date = ?, requires_parent_confirm = ?,
+         remind_enabled = ?, remind_time_hhmm = ?, remind_days = ?, remind_target = ?,
          is_active = ?, sort_order = ?, updated_by = ?, updated_at = ?, archived_at = ?
      WHERE id = ?`
   ).run(
@@ -508,6 +617,10 @@ export function updatePraiseItem(id, body, actorName, source = 'web_ui', nowMs =
     valid.start_date,
     valid.end_date,
     valid.requires_parent_confirm,
+    valid.remind_enabled,
+    valid.remind_time_hhmm,
+    valid.remind_days,
+    valid.remind_target,
     valid.is_active,
     valid.sort_order,
     actorName,
@@ -614,36 +727,51 @@ export function getSettlementWindowStatus(childId, nowMs = Date.now()) {
       .get(childId, kst.dateStr) || (publicHolidayTitle ? { id: null, title: publicHolidayTitle } : null);
   const isHolidayToday = Boolean(holidayRow);
 
+  const closeDateStr = weekEnd;
+  const closeTime = autoEnabled ? autoTime : '23:59';
+  const isAfterAutoSettle = Boolean(
+    autoEnabled &&
+      (kst.dateStr > closeDateStr || (kst.dateStr === closeDateStr && kst.hhmm >= autoTime))
+  );
+
   let windowAllowed = false;
   let isHolidayEarlyOpen = false;
   let windowMode = 'weekday_locked';
-  let windowLabel =
-    openDay === endDay
-      ? `${openDayKo}요일 ${openTime}부터 정산 요청할 수 있어요`
-      : `${openDayKo}요일 ${openTime} ~ ${endDayKo}요일에 요청할 수 있어요`;
 
   if (kst.dateStr > openDateStr) {
     windowAllowed = true;
     windowMode = openDay === 5 && endDay === 0 ? 'weekend' : 'open_period';
-    windowLabel = `${openDayKo}요일 ${openTime} ~ ${endDayKo}요일 정산 요청 가능`;
   } else if (kst.dateStr === openDateStr) {
     if (holidayEarlyOpen && isHolidayToday) {
       windowAllowed = true;
       isHolidayEarlyOpen = true;
       windowMode = openDay === 5 ? 'holiday_friday' : 'holiday_open';
-      windowLabel = `공휴일 ${openDayKo}요일(${holidayRow.title}) 하루종일 요청 가능`;
     } else if (kst.hhmm >= openTime) {
       windowAllowed = true;
       windowMode = openDay === 5 ? 'friday_evening' : 'open_day';
-      windowLabel = `${openDayKo}요일 ${openTime} 이후 정산 요청 가능`;
-    } else {
-      windowLabel = `${openDayKo}요일 ${openTime}부터 정산 요청할 수 있어요`;
     }
   } else if (holidayEarlyOpen && isHolidayToday) {
     windowAllowed = true;
     isHolidayEarlyOpen = true;
     windowMode = 'holiday_open';
-    windowLabel = `휴일·방학(${holidayRow.title}) 조기 정산 요청 가능`;
+  }
+
+  const startDateForRange = isHolidayEarlyOpen ? kst.dateStr : openDateStr;
+  const startTimeForRange = isHolidayEarlyOpen ? '00:00' : openTime;
+  const windowRangeLabel =
+    startDateForRange === closeDateStr
+      ? `${formatShortDateWithDowKo(startDateForRange)} ${startTimeForRange} ~ ${closeTime}`
+      : `${formatShortDateWithDowKo(startDateForRange)} ${startTimeForRange} ~ ${formatShortDateWithDowKo(closeDateStr)} ${closeTime}`;
+
+  let windowLabel = '';
+  if (isHolidayEarlyOpen) {
+    windowLabel = `휴일(${holidayRow.title}) 조기 오픈 · ${windowRangeLabel}${autoEnabled ? ' (자동 정산 전)' : ''}`;
+  } else if (isAfterAutoSettle) {
+    windowLabel = `자동 정산(${formatShortDateWithDowKo(closeDateStr)} ${autoTime}) 이후 · 추가 요청 가능`;
+  } else if (windowAllowed) {
+    windowLabel = `정산 가능: ${windowRangeLabel}${autoEnabled ? ' (자동 정산 전)' : ''}`;
+  } else {
+    windowLabel = `정산 가능: ${windowRangeLabel}${autoEnabled ? ' (자동 정산 전)' : ''}`;
   }
 
   const openMoneyReq = db
@@ -688,6 +816,12 @@ export function getSettlementWindowStatus(childId, nowMs = Date.now()) {
     existing_time_request: openTimeReq || null,
     mode: windowMode,
     label: windowLabel,
+    window_range_label: windowRangeLabel,
+    open_date: startDateForRange,
+    open_time_effective: startTimeForRange,
+    close_date: closeDateStr,
+    close_time_hhmm: closeTime,
+    is_after_auto_settle: isAfterAutoSettle,
     block_reason: blockReason,
     week_start: weekStart,
     week_end: weekEnd,
@@ -3877,6 +4011,11 @@ export function buildChildPraiseState(childId, dateStr = null, nowMs = Date.now(
     }
   }
 
+  const childOverrideRows = db
+    .prepare('SELECT * FROM praise_item_child_reminders WHERE child_id = ?')
+    .all(childId);
+  const childOverrideByItem = new Map(childOverrideRows.map((r) => [r.item_id, r]));
+
   const enrichedItems = items.map((it) => {
     const targetCount = it.cycle === 'weekly' || it.cycle === 'monthly' ? Math.max(1, Number(it.target_count || 1)) : 1;
     const otherList =
@@ -3886,8 +4025,10 @@ export function buildChildPraiseState(childId, dateStr = null, nowMs = Date.now(
           ? monthOtherListMap.get(it.id) || []
           : [];
     const periodCompleted = otherList.length >= targetCount ? otherList[otherList.length - 1] : null;
+    const effReminder = resolveEffectiveItemReminder(it, childOverrideByItem.get(it.id) || null);
     return {
       ...it,
+      ...effReminder,
       target_count: targetCount,
       requires_parent_confirm: Boolean(it.requires_parent_confirm),
       is_active: Boolean(it.is_active),
@@ -4767,4 +4908,328 @@ export async function runSettlementWindowOpenNotifier(nowMs = Date.now()) {
 
   return { sent };
 }
+
+// ---------- Per-Item Reminder Overrides & Scheduler ----------
+export function getChildRemindersByItemMap() {
+  const rows = db
+    .prepare(
+      `SELECT r.*, c.name AS child_name
+       FROM praise_item_child_reminders r
+       JOIN children c ON c.id = r.child_id
+       ORDER BY c.sort_order ASC, c.id ASC`
+    )
+    .all();
+  const map = new Map();
+  for (const r of rows) {
+    const list = map.get(r.item_id) || [];
+    list.push({
+      item_id: r.item_id,
+      child_id: r.child_id,
+      child_name: r.child_name,
+      remind_enabled: r.remind_enabled == null ? null : Boolean(r.remind_enabled),
+      remind_time_hhmm: r.remind_time_hhmm || null,
+      updated_by_role: r.updated_by_role,
+      updated_by_name: r.updated_by_name,
+      updated_at: r.updated_at,
+    });
+    map.set(r.item_id, list);
+  }
+  return map;
+}
+
+export function upsertChildItemReminder({
+  child,
+  itemId,
+  body = {},
+  sourceDevice = 'child_ui',
+  nowMs = Date.now(),
+}) {
+  const item = getPraiseItemById(Number(itemId));
+  if (!item || !item.is_active) {
+    throw createPraiseError(404, '활성화된 칭찬 항목을 찾을 수 없습니다.');
+  }
+  if (item.child_id != null && item.child_id !== child.id) {
+    throw createPraiseError(403, '다른 자녀 전용 항목의 알림은 변경할 수 없습니다.');
+  }
+  if (item.remind_target === 'parent') {
+    throw createPraiseError(403, '부모님 전용 알림 항목은 자녀가 변경할 수 없습니다.');
+  }
+
+  const existing = db
+    .prepare('SELECT * FROM praise_item_child_reminders WHERE item_id = ? AND child_id = ?')
+    .get(item.id, child.id);
+
+  let nextEnabled;
+  if (body.remind_enabled !== undefined) {
+    nextEnabled = body.remind_enabled === null ? null : body.remind_enabled ? 1 : 0;
+  } else {
+    nextEnabled = existing ? existing.remind_enabled : null;
+  }
+
+  let nextTime;
+  if (body.remind_time_hhmm !== undefined) {
+    const rawTime = body.remind_time_hhmm === null ? '' : String(body.remind_time_hhmm).trim();
+    if (!rawTime) {
+      nextTime = null;
+    } else {
+      if (!isValidHhmm(rawTime)) {
+        throw createPraiseError(400, '알림 시각 형식(HH:MM)이 올바르지 않습니다.');
+      }
+      nextTime = rawTime;
+    }
+  } else {
+    nextTime = existing ? existing.remind_time_hhmm : null;
+  }
+
+  const effPreview = resolveEffectiveItemReminder(item, {
+    remind_enabled: nextEnabled,
+    remind_time_hhmm: nextTime,
+  });
+  if (effPreview.remind_enabled && !effPreview.remind_time_hhmm) {
+    throw createPraiseError(400, '알림을 켤 때는 알림 시각(HH:MM)을 입력해 주세요.');
+  }
+
+  if (existing) {
+    db.prepare(
+      `UPDATE praise_item_child_reminders
+       SET remind_enabled = ?, remind_time_hhmm = ?, updated_by_role = 'child', updated_by_name = ?, updated_at = ?
+       WHERE item_id = ? AND child_id = ?`
+    ).run(nextEnabled, nextTime, child.name, nowMs, item.id, child.id);
+  } else {
+    db.prepare(
+      `INSERT INTO praise_item_child_reminders
+       (item_id, child_id, remind_enabled, remind_time_hhmm, updated_by_role, updated_by_name, updated_at)
+       VALUES (?, ?, ?, ?, 'child', ?, ?)`
+    ).run(item.id, child.id, nextEnabled, nextTime, child.name, nowMs);
+  }
+
+  const updated = db
+    .prepare('SELECT * FROM praise_item_child_reminders WHERE item_id = ? AND child_id = ?')
+    .get(item.id, child.id);
+
+  writePraiseAuditLog({
+    entityType: 'praise_item_reminder',
+    entityId: item.id,
+    childId: child.id,
+    action: 'update',
+    requestedByRole: 'child',
+    requestedByName: child.name,
+    actorRole: 'child',
+    actorName: child.name,
+    source: sourceDevice,
+    beforeObj: existing || { remind_enabled: item.remind_enabled, remind_time_hhmm: item.remind_time_hhmm },
+    afterObj: updated,
+    reason: `자녀 개별 알림 설정 (${item.title})`,
+    nowMs,
+  });
+
+  return resolveEffectiveItemReminder(item, updated);
+}
+
+export function deleteChildItemReminder({
+  child,
+  itemId,
+  sourceDevice = 'child_ui',
+  nowMs = Date.now(),
+}) {
+  const item = getPraiseItemById(Number(itemId));
+  if (!item || !item.is_active) {
+    throw createPraiseError(404, '활성화된 칭찬 항목을 찾을 수 없습니다.');
+  }
+  if (item.child_id != null && item.child_id !== child.id) {
+    throw createPraiseError(403, '다른 자녀 전용 항목의 알림은 변경할 수 없습니다.');
+  }
+  if (item.remind_target === 'parent') {
+    throw createPraiseError(403, '부모님 전용 알림 항목은 자녀가 변경할 수 없습니다.');
+  }
+
+  const existing = db
+    .prepare('SELECT * FROM praise_item_child_reminders WHERE item_id = ? AND child_id = ?')
+    .get(item.id, child.id);
+
+  if (existing) {
+    db.prepare('DELETE FROM praise_item_child_reminders WHERE item_id = ? AND child_id = ?').run(item.id, child.id);
+    writePraiseAuditLog({
+      entityType: 'praise_item_reminder',
+      entityId: item.id,
+      childId: child.id,
+      action: 'delete',
+      requestedByRole: 'child',
+      requestedByName: child.name,
+      actorRole: 'child',
+      actorName: child.name,
+      source: sourceDevice,
+      beforeObj: existing,
+      afterObj: { remind_enabled: item.remind_enabled, remind_time_hhmm: item.remind_time_hhmm },
+      reason: `부모 기본 알림값으로 복원 (${item.title})`,
+      nowMs,
+    });
+  }
+
+  return resolveEffectiveItemReminder(item, null);
+}
+
+function formatPraiseItemRewardText(item) {
+  const parts = [];
+  if (Number(item.bonus_amount || 0) > 0) parts.push(`+${Number(item.bonus_amount).toLocaleString('ko-KR')}원`);
+  if (Number(item.bonus_minutes || 0) > 0) parts.push(`+${Number(item.bonus_minutes)}분`);
+  if (Number(item.penalty_amount || 0) > 0) parts.push(`-${Number(item.penalty_amount).toLocaleString('ko-KR')}원`);
+  if (Number(item.penalty_minutes || 0) > 0) parts.push(`-${Number(item.penalty_minutes)}분`);
+  return parts.join(' · ');
+}
+
+function shouldSkipPraiseItemReminder(item, childId, todayKst, praiseWeekStart, praiseWeekEnd) {
+  // Skip if already checked today (and not rejected so rejected checks can be retried)
+  const todayCk = db
+    .prepare(
+      `SELECT id FROM praise_checks
+       WHERE item_id = ? AND child_id = ? AND check_date = ? AND confirm_status != 'rejected'
+       LIMIT 1`
+    )
+    .get(item.id, childId, todayKst);
+  if (todayCk) return 'checked_today';
+
+  const targetCount =
+    item.cycle === 'weekly' || item.cycle === 'monthly' ? Math.max(1, Number(item.target_count || 1)) : 1;
+
+  if (item.cycle === 'weekly') {
+    const cnt = Number(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM praise_checks
+           WHERE item_id = ? AND child_id = ? AND check_date >= ? AND check_date <= ?
+             AND result = 'achieved' AND confirm_status != 'rejected'`
+        )
+        .get(item.id, childId, praiseWeekStart, praiseWeekEnd)?.cnt || 0
+    );
+    if (cnt >= targetCount) return 'weekly_goal_met';
+  } else if (item.cycle === 'monthly') {
+    const cnt = Number(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM praise_checks
+           WHERE item_id = ? AND child_id = ? AND substr(check_date, 1, 7) = ?
+             AND result = 'achieved' AND confirm_status != 'rejected'`
+        )
+        .get(item.id, childId, todayKst.slice(0, 7))?.cnt || 0
+    );
+    if (cnt >= targetCount) return 'monthly_goal_met';
+  } else if (item.cycle === 'once') {
+    const done = db
+      .prepare(
+        `SELECT id FROM praise_checks
+         WHERE item_id = ? AND child_id = ? AND result = 'achieved' AND confirm_status != 'rejected'
+         LIMIT 1`
+      )
+      .get(item.id, childId);
+    if (done) return 'once_completed';
+  }
+
+  return null;
+}
+
+/**
+ * 칭찬 항목별 설정 시각 알림 발송.
+ * - 부모 기본값(praise_items) + 자녀 개별 오버라이드(praise_item_child_reminders) 병합 후 실효값 계산
+ * - 요일 필터 및 15분 catch-up 창(0 <= 현재 분 - 설정 분 < 15) 적용
+ * - 오늘 이미 체크(반려 제외)했거나 주간·월간·수시 목표가 완료된 항목은 건너뜀
+ * - 방해금지 시간의 영향을 받지 않고, praise_item_reminder_logs로 (항목 × 자녀 × 날짜 × 시각)당 1회만 발송
+ */
+export async function runPraiseItemReminders(nowMs = Date.now()) {
+  const kst = getKstParts(nowMs);
+  const todayKst = kst.dateStr;
+  const nowMin = kst.hour * 60 + kst.minute;
+  const todayDowStr = String(kst.dayOfWeek);
+  const praiseWeekStartDay = getPraiseWeekStartDay();
+  const praiseWeekStart = getWeekStartForDay(todayKst, praiseWeekStartDay);
+  const praiseWeekEnd = addDaysToDateStr(praiseWeekStart, 6);
+
+  const items = db
+    .prepare(
+      `SELECT * FROM praise_items
+       WHERE is_active = 1
+         AND start_date <= ?
+         AND (end_date IS NULL OR end_date >= ?)
+       ORDER BY sort_order ASC, id ASC`
+    )
+    .all(todayKst, todayKst);
+  if (items.length === 0) return { sent: [] };
+
+  const children = getAllChildren();
+  const overrideRows = db.prepare('SELECT * FROM praise_item_child_reminders').all();
+  const overrideByKey = new Map(overrideRows.map((r) => [`${r.item_id}:${r.child_id}`, r]));
+
+  const sent = [];
+  for (const item of items) {
+    const targetChildren = item.child_id == null ? children : children.filter((c) => c.id === item.child_id);
+    for (const child of targetChildren) {
+      const ov = overrideByKey.get(`${item.id}:${child.id}`) || null;
+      const eff = resolveEffectiveItemReminder(item, ov);
+      if (!eff.remind_enabled || !eff.remind_time_hhmm) continue;
+
+      const daySet = new Set(String(eff.remind_days || '').split(',').map((s) => s.trim()));
+      if (!daySet.has(todayDowStr)) continue;
+
+      const targetMin = hhmmToMinutes(eff.remind_time_hhmm);
+      if (targetMin < 0) continue;
+      const diffMin = nowMin - targetMin;
+      if (diffMin < 0 || diffMin >= 15) continue;
+
+      const skipReason = shouldSkipPraiseItemReminder(item, child.id, todayKst, praiseWeekStart, praiseWeekEnd);
+      if (skipReason) continue;
+
+      const ins = db
+        .prepare(
+          `INSERT OR IGNORE INTO praise_item_reminder_logs
+           (item_id, child_id, remind_date, remind_time_hhmm, sent_at)
+           VALUES (?, ?, ?, ?, ?)`
+        )
+        .run(item.id, child.id, todayKst, eff.remind_time_hhmm, nowMs);
+      if (!ins.changes) continue;
+
+      const targetParents = eff.remind_target === 'parent' || eff.remind_target === 'both';
+      const targetChild = eff.remind_target === 'child' || eff.remind_target === 'both';
+      const rewardText = formatPraiseItemRewardText(item);
+      const descPart = String(item.description || '').trim();
+      const title = targetParents ? `⏰ ${child.name} · ${item.title}` : `⏰ ${item.title}`;
+      const body =
+        targetParents && !targetChild
+          ? `${rewardText ? `${rewardText} — ` : ''}아직 오늘 체크되지 않았어요. 확인해 주세요!`
+          : `${rewardText ? `${rewardText} — ` : ''}오늘 달성 체크를 잊지 마세요!${descPart ? ` (${descPart})` : ''}`;
+
+      await dispatchEventAlerts({
+        childId: child.id,
+        childName: child.name,
+        childToken: child.access_token,
+        eventType: 'praise_item_reminder',
+        title,
+        body,
+        targetParents,
+        targetChild,
+        tag: `praise-item-remind-${item.id}-${child.id}-${todayKst}`,
+        parentUrl: `/parent?mode=praise&tab=inbox&date=${todayKst}`,
+        childQuery: `mode=praise&section=checklist&date=${todayKst}&focus=c-item-${item.id}`,
+        webhookPayload: {
+          item_id: item.id,
+          item_title: item.title,
+          cycle: item.cycle,
+          remind_time_hhmm: eff.remind_time_hhmm,
+          remind_days: eff.remind_days,
+          remind_target: eff.remind_target,
+          is_override: eff.has_remind_override,
+        },
+      });
+
+      sent.push({
+        item_id: item.id,
+        child_id: child.id,
+        remind_time_hhmm: eff.remind_time_hhmm,
+        remind_target: eff.remind_target,
+      });
+    }
+  }
+
+  return { sent };
+}
+
 
